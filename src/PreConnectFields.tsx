@@ -3,7 +3,7 @@
 // run by the backend on every connect of the profile
 // (src-tauri/src/preconnect.rs, spa.rs).
 
-import { useState, type ClipboardEvent } from "react";
+import { useEffect, useState, type ClipboardEvent } from "react";
 import { api } from "./api";
 import { Spinner } from "./Icon";
 import type { PreConnect, SpaKeys } from "./types";
@@ -53,6 +53,69 @@ export function parseKeyGen(text: string): SpaKeys | null {
   return { key: key ?? null, hmac_key: hmac ?? null };
 }
 
+/** The "before connecting" fields of a profile (or blanks). */
+export function preFrom(src?: PreConnect | null): PreConnect {
+  return {
+    knock_ports: src?.knock_ports ?? null,
+    knock_delay_ms: src?.knock_delay_ms ?? null,
+    pre_connect: src?.pre_connect ?? null,
+    pre_connect_timeout: src?.pre_connect_timeout ?? null,
+    spa: src?.spa ?? false,
+    spa_port: src?.spa_port ?? null,
+    spa_access: src?.spa_access ?? null,
+    spa_allow_ip: src?.spa_allow_ip ?? null,
+    spa_user: src?.spa_user ?? null,
+    spa_key_b64: src?.spa_key_b64 ?? null,
+    spa_hmac_b64: src?.spa_hmac_b64 ?? null,
+    spa_hmac_digest: src?.spa_hmac_digest ?? null,
+    spa_timeout: src?.spa_timeout ?? null,
+    spa_wait_ms: src?.spa_wait_ms ?? null,
+  };
+}
+
+/** Trimmed, with settings of a disabled step dropped — what gets saved/sent. */
+export function cleanPre(pre: PreConnect): PreConnect {
+  const k = pre.knock_ports?.trim() || null;
+  const c = pre.pre_connect?.trim() || null;
+  const spa = !!pre.spa;
+  const t = (v?: string | null) => v?.trim() || null;
+  return {
+    knock_ports: k,
+    knock_delay_ms: k ? pre.knock_delay_ms ?? null : null,
+    pre_connect: c,
+    pre_connect_timeout: c ? pre.pre_connect_timeout ?? null : null,
+    spa,
+    spa_port: spa ? pre.spa_port ?? null : null,
+    spa_access: spa ? t(pre.spa_access) : null,
+    spa_allow_ip: spa ? t(pre.spa_allow_ip) : null,
+    spa_user: spa ? t(pre.spa_user) : null,
+    spa_key_b64: spa && pre.spa_key_b64 === false ? false : null,
+    spa_hmac_b64: spa && pre.spa_hmac_b64 === false ? false : null,
+    spa_hmac_digest: spa ? pre.spa_hmac_digest ?? null : null,
+    spa_timeout: spa ? pre.spa_timeout ?? null : null,
+    spa_wait_ms: spa ? pre.spa_wait_ms ?? null : null,
+  };
+}
+
+/** Which SPA keys the keychain already holds for profile `id`. */
+export function useSpaSaved(id?: string | null): { key: boolean; hmac: boolean } {
+  const [saved, setSaved] = useState({ key: false, hmac: false });
+  useEffect(() => {
+    if (!id) {
+      setSaved({ key: false, hmac: false });
+      return;
+    }
+    let live = true;
+    Promise.all([api.secretExists("ssh", id, "spa_key"), api.secretExists("ssh", id, "spa_hmac_key")])
+      .then(([key, hmac]) => live && setSaved({ key, hmac }))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [id]);
+  return saved;
+}
+
 /** All SPA settings + key errors, for the editor's Save/Test gate. */
 export function spaError(v: PreConnect, keys: SpaKeys, saved: { key: boolean; hmac: boolean }): string {
   if (!v.spa) return "";
@@ -86,6 +149,10 @@ export function PreConnectFields({
   const hasAny = !!(value.knock_ports?.trim() || value.pre_connect?.trim() || value.spa);
   const sErr = spaError(value, spaKeys, spaSaved);
   const [open, setOpen] = useState(hasAny);
+  // A profile loaded later (manual form prefilled from a saved host) opens it.
+  useEffect(() => {
+    if (hasAny) setOpen(true);
+  }, [hasAny]);
   const [test, setTest] = useState<{ busy: boolean; msg: string; ok: boolean } | null>(null);
   const kErr = knockError(value.knock_ports ?? "");
   const set = (p: Partial<PreConnect>) => onChange({ ...value, ...p });

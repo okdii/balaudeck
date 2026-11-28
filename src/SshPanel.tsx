@@ -18,6 +18,8 @@ import { Icon, type IconName } from "./Icon";
 import { AiChat } from "./AiChat";
 import { makeSshToolset, sshSystemPrompt } from "./ai/tools/ssh";
 import { ConnectLauncher } from "./SessionUI";
+import { PreConnectFields, cleanPre, knockError, preFrom, spaError, useSpaSaved } from "./PreConnectFields";
+import type { PreConnect, SpaKeys } from "./types";
 import { attachAutosuggest, remoteLsCommand } from "./suggest";
 import { useTerminalAi, ASK_SHORTCUT } from "./useTerminalAi";
 import { registerPaneWriter, broadcastInput } from "./broadcast";
@@ -91,6 +93,12 @@ export function SshPanel({
   const [tmuxOn, setTmuxOn] = useState(false);
   const [tmuxName, setTmuxName] = useState("");
   const [tmuxMouse, setTmuxMouse] = useState(false);
+  // Manual form's "before connecting" steps (port knock / SPA / command);
+  // prefilled from a picked saved host, whose keychain SPA keys fill blanks.
+  const [pre, setPre] = useState<PreConnect>(() => preFrom(null));
+  const [spaKeys, setSpaKeys] = useState<SpaKeys>({ key: "", hmac_key: "" });
+  const manualProfileId = selectedProfileId || prefill?.id || null;
+  const spaSaved = useSpaSaved(manualProfileId);
   const [connLabel, setConnLabel] = useState("");
   const [lost, setLost] = useState(false);
   const [autoReconnect, setAutoReconnect] = useState(
@@ -117,6 +125,8 @@ export function SshPanel({
     setTmuxOn(!!p.tmux);
     setTmuxName(p.tmux_session ?? "");
     setTmuxMouse(!!p.tmux_mouse);
+    setPre(preFrom(p));
+    setSpaKeys({ key: "", hmac_key: "" });
   }
 
   /** Saved-host picked in the dropdown: remember it AND mirror it into the
@@ -440,6 +450,13 @@ export function SshPanel({
     // Drop listeners from a previous (now-dead) session id before reconnecting.
     unlisten.current.forEach((fn) => fn());
     unlisten.current = [];
+    if (!override) {
+      const err = knockError(pre.knock_ports ?? "") || spaError(pre, spaKeys, spaSaved);
+      if (err) {
+        setLastError(err);
+        return;
+      }
+    }
     const params = override
       ? {
           host: override.host,
@@ -472,6 +489,8 @@ export function SshPanel({
           tmux_session: tmuxOn ? tmuxSessionFor(tmuxName) : null,
           tmux_mouse: tmuxOn && tmuxMouse,
           verbose: jumpOn && jumpMode === "nested" ? verbose : false,
+          pre_connect: cleanPre(pre),
+          spa_keys: pre.spa ? { key: spaKeys.key?.trim() || null, hmac_key: spaKeys.hmac_key?.trim() || null } : null,
         };
     // Show who you're logged in as (user@host); the profile name stays on the tab.
     const label = override
@@ -920,6 +939,18 @@ export function SshPanel({
                 </label>
               </>
             )}
+
+            <PreConnectFields
+              value={pre}
+              onChange={setPre}
+              host={host}
+              port={Number(port) || 22}
+              user={user}
+              spaKeys={spaKeys}
+              onSpaKeys={setSpaKeys}
+              spaSaved={spaSaved}
+              profileId={manualProfileId}
+            />
 
             <button onClick={() => connect()} disabled={connecting}>
               <Icon name="play" size={14} /> {connecting ? "Connecting…" : "Connect"}

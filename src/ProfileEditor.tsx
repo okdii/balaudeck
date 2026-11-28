@@ -20,7 +20,7 @@ import { holdMinVisible } from "./busy";
 import { defaultTmuxSession } from "./settings";
 import { Icon, Spinner } from "./Icon";
 import { HostPicker, type Preset } from "./SessionUI";
-import { PreConnectFields, knockError, spaError } from "./PreConnectFields";
+import { PreConnectFields, cleanPre, knockError, preFrom, spaError, useSpaSaved } from "./PreConnectFields";
 import type { PreConnect, SpaKeys } from "./types";
 
 type AnyProfile = SshProfile | DbProfile | SftpProfile | TunnelProfile;
@@ -232,58 +232,11 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
   const [verbose, setVerbose] = useState(init?.verbose ?? false);
 
   // SSH / SFTP: port knock + local command run before every connect.
-  const [pre, setPre] = useState<PreConnect>({
-    knock_ports: init?.knock_ports ?? null,
-    knock_delay_ms: init?.knock_delay_ms ?? null,
-    pre_connect: init?.pre_connect ?? null,
-    pre_connect_timeout: init?.pre_connect_timeout ?? null,
-    spa: init?.spa ?? false,
-    spa_port: init?.spa_port ?? null,
-    spa_access: init?.spa_access ?? null,
-    spa_allow_ip: init?.spa_allow_ip ?? null,
-    spa_user: init?.spa_user ?? null,
-    spa_key_b64: init?.spa_key_b64 ?? null,
-    spa_hmac_b64: init?.spa_hmac_b64 ?? null,
-    spa_hmac_digest: init?.spa_hmac_digest ?? null,
-    spa_timeout: init?.spa_timeout ?? null,
-    spa_wait_ms: init?.spa_wait_ms ?? null,
-  });
+  const [pre, setPre] = useState<PreConnect>(() => preFrom(init));
   // fwknop SPA keys: typed here, stored in the keychain, never loaded back.
   const [spaKeys, setSpaKeys] = useState<SpaKeys>({ key: "", hmac_key: "" });
-  const [spaSaved, setSpaSaved] = useState({ key: false, hmac: false });
-  useEffect(() => {
-    if ((kind === "ssh" || kind === "sftp") && init?.id) {
-      Promise.all([
-        api.secretExists("ssh", init.id, "spa_key"),
-        api.secretExists("ssh", init.id, "spa_hmac_key"),
-      ])
-        .then(([key, hmac]) => setSpaSaved({ key, hmac }))
-        .catch(() => {});
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  function preFields(): PreConnect {
-    const k = pre.knock_ports?.trim() || null;
-    const c = pre.pre_connect?.trim() || null;
-    const spa = !!pre.spa;
-    const t = (v?: string | null) => v?.trim() || null;
-    return {
-      knock_ports: k,
-      knock_delay_ms: k ? pre.knock_delay_ms ?? null : null,
-      pre_connect: c,
-      pre_connect_timeout: c ? pre.pre_connect_timeout ?? null : null,
-      spa,
-      spa_port: spa ? pre.spa_port ?? null : null,
-      spa_access: spa ? t(pre.spa_access) : null,
-      spa_allow_ip: spa ? t(pre.spa_allow_ip) : null,
-      spa_user: spa ? t(pre.spa_user) : null,
-      spa_key_b64: spa && pre.spa_key_b64 === false ? false : null,
-      spa_hmac_b64: spa && pre.spa_hmac_b64 === false ? false : null,
-      spa_hmac_digest: spa ? pre.spa_hmac_digest ?? null : null,
-      spa_timeout: spa ? pre.spa_timeout ?? null : null,
-      spa_wait_ms: spa ? pre.spa_wait_ms ?? null : null,
-    };
-  }
+  const spaSaved = useSpaSaved(kind === "ssh" || kind === "sftp" ? init?.id : null);
+  const preFields = () => cleanPre(pre);
   // Keys to send on save: typed ones are stored; turning SPA off clears them;
   // a blank field keeps the saved key.
   function spaSecrets(): SpaKeys | undefined {

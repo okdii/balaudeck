@@ -167,6 +167,12 @@ pub struct SshConnectParams {
     /// Add `-v` to the nested-jump ssh command for verbose diagnostics.
     #[serde(default)]
     pub verbose: bool,
+    /// "Before connecting" steps typed in the manual form. When present they
+    /// replace the saved profile's (blank SPA keys fall back to its keychain).
+    #[serde(default)]
+    pub pre_connect: Option<crate::preconnect::PreConnect>,
+    #[serde(default)]
+    pub spa_keys: Option<crate::preconnect::SpaKeys>,
     #[serde(default = "default_cols")]
     pub cols: u32,
     #[serde(default = "default_rows")]
@@ -510,7 +516,29 @@ pub(crate) async fn connect_authenticated(
     jump: Option<&JumpHost>,
 ) -> Result<SshConn, String> {
     connect_inner(
-        app, host, port, user, auth, password, key, passphrase, profile_id, jump, None,
+        app, host, port, user, auth, password, key, passphrase, profile_id, jump, None, None,
+    )
+    .await
+}
+
+/// `connect_authenticated` with explicit "before connecting" steps (the manual
+/// form's) used in place of the saved profile's.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn connect_authenticated_pre(
+    app: &AppHandle,
+    host: &str,
+    port: u16,
+    user: &str,
+    auth: &SshAuthKind,
+    password: &Option<String>,
+    key: &Option<String>,
+    passphrase: &Option<String>,
+    profile_id: &Option<String>,
+    jump: Option<&JumpHost>,
+    pre: Option<(&crate::preconnect::PreConnect, &crate::preconnect::SpaKeys)>,
+) -> Result<SshConn, String> {
+    connect_inner(
+        app, host, port, user, auth, password, key, passphrase, profile_id, jump, None, pre,
     )
     .await
 }
@@ -533,7 +561,7 @@ pub(crate) async fn connect_authenticated_forwarding(
 ) -> Result<SshConn, String> {
     connect_inner(
         app, host, port, user, auth, password, key, passphrase, profile_id, jump,
-        Some(forwarded_tx),
+        Some(forwarded_tx), None,
     )
     .await
 }
@@ -551,10 +579,15 @@ async fn connect_inner(
     profile_id: &Option<String>,
     jump: Option<&JumpHost>,
     forwarded_tx: Option<mpsc::UnboundedSender<russh::Channel<russh::client::Msg>>>,
+    pre_override: Option<(&crate::preconnect::PreConnect, &crate::preconnect::SpaKeys)>,
 ) -> Result<SshConn, String> {
     // The profile's "before connecting" steps (VPN up / port knock). A jump
     // host runs its own when connect_inner recurses with its profile id.
-    if let Some(id) = profile_id.as_deref() {
+    if let Some((pre, keys)) = pre_override {
+        if !pre.is_empty() {
+            crate::preconnect::run(pre, keys, host, port, user, jump.is_none()).await?;
+        }
+    } else if let Some(id) = profile_id.as_deref() {
         if let Some(pre) = crate::profiles::preconnect_for(app, id) {
             let keys = if pre.spa { crate::profiles::spa_keys_for(id) } else { Default::default() };
             crate::preconnect::run(&pre, &keys, host, port, user, jump.is_none()).await?;
@@ -586,7 +619,7 @@ async fn connect_inner(
         Some(j) => {
             let jconn = Box::pin(connect_inner(
                 app, &j.host, j.port, &j.user, &j.auth, &j.password, &j.key, &j.passphrase,
-                &j.profile_id, None, None,
+                &j.profile_id, None, None, None,
             ))
             .await
             .map_err(|e| format!("jump host {}@{}: {e}", j.user, j.host))?;
@@ -826,7 +859,10 @@ pub async fn ssh_open_shell(
         )
         .await?
     } else {
-        connect_authenticated(
+        let keys = params.pre_connect.as_ref().map(|_| {
+            crate::preconnect::merge_saved_keys(params.spa_keys.clone(), params.profile_id.as_deref())
+        });
+        connect_authenticated_pre(
             &app,
             &params.host,
             params.port,
@@ -837,6 +873,7 @@ pub async fn ssh_open_shell(
             &params.passphrase,
             &params.profile_id,
             params.jump.as_ref(),
+            params.pre_connect.as_ref().zip(keys.as_ref()),
         )
         .await?
     };

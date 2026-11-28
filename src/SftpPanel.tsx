@@ -8,6 +8,8 @@ import { AuthFields, type AuthValue, emptyAuth } from "./AuthFields";
 import { Icon, Spinner } from "./Icon";
 import { FilePreview } from "./FilePreview";
 import { ConnectLauncher } from "./SessionUI";
+import { PreConnectFields, cleanPre, knockError, preFrom, spaError, useSpaSaved } from "./PreConnectFields";
+import type { PreConnect, SpaKeys } from "./types";
 import { AskModal, type AskOptions } from "./AskModal";
 import { maskText } from "./privacy";
 import { subscribeSettings } from "./settings";
@@ -82,6 +84,11 @@ export function SftpPanel({
   onAiCtx?: (c: StoreAiCtx | null) => void;
 }) {
   const [host, setHost] = useState("");
+  // Manual form's "before connecting" steps; the prefilled profile's keychain
+  // SPA keys fill blank key fields.
+  const [pre, setPre] = useState<PreConnect>(() => preFrom(null));
+  const [spaKeys, setSpaKeys] = useState<SpaKeys>({ key: "", hmac_key: "" });
+  const spaSaved = useSpaSaved(prefill?.id || null);
   const [port, setPort] = useState("22");
   const [user, setUser] = useState("");
   const [auth, setAuth] = useState<AuthValue>(emptyAuth());
@@ -129,6 +136,8 @@ export function SftpPanel({
       setPort(String(prefill.port));
       setUser(prefill.user);
       setAuth({ ...emptyAuth(), auth: prefill.auth });
+      setPre(preFrom(prefill));
+      setSpaKeys({ key: "", hmac_key: "" });
       setSelectedProfileId(prefill.id);
       if (!prefill.id) setManual(true);
       else if (autoConnect) connect(prefill);
@@ -205,6 +214,14 @@ export function SftpPanel({
     const labelHost = override ? override.host : host;
     const cmd = override ? override.sftp_command : prefill?.sftp_command;
     const label = `${effectiveSftpUser(loginUser, cmd)}@${labelHost}`;
+    if (!override) {
+      const err = knockError(pre.knock_ports ?? "") || spaError(pre, spaKeys, spaSaved);
+      if (err) {
+        setStatus("error");
+        setLastError(err);
+        return;
+      }
+    }
     try {
       const id = await api.sftpConnect(
         override
@@ -228,6 +245,10 @@ export function SftpPanel({
               profile_id: prefill?.id || null,
               jump: resolveJump(prefill, sshProfiles),
               sftp_command: prefill?.sftp_command ?? null,
+              pre_connect: cleanPre(pre),
+              spa_keys: pre.spa
+                ? { key: spaKeys.key?.trim() || null, hmac_key: spaKeys.hmac_key?.trim() || null }
+                : null,
             },
       );
       setSessionId(id);
@@ -577,6 +598,17 @@ export function SftpPanel({
             <input placeholder="user" value={user} onChange={(e) => setUser(e.target.value)} />
           </div>
           <AuthFields value={auth} onChange={setAuth} saved={!!prefill?.id} />
+          <PreConnectFields
+            value={pre}
+            onChange={setPre}
+            host={host}
+            port={Number(port) || 22}
+            user={user}
+            spaKeys={spaKeys}
+            onSpaKeys={setSpaKeys}
+            spaSaved={spaSaved}
+            profileId={prefill?.id || null}
+          />
           <button onClick={() => connect()} disabled={connecting}>
             <Icon name="play" size={14} /> {connecting ? "Connecting…" : "Connect"}
           </button>

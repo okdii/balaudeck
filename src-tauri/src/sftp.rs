@@ -54,6 +54,11 @@ pub struct SftpConnectParams {
     /// (e.g. `sudo /usr/lib/openssh/sftp-server`). Empty/None = subsystem.
     #[serde(default)]
     pub sftp_command: Option<String>,
+    /// Manual form's "before connecting" steps, replacing the profile's.
+    #[serde(default)]
+    pub pre_connect: Option<crate::preconnect::PreConnect>,
+    #[serde(default)]
+    pub spa_keys: Option<crate::preconnect::SpaKeys>,
 }
 
 #[derive(Serialize)]
@@ -71,7 +76,10 @@ pub async fn sftp_connect(
     state: State<'_, SftpState>,
     params: SftpConnectParams,
 ) -> Result<String, String> {
-    let conn = crate::ssh::connect_authenticated(
+    let keys = params.pre_connect.as_ref().map(|_| {
+        crate::preconnect::merge_saved_keys(params.spa_keys.clone(), params.profile_id.as_deref())
+    });
+    let conn = crate::ssh::connect_authenticated_pre(
         &app,
         &params.host,
         params.port,
@@ -82,6 +90,7 @@ pub async fn sftp_connect(
         &params.passphrase,
         &params.profile_id,
         params.jump.as_ref(),
+        params.pre_connect.as_ref().zip(keys.as_ref()),
     )
     .await?;
 

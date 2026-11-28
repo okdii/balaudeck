@@ -274,13 +274,21 @@ pub async fn preconnect_test(
     if let Some(s) = pc.knock_ports.as_deref() {
         parse_knock(s)?;
     }
-    let mut keys = spa_keys.unwrap_or_default();
-    if let Some(id) = profile_id.as_deref().filter(|s| !s.is_empty()) {
-        let saved = crate::profiles::spa_keys_for(id);
-        keys.key = keys.key.filter(|k| !k.is_empty()).or(saved.key);
-        keys.hmac_key = keys.hmac_key.filter(|k| !k.is_empty()).or(saved.hmac_key);
-    }
+    let keys = merge_saved_keys(spa_keys, profile_id.as_deref());
     run(&pc, &keys, &host, port, &user, true).await
+}
+
+/// Typed SPA keys, with a blank one filled from the saved profile's keychain.
+pub fn merge_saved_keys(typed: Option<SpaKeys>, profile_id: Option<&str>) -> SpaKeys {
+    let mut keys = typed.unwrap_or_default();
+    if let Some(id) = profile_id.filter(|s| !s.is_empty()) {
+        if keys.key.as_deref().unwrap_or("").is_empty() || keys.hmac_key.as_deref().unwrap_or("").is_empty() {
+            let saved = crate::profiles::spa_keys_for(id);
+            keys.key = keys.key.filter(|k| !k.is_empty()).or(saved.key);
+            keys.hmac_key = keys.hmac_key.filter(|k| !k.is_empty()).or(saved.hmac_key);
+        }
+    }
+    keys
 }
 
 #[cfg(test)]
