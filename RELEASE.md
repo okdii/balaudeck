@@ -15,6 +15,19 @@ its own development were the *check* being broken, not the build.
 
 ---
 
+## New or migrated Mac — run once before the first release from it
+
+```bash
+./scripts/machine-check.sh
+```
+
+Checks `fastlane/.env` and the key files in `~/keystores`, App Store Connect and
+Play API access, the Apple intermediate CAs, that every signing identity is
+**valid** (not merely present), and a real `codesign`. A migrated Mac had all
+certs and keys yet signed nothing until WWDR G3 + Developer ID G2 were imported;
+the script prints the exact fix. Answer the first "codesign wants to access
+key" prompt with **Always Allow**.
+
 ## 0. Decide the version
 
 Patch bump for fixes; the Android **versionCode** must always increase
@@ -25,6 +38,12 @@ diverge — a version live on Play may never have shipped on Apple:
 fastlane ios appstatus      # iOS + macOS: version, state, ATTACHED BUILD
 fastlane android tracks     # Play: version, status, what's-new text
 gh release list --limit 3   # GitHub
+```
+
+Or all channels in one read-only view (adds the updater's `latest.json`):
+
+```bash
+./scripts/store-status.sh
 ```
 
 ## 1. Bump every version source (6 files + 2 Fastfile constants)
