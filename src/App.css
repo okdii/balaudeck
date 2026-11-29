@@ -9062,7 +9062,8 @@ button.ghost:hover,
   align-self: flex-start;
   font-size: 12.5px;
 }
-.modal fieldset.pre-box {
+.modal fieldset.pre-box,
+.launcher-manual fieldset.pre-box {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 8px 12px 12px;
@@ -9078,14 +9079,16 @@ button.ghost:hover,
   color: var(--muted);
   padding: 0 4px;
 }
-.modal label.pre-inline {
+.modal label.pre-inline,
+.launcher-manual label.pre-inline {
   flex-direction: row;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
   font-weight: 500;
 }
-.modal label.pre-inline input {
+.modal label.pre-inline input,
+.launcher-manual label.pre-inline input {
   width: 80px;
   flex: none;
 }
@@ -9629,19 +9632,22 @@ button.ghost:hover,
 }
 
 /* ---- Profile editor: fwknop SPA ---- */
-.modal label.pre-check {
+.modal label.pre-check,
+.launcher-manual label.pre-check {
   flex-direction: row;
   align-items: center;
   gap: 8px;
   font-weight: 500;
   cursor: pointer;
 }
-.modal label.pre-check.inline {
+.modal label.pre-check.inline,
+.launcher-manual label.pre-check.inline {
   flex: none;
   font-size: 12px;
   color: var(--muted);
 }
-.modal label.pre-check input[type="checkbox"] {
+.modal label.pre-check input[type="checkbox"],
+.launcher-manual label.pre-check input[type="checkbox"] {
   width: auto;
   margin: 0;
   accent-color: var(--accent);
@@ -9680,4 +9686,32 @@ button.ghost:hover,
 .spa-grid input {
   min-width: 0;
   width: 100%;
+}
+/* The manual connect form: "before connecting" inputs that aren't a direct
+   child of a label (key rows, number fields) get the launcher input look. */
+.launcher-manual .pre-box input:not([type="checkbox"]),
+.launcher-manual .pre-box select,
+.launcher-manual .pre-box textarea {
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--text);
+  font-size: 13px;
+  outline: none;
+}
+.launcher-manual .pre-box textarea {
+  height: auto;
+  padding: 8px 11px;
+}
+.launcher-manual .pre-box input:not([type="checkbox"]):focus,
+.launcher-manual .pre-box select:focus,
+.launcher-manual .pre-box textarea:focus {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--teal-soft);
+}
+.pre-actions button:disabled {
+  opacity: 0.55;
+  cursor: default;
 }

@@ -172,6 +172,16 @@ export function PreConnectFields({
   }
 
   async function runTest() {
+    // Always answer the click: say what's missing instead of a dead button.
+    const why = !hasAny
+      ? "Nothing to test — add a knock sequence, SPA or a command first."
+      : !host.trim()
+        ? "Fill in the host first."
+        : kErr || sErr;
+    if (why) {
+      setTest({ busy: false, ok: false, msg: why });
+      return;
+    }
     setTest({ busy: true, msg: "", ok: false });
     try {
       await api.preconnectTest(value, host.trim(), port, user.trim(), spaKeys, profileId);
@@ -386,7 +396,7 @@ export function PreConnectFields({
           type="button"
           className="ghost"
           onClick={runTest}
-          disabled={!!kErr || !!sErr || !host.trim() || test?.busy || !hasAny}
+          disabled={test?.busy}
         >
           {test?.busy ? <Spinner size={12} /> : null} Test steps
         </button>
