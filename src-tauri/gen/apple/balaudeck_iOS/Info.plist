@@ -35,6 +35,13 @@
 	<true/>
 	<key>NSFaceIDUsageDescription</key>
 	<string>BalauDeck uses Face ID to unlock the app and keep your saved connections private.</string>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict/>
+	</dict>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>UILaunchStoryboardName</key>

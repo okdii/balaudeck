@@ -30,7 +30,10 @@ targets:
     sources:
       - path: Sources
       - path: Assets.xcassets
+      # Built static libs are linked via LIBRARY_SEARCH_PATHS, never bundled
+      # (avoids "Multiple commands produce libapp.a" after xcodegen).
       - path: Externals
+        excludes: ["**/*.a"]
       - path: balaudeck_iOS
       - path: assets
         buildPhase: resources
@@ -64,6 +67,12 @@ targets:
         CFBundleURLTypes:
           - CFBundleURLSchemes:
               - com.googleusercontent.apps.1026513342801-cucie52e3460i1qc34bp34gpahd66vbd
+        # UIScene lifecycle: required when building with the iOS 27 SDK (apps
+        # without it fail to launch). tao installs its own scene delegate; one
+        # window only, so no multiple scenes on iPad.
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations: {}
     entitlements:
       path: balaudeck_iOS/balaudeck_iOS.entitlements
     scheme:
