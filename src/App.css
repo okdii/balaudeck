@@ -4282,6 +4282,13 @@ button.ghost:hover,
 .transfer-item.is-cancelled .transfer-bar span {
   background: var(--faint);
 }
+.transfer-item.is-partial .transfer-stat {
+  color: var(--warn);
+  font-weight: 600;
+}
+.transfer-item.is-partial .transfer-bar span {
+  background: var(--warn);
+}
 
 /* Schema tree header (New DB / Import) + export-import notice */
 .schema-head {

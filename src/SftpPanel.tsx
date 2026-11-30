@@ -333,6 +333,16 @@ export function SftpPanel({
     );
   }
 
+  // A folder download finished; if the server refused some files (e.g. root-owned
+  // ones), say which — the rest downloaded fine.
+  function folderDownloaded(name: string, skipped: string[]) {
+    noteIosDownload(name);
+    if (skipped.length === 0) return;
+    const shown = skipped.slice(0, 5).join("; ");
+    const more = skipped.length > 5 ? `; +${skipped.length - 5} more` : "";
+    setError(`${name}: downloaded, but skipped ${skipped.length} unreadable: ${shown}${more}`);
+  }
+
   // Recursively download a folder: pick a LOCAL destination directory and the
   // remote tree is mirrored into <dest>/<folder>/… as one cancellable transfer.
   async function downloadDir(e: SftpEntry, dir: string = path) {
@@ -341,7 +351,7 @@ export function SftpPanel({
     if (!dest) return;
     void api
       .sftpDownloadDir(sessionId, joinPath(dir, e.name), dest, newJobId())
-      .then(() => noteIosDownload(e.name))
+      .then((skipped) => folderDownloaded(e.name, skipped))
       .catch((err) => setError(String(err)));
   }
 
@@ -372,9 +382,9 @@ export function SftpPanel({
     for (const e of chosen) {
       const remote = joinPath(dir, e.name);
       const p = e.is_dir
-        ? api.sftpDownloadDir(sid, remote, dest, newJobId())
-        : api.sftpDownload(sid, remote, localJoin(dest, e.name), newJobId());
-      void p.then(() => noteIosDownload(e.name)).catch((err) => setError(String(err)));
+        ? api.sftpDownloadDir(sid, remote, dest, newJobId()).then((skipped) => folderDownloaded(e.name, skipped))
+        : api.sftpDownload(sid, remote, localJoin(dest, e.name), newJobId()).then(() => noteIosDownload(e.name));
+      void p.catch((err) => setError(String(err)));
     }
     setSelected(new Set());
   }

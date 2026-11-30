@@ -277,7 +277,7 @@ pub async fn sftp_download(
                 .sftp
                 .metadata(&remote_path)
                 .await
-                .map_err(|e| format!("download failed: {e}"))?
+                .map_err(|e| format!("download failed: {remote_path}: {e}"))?
                 .size;
         }
         if let Some(job) = job {
@@ -300,7 +300,7 @@ pub async fn sftp_download(
             .sftp
             .open(&remote_path)
             .await
-            .map_err(|e| format!("download failed: {e}"))?;
+            .map_err(|e| format!("download failed: {remote_path}: {e}"))?;
         if resume_from > 0 {
             remote
                 .seek(SeekFrom::Start(resume_from))
@@ -327,7 +327,7 @@ pub async fn sftp_download(
             let n = remote
                 .read(&mut buf)
                 .await
-                .map_err(|e| format!("download failed: {e}"))?;
+                .map_err(|e| format!("download failed: {remote_path}: {e}"))?;
             if n == 0 {
                 break;
             }
@@ -392,6 +392,29 @@ async fn local_size(path: &Path) -> u64 {
     tokio::fs::metadata(path).await.map(|m| m.len()).unwrap_or(0)
 }
 
+/// Outcome of one file inside a folder download.
+enum Fetched {
+    Done,
+    /// The transfer was cancelled mid-file.
+    Cancelled,
+    /// The server refused to open it; the reason ("Permission denied", …).
+    Skipped(String),
+}
+
+/// The server refused this one path — no permission, or it vanished between the
+/// listing and the open. A folder download skips such a path and carries on;
+/// anything else (dropped connection, timeout, …) still fails the transfer.
+fn skip_reason(e: &russh_sftp::client::error::Error) -> Option<String> {
+    use russh_sftp::client::error::Error as E;
+    use russh_sftp::protocol::StatusCode;
+    match e {
+        E::Status(s) if matches!(s.status_code, StatusCode::PermissionDenied | StatusCode::NoSuchFile) => {
+            Some(s.status_code.to_string())
+        }
+        _ => None,
+    }
+}
+
 async fn fetch_file(
     app: &AppHandle,
     sftp: &SftpSession,
@@ -402,7 +425,7 @@ async fn fetch_file(
     done: &mut u64,
     total: u64,
     last_emit: &mut u64,
-) -> Result<bool, String> {
+) -> Result<Fetched, String> {
     // Resume: skip a file already complete locally, or continue a partial one.
     let rsize = remote_size(sftp, rpath).await;
     let resume_from = match plan_resume(local_size(lpath).await, rsize) {
@@ -412,7 +435,7 @@ async fn fetch_file(
                 *last_emit = *done;
                 transfers::emit_progress(app, job, name, *done, Some(total), "running", None);
             }
-            return Ok(true);
+            return Ok(Fetched::Done);
         }
         ResumePlan::Resume(off) => off,
         ResumePlan::Fresh => 0,
@@ -420,7 +443,17 @@ async fn fetch_file(
     *done += resume_from;
 
     let inner = async {
-        let mut remote = sftp.open(rpath).await.map_err(|e| format!("download failed: {e}"))?;
+        let mut remote = match sftp.open(rpath).await {
+            Ok(f) => f,
+            Err(e) => {
+                if let Some(reason) = skip_reason(&e) {
+                    // Count it as covered so the progress bar still reaches 100%.
+                    *done += rsize.saturating_sub(resume_from);
+                    return Ok(Fetched::Skipped(reason));
+                }
+                return Err(format!("download failed: {rpath}: {e}"));
+            }
+        };
         if resume_from > 0 {
             remote
                 .seek(SeekFrom::Start(resume_from))
@@ -442,9 +475,9 @@ async fn fetch_file(
             if job.is_some_and(transfers::is_cancelled) {
                 // Keep the partial so the transfer can resume later.
                 let _ = remote.shutdown().await;
-                return Ok(false);
+                return Ok(Fetched::Cancelled);
             }
-            let n = remote.read(&mut buf).await.map_err(|e| format!("download failed: {e}"))?;
+            let n = remote.read(&mut buf).await.map_err(|e| format!("download failed: {rpath}: {e}"))?;
             if n == 0 {
                 break;
             }
@@ -465,7 +498,7 @@ async fn fetch_file(
         // best-effort close_nowait, so a large folder download otherwise piles
         // up handles and the server answers OPEN with "handle limit reached".
         let _ = remote.shutdown().await;
-        Ok(true)
+        Ok(Fetched::Done)
     }
     .await;
     // Keep the partial on error too: a dropped connection should be resumable,
@@ -488,7 +521,7 @@ pub async fn sftp_download_dir(
     remote_dir: String,
     local_dir: String,
     job_id: Option<String>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let c = conn(&state, &id).await?;
     let job = job_id.as_deref();
     let trimmed = remote_dir.trim_end_matches('/');
@@ -497,6 +530,9 @@ pub async fn sftp_download_dir(
 
     let mut done: u64 = 0;
     let mut total: u64 = 0;
+    // Paths (relative to the folder) the server refused, with the reason.
+    let mut skipped: Vec<String> = Vec::new();
+    let rel = |rpath: &str| rpath.strip_prefix(trimmed).unwrap_or(rpath).trim_start_matches('/').to_string();
     let res: Result<bool, String> = async {
         // Plan: walk the tree collecting dirs to create + files to fetch, summing
         // sizes for an accurate progress total (read_dir already carries sizes).
@@ -504,11 +540,18 @@ pub async fn sftp_download_dir(
         let mut files: Vec<(String, PathBuf)> = Vec::new();
         let mut stack: Vec<(String, PathBuf)> = vec![(trimmed.to_string(), local_root.clone())];
         while let Some((rdir, ldir)) = stack.pop() {
-            let listing = c
-                .sftp
-                .read_dir(&rdir)
-                .await
-                .map_err(|e| format!("read_dir failed: {e}"))?;
+            let listing = match c.sftp.read_dir(&rdir).await {
+                Ok(l) => l,
+                // An unreadable subfolder is skipped; the folder itself must list.
+                Err(e) if rdir != trimmed => match skip_reason(&e) {
+                    Some(reason) => {
+                        skipped.push(format!("{}/: {reason}", rel(&rdir)));
+                        continue;
+                    }
+                    None => return Err(format!("read_dir failed: {rdir}: {e}")),
+                },
+                Err(e) => return Err(format!("read_dir failed: {rdir}: {e}")),
+            };
             for e in listing {
                 let ename = e.file_name();
                 if ename == "." || ename == ".." || e.file_type().is_symlink() {
@@ -545,17 +588,27 @@ pub async fn sftp_download_dir(
             if job.is_some_and(transfers::is_cancelled) {
                 return Ok(false);
             }
-            if !fetch_file(&app, &c.sftp, rpath, lpath, job, &name, &mut done, total, &mut last_emit)
+            match fetch_file(&app, &c.sftp, rpath, lpath, job, &name, &mut done, total, &mut last_emit)
                 .await?
             {
-                return Ok(false); // cancelled mid-file
+                Fetched::Done => {}
+                Fetched::Cancelled => return Ok(false),
+                Fetched::Skipped(reason) => skipped.push(format!("{}: {reason}", rel(rpath))),
             }
         }
         Ok(true)
     }
     .await;
 
-    transfers::finish(&app, job, &name, done, Some(total), res)
+    // A finished download that had to skip files ends "done" with a note on
+    // the row; the caller gets the list to show in full.
+    if let (Ok(true), Some(j), false) = (&res, job, skipped.is_empty()) {
+        let note = format!("Skipped {} unreadable: {}", skipped.len(), skipped.join(", "));
+        transfers::emit_progress(&app, j, &name, done, Some(total), "done", Some(&note));
+        transfers::clear(j);
+        return Ok(skipped);
+    }
+    transfers::finish(&app, job, &name, done, Some(total), res).map(|_| skipped)
 }
 
 /// SFTP has no server-supplied content type, so infer one from the filename,
@@ -1344,6 +1397,40 @@ mod tests {
 #[cfg(test)]
 mod tree_tests {
     use super::*;
+
+    /// Live: BD_SFTP_TEST=host:port:user:password, with a home holding
+    /// inc/root.log (root, 600) and inc/locked/ (root, 700) — a folder
+    /// download must skip those (not fail) and still read inc/a.txt.
+    #[tokio::test]
+    #[ignore]
+    async fn skip_reason_live() {
+        let spec = std::env::var("BD_SFTP_TEST").unwrap();
+        let p: Vec<&str> = spec.splitn(4, ':').collect();
+        struct H;
+        impl russh::client::Handler for H {
+            type Error = russh::Error;
+            async fn check_server_key(&mut self, _k: &russh::keys::PublicKeyOrCertificate) -> Result<bool, Self::Error> {
+                Ok(true)
+            }
+        }
+        let mut h = russh::client::connect(std::sync::Arc::new(Default::default()), (p[0], p[1].parse::<u16>().unwrap()), H)
+            .await
+            .unwrap();
+        assert!(h.authenticate_password(p[2], p[3]).await.unwrap().success());
+        let ch = h.channel_open_session().await.unwrap();
+        ch.request_subsystem(true, "sftp").await.unwrap();
+        let sftp = SftpSession::new(ch.into_stream()).await.unwrap();
+        let home = sftp.canonicalize(".").await.unwrap();
+        let e = sftp.open(format!("{home}/inc/root.log")).await.err().unwrap();
+        assert_eq!(skip_reason(&e).as_deref(), Some("Permission denied"));
+        let e = sftp.read_dir(format!("{home}/inc/locked")).await.err().unwrap();
+        assert_eq!(skip_reason(&e).as_deref(), Some("Permission denied"));
+        let e = sftp.open(format!("{home}/inc/gone.txt")).await.err().unwrap();
+        assert_eq!(skip_reason(&e).as_deref(), Some("No such file"));
+        assert!(sftp.open(format!("{home}/inc/a.txt")).await.is_ok());
+        // A non-status error (here: a timeout) must NOT be skipped.
+        assert_eq!(skip_reason(&russh_sftp::client::error::Error::Timeout), None);
+    }
 
     /// Live: BD_SFTP_TEST=host:port:user:password (throwaway sshd).
     #[tokio::test]

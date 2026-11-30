@@ -636,8 +636,10 @@ export const api = {
    *  and honors transferCancel; without one it behaves as a plain await. */
   sftpDownload: (id: string, remotePath: string, localPath: string, jobId?: string) =>
     invoke<void>("sftp_download", { id, remotePath, localPath, jobId: jobId ?? null }),
+  /** Resolves with the paths it had to skip (unreadable on the server), each
+   *  as "relative/path: reason" — empty when everything came down. */
   sftpDownloadDir: (id: string, remoteDir: string, localDir: string, jobId?: string) =>
-    invoke<void>("sftp_download_dir", { id, remoteDir, localDir, jobId: jobId ?? null }),
+    invoke<string[]>("sftp_download_dir", { id, remoteDir, localDir, jobId: jobId ?? null }),
   sftpPreview: (id: string, remotePath: string) =>
     invoke<S3Preview>("sftp_preview", { id, remotePath }),
   sftpWriteText: (id: string, remotePath: string, content: string) =>

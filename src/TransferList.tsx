@@ -15,7 +15,8 @@ function fmtSize(n: number): string {
 /** Right-hand cell: percentage when the total is known, transferred bytes
  *  while it isn't, and the outcome word once the transfer is over. */
 function stat(t: TransferItem): string {
-  if (t.state === "done") return "done";
+  // "done" with a note = finished, but some files were skipped.
+  if (t.state === "done") return t.error ? "partial" : "done";
   if (t.state === "error") return "failed";
   if (t.state === "cancelled") return "cancelled";
   return t.total ? `${Math.min(100, Math.floor((t.done / t.total) * 100))}%` : fmtSize(t.done);
@@ -42,7 +43,7 @@ export function TransferList() {
         return (
           <div
             key={t.id}
-            className={`transfer-item is-${t.state}`}
+            className={`transfer-item is-${t.state === "done" && t.error ? "partial" : t.state}`}
             title={t.error ?? undefined}
           >
             <span className="transfer-name">{maskText(t.name)}</span>
