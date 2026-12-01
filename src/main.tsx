@@ -46,3 +46,5 @@ ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
     </IdleLock>
   </LockGate>,
 );
+import { trackKeyboardInset } from "./keyboardInset";
+trackKeyboardInset();

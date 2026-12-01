@@ -16,7 +16,18 @@ const MOVE_SLOP_PX = 10;
  * Two-finger pinch zooms the terminal font (10–28 px, the same setting ⌘+/⌘−
  * change on desktop), with a brief size badge.
  */
-export function attachTouchSelect(term: Terminal, container: HTMLElement): () => void {
+export interface TouchSelectOptions {
+  /** Full-screen (alternate buffer) app WITHOUT mouse reporting, e.g. tmux with
+   *  `mouse off`: scroll one line itself and return true, or false to fall back
+   *  to a wheel event (xterm then sends arrow keys, like a desktop wheel). */
+  altScroll?: (up: boolean, gestureStart: boolean) => boolean;
+}
+
+export function attachTouchSelect(
+  term: Terminal,
+  container: HTMLElement,
+  opts: TouchSelectOptions = {},
+): () => void {
   const btn = document.createElement("button");
   btn.className = "term-touch-copy";
   btn.textContent = "Copy";
@@ -44,6 +55,11 @@ export function attachTouchSelect(term: Terminal, container: HTMLElement): () =>
   let startX = 0;
   let startY = 0;
   let selecting = false;
+  // Swipe-scroll in a full-screen app (tmux, less, vim): there's no scrollback
+  // for xterm to scroll, so a swipe becomes wheel steps / scroll keys instead.
+  let swipeY = 0;
+  let swipeAcc = 0;
+  let swipeSteps = 0;
   // Selection anchor (buffer coords) and the word it started on.
   let anchor = { col: 0, row: 0, end: 0 };
 
@@ -111,6 +127,9 @@ export function attachTouchSelect(term: Terminal, container: HTMLElement): () =>
     const t = e.touches[0];
     startX = t.clientX;
     startY = t.clientY;
+    swipeY = t.clientY;
+    swipeAcc = 0;
+    swipeSteps = 0;
     // A new touch clears any old selection (a tap elsewhere = dismiss).
     if (term.hasSelection()) {
       term.clearSelection();
@@ -143,7 +162,20 @@ export function attachTouchSelect(term: Terminal, container: HTMLElement): () =>
     if (!t) return;
     if (!selecting) {
       if (timer && Math.hypot(t.clientX - startX, t.clientY - startY) > MOVE_SLOP_PX) cancelTimer();
-      return; // let xterm scroll
+      if (timer || term.buffer.active.type !== "alternate") return; // let xterm scroll
+      e.preventDefault();
+      e.stopPropagation();
+      swipeAcc += t.clientY - swipeY;
+      swipeY = t.clientY;
+      const screen = container.querySelector<HTMLElement>(".xterm-screen");
+      const cellH = screen ? screen.clientHeight / term.rows : 16;
+      while (Math.abs(swipeAcc) >= cellH) {
+        // Finger down = see older output = scroll up.
+        const up = swipeAcc > 0;
+        swipeAcc += up ? -cellH : cellH;
+        scrollStep(up, t.clientX, t.clientY, swipeSteps++ === 0);
+      }
+      return;
     }
     e.preventDefault();
     e.stopPropagation();
@@ -152,6 +184,25 @@ export function attachTouchSelect(term: Terminal, container: HTMLElement): () =>
     const forward = cell.row > anchor.row || (cell.row === anchor.row && cell.col >= anchor.col);
     if (forward) selectRange(anchor.col, anchor.row, Math.max(cell.col, cell.row === anchor.row ? anchor.end : 0), cell.row);
     else selectRange(cell.col, cell.row, anchor.end, anchor.row);
+  };
+
+  /** One line of scroll in a full-screen app. With mouse reporting on (tmux
+   *  `mouse on`, vim `mouse=a`, htop) a wheel event lets xterm send the wheel
+   *  report; otherwise the caller may handle it (tmux copy-mode), and failing
+   *  that the same wheel makes xterm send ↑/↓ as a desktop wheel would. */
+  const scrollStep = (up: boolean, x: number, y: number, gestureStart: boolean) => {
+    if (term.modes.mouseTrackingMode === "none" && opts.altScroll?.(up, gestureStart)) return;
+    const target = container.querySelector(".xterm-screen") ?? container;
+    target.dispatchEvent(
+      new WheelEvent("wheel", {
+        deltaY: up ? -1 : 1,
+        deltaMode: WheelEvent.DOM_DELTA_LINE,
+        clientX: x,
+        clientY: y,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
   };
 
   const onEnd = (e: TouchEvent) => {
@@ -191,11 +242,11 @@ export function attachTouchSelect(term: Terminal, container: HTMLElement): () =>
     hideBtn();
   };
 
-  const opts: AddEventListenerOptions = { capture: true, passive: false };
-  container.addEventListener("touchstart", onStart, opts);
-  container.addEventListener("touchmove", onMove, opts);
-  container.addEventListener("touchend", onEnd, opts);
-  container.addEventListener("touchcancel", onEnd, opts);
+  const lopts: AddEventListenerOptions = { capture: true, passive: false };
+  container.addEventListener("touchstart", onStart, lopts);
+  container.addEventListener("touchmove", onMove, lopts);
+  container.addEventListener("touchend", onEnd, lopts);
+  container.addEventListener("touchcancel", onEnd, lopts);
   container.addEventListener("contextmenu", onContextMenu, true);
   btn.addEventListener("click", onCopy);
   // Output that scrolls or clears the screen drops the selection — drop the button too.
@@ -205,10 +256,10 @@ export function attachTouchSelect(term: Terminal, container: HTMLElement): () =>
 
   return () => {
     cancelTimer();
-    container.removeEventListener("touchstart", onStart, opts);
-    container.removeEventListener("touchmove", onMove, opts);
-    container.removeEventListener("touchend", onEnd, opts);
-    container.removeEventListener("touchcancel", onEnd, opts);
+    container.removeEventListener("touchstart", onStart, lopts);
+    container.removeEventListener("touchmove", onMove, lopts);
+    container.removeEventListener("touchend", onEnd, lopts);
+    container.removeEventListener("touchcancel", onEnd, lopts);
     container.removeEventListener("contextmenu", onContextMenu, true);
     selSub.dispose();
     clearTimeout(badgeTimer);

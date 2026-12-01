@@ -9,6 +9,7 @@ import { attachTerminalClipboard } from "./terminalClipboard";
 import { TermCopySheet } from "./TermCopySheet";
 import { readClipboard } from "./clipboard";
 import { attachTouchSelect } from "./terminalTouchSelect";
+import { applyMods, type Mods } from "./terminalModifiers";
 import { attachWebLinks, attachSearch, makeExtrasKey } from "./terminalExtras";
 import { TermSearch } from "./TermSearch";
 import type { SearchAddon } from "@xterm/addon-search";
@@ -159,6 +160,22 @@ export function SshPanel({
   const histOwner = useRef("ssh:manual");
   // tmux was requested for the CURRENT session (drives scroll keys + keybar).
   const tmuxActive = useRef(false);
+  // We put tmux into copy-mode for a swipe-scroll (cleared once the user types).
+  const tmuxCopy = useRef(false);
+  // Sticky keybar Ctrl/Alt: armed until the next key is sent.
+  const [mods, setModsState] = useState<Mods>({ ctrl: false, alt: false });
+  const modsRef = useRef<Mods>({ ctrl: false, alt: false });
+  const setMods = (m: Mods) => {
+    modsRef.current = m;
+    setModsState(m);
+  };
+  /** Combine typed input with any armed keybar modifier (then disarm). */
+  const takeMods = (data: string) => {
+    const m = modsRef.current;
+    if (!m.ctrl && !m.alt) return data;
+    setMods({ ctrl: false, alt: false });
+    return applyMods(data, m);
+  };
   // Missing-tmux banner: the server-side fallback echoes a notice we watch for
   // in the first chunk(s) of output (budget-limited so we stop scanning).
   const [tmuxMissing, setTmuxMissing] = useState(false);
@@ -272,7 +289,21 @@ export function SshPanel({
     searchRef.current = attachSearch(term);
     const extrasKey = makeExtrasKey({ term, openSearch: () => setSearchOpen(true) });
     // Long-press + drag to select on touch screens, then a floating Copy button.
-    const detachTouchSelect = attachTouchSelect(term, termHost.current);
+    // A swipe in tmux (mouse off) scrolls its history: enter copy-mode (C-b [)
+    // on the first upward swipe, then C-Up / C-Down scroll a line at a time.
+    const detachTouchSelect = attachTouchSelect(term, termHost.current, {
+      altScroll: (up, gestureStart) => {
+        if (!tmuxActive.current || !sessionId.current) return false;
+        let data = "";
+        if (up && gestureStart && !tmuxCopy.current) {
+          data = "\x02[";
+          tmuxCopy.current = true;
+        }
+        if (tmuxCopy.current) data += up ? "\x1b[1;5A" : "\x1b[1;5B";
+        if (data) invoke("ssh_write", { id: sessionId.current, data });
+        return true;
+      },
+    });
 
     // Re-apply terminal settings live when the user changes them.
     const unsubscribeSettings = subscribeSettings(() => {
@@ -289,7 +320,10 @@ export function SshPanel({
       if (sessionId.current) invoke("ssh_write", { id: sessionId.current, data });
     };
     const unregisterWriter = registerPaneWriter(paneId, writeSelf);
-    term.onData((data) => {
+    term.onData((raw) => {
+      // Any typed key (q, Esc, Enter…) may leave tmux copy-mode.
+      tmuxCopy.current = false;
+      const data = takeMods(raw);
       // With input-sync on for this pane, fan keystrokes out to every synced
       // pane (this one included); otherwise write only to our own session.
       if (!broadcastInput(paneId, data)) writeSelf(data);
@@ -657,7 +691,11 @@ export function SshPanel({
   }
 
   function sendSeq(seq: string) {
-    if (sessionId.current) invoke("ssh_write", { id: sessionId.current, data: seq });
+    tmuxCopy.current = false;
+    // An armed Alt applies to keybar keys too (e.g. Alt+← = word left).
+    const data = modsRef.current.alt ? "\x1b" + seq : seq;
+    if (modsRef.current.ctrl || modsRef.current.alt) setMods({ ctrl: false, alt: false });
+    if (sessionId.current) invoke("ssh_write", { id: sessionId.current, data });
     termRef.current?.focus();
   }
 
@@ -961,6 +999,33 @@ export function SshPanel({
 
       {connected && (
         <div className="keybar">
+          {/* Sticky modifiers: tap, then type the key (Ctrl → R = reverse search). */}
+          <button
+            className={mods.ctrl ? "mod active" : "mod"}
+            title="Ctrl — tap, then type a key (e.g. R for Ctrl+R)"
+            aria-label="Ctrl modifier"
+            aria-pressed={mods.ctrl}
+            onClick={() => {
+              setMods({ ...modsRef.current, ctrl: !modsRef.current.ctrl });
+              termRef.current?.focus();
+            }}
+          >
+            <b className="mod-glyph">⌃</b>
+            <span>Ctrl</span>
+          </button>
+          <button
+            className={mods.alt ? "mod active" : "mod"}
+            title="Alt — tap, then type a key (e.g. B for word back)"
+            aria-label="Alt modifier"
+            aria-pressed={mods.alt}
+            onClick={() => {
+              setMods({ ...modsRef.current, alt: !modsRef.current.alt });
+              termRef.current?.focus();
+            }}
+          >
+            <b className="mod-glyph">⌥</b>
+            <span>Alt</span>
+          </button>
           {keys.map((k) => (
             <button
               key={k.label}

@@ -2475,6 +2475,31 @@ button.ghost:hover,
   color: var(--muted);
   line-height: 1;
 }
+/* While the on-screen keyboard is up (keyboardInset.ts), fold the key bar into
+   one horizontally scrolling row so the terminal keeps most of the space. */
+@media (hover: none) and (pointer: coarse) {
+  .kb-open .keybar {
+    display: flex;
+    overflow-x: auto;
+    gap: 5px;
+    padding: 5px 8px;
+    scrollbar-width: none;
+  }
+  .kb-open .keybar button {
+    flex: 0 0 50px;
+    min-height: 42px;
+    padding: 4px 2px 3px;
+    gap: 2px;
+  }
+}
+.keybar button .mod-glyph {
+  font-size: 17px;
+  line-height: 18px;
+  font-weight: 600;
+}
+.keybar button.mod.active span {
+  color: var(--teal-dark);
+}
 .keybar button.danger {
   color: var(--err);
 }
@@ -6317,13 +6342,25 @@ button.ghost:hover,
      the portaled .pane fills it. */
   .pane-slot {
     flex: 0 0 auto !important;
+    /* !important: the slot's inline style sets min-width/min-height 0 (for the
+       desktop flex split), which would otherwise shrink a phone pane to its
+       content — clipping the terminal and its key bar. */
+    width: 100% !important;
     max-width: 100%;
-    min-height: calc(100dvh - 150px);
+    min-height: calc(100dvh - 150px) !important;
   }
   .pane:not(.maximized) {
     flex: 0 0 auto !important;
     width: 100%;
     max-width: 100%;
+  }
+  /* A connected terminal pane (it has the key bar) is exactly the visible area,
+     not content-sized, so its key bar and bottom rows (tmux status line, prompt)
+     stay on screen — above the on-screen keyboard too (--kb, keyboardInset.ts).
+     The connect form keeps sizing to its content so the page can scroll it. */
+  .pane-slot:has(.terminal-panel .keybar) {
+    height: calc(100dvh - 150px - max(env(safe-area-inset-bottom), var(--kb, 0px)));
+    min-height: 220px !important;
   }
   .pane.maximized {
     position: fixed !important;
