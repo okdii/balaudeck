@@ -66,7 +66,10 @@ export MACOSX_DEPLOYMENT_TARGET=12.0
 # The Mac App Store disallows self-updating binaries: compile the updater UI out
 # of the frontend (BALAUDECK_STORE_BUILD) and don't emit updater artifacts.
 export BALAUDECK_STORE_BUILD=1
-npm run tauri -- build --bundles app --config '{"bundle":{"createUpdaterArtifacts":false}}'
+# Ad-hoc sign here ("-"): step 4 re-signs with the MAS cert anyway, and left to
+# itself tauri picks the FIRST codesigning identity in the login keychain — which
+# fails as "ambiguous" on a Mac holding two same-named Apple Development certs.
+npm run tauri -- build --bundles app --config '{"bundle":{"createUpdaterArtifacts":false,"macOS":{"signingIdentity":"-"}}}'
 
 APP="$OUT/$APP_NAME.app"
 [ -d "$APP" ] || { echo "ERROR: $APP not found"; exit 1; }
