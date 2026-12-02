@@ -1,12 +1,5 @@
-• Syntax highlighting in the SFTP and S3 file viewer and editor, picked from the file name (PHP, JS/TS, Python, YAML, JSON, SQL, shell, nginx, Dockerfile, .env and 140+ more)
-• Find and replace in files (⌘F), with a search panel that matches the app's theme
-• SSL/TLS for MySQL, MariaDB and SQL Server: SSL modes, your own CA certificate, and client certificates for MySQL/MariaDB (mutual TLS)
-• PostgreSQL over SSL/TLS: SSL modes (prefer, require, verify CA, verify full), custom CA, client certificate + key
-• Test connection button in the database connection editor
-• Tags: label any connection (prod, client-a…) and filter the sidebar by #tag
-• ER diagram tabs come back after you relaunch the app
-• Connects with the database you set on every engine — managed PostgreSQL without a "postgres" database (e.g. OVH) now works, and MongoDB users limited to one database can list it
-• MySQL: support for the sha256_password authentication plugin
-• When a database connection fails you now see the server's real error message
-• Users & privileges: one-click presets (read only, read/write, developer, full access) and grouped privilege checkboxes
-• Security updates to the SSH, TLS and spreadsheet libraries
+• FTP and FTPS in the file panel: passive (PASV) or active (PORT) mode, explicit TLS (FTPES) or implicit TLS, browse, upload/download with resume, preview, edit, rename, chmod and delete
+• Pointing an SFTP connection at an FTP server now says so straight away instead of hanging
+• Single Packet Authorization (fwknop SPA) before SSH/SFTP connects — built in, no fwknop binary needed
+• "Before connecting" steps (port knock, SPA) in the quick-connect form too
+• SFTP folder download skips unreadable files and lists them, instead of failing the whole folder

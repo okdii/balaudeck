@@ -1,0 +1,5 @@
+• FTP and FTPS (passive/active, explicit/implicit TLS) in the file panel
+• Clear message when an SFTP connection hits an FTP server
+• Built-in fwknop SPA before SSH/SFTP connects
+• Port knock / SPA in the quick-connect form
+• SFTP folder download skips unreadable files
