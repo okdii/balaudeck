@@ -209,7 +209,17 @@ export interface SftpProfile extends JumpFields, PreConnect {
   folder_id?: string | null;
   /** Optional elevated SFTP server command, e.g. `sudo /usr/lib/openssh/sftp-server`. */
   sftp_command?: string | null;
+  /** "sftp" (default, over SSH) or "ftp". */
+  protocol?: "sftp" | "ftp" | null;
+  /** FTP only: "none" | "explicit" (AUTH TLS) | "implicit" (FTPS, port 990). */
+  ftp_security?: FtpSecurity | null;
+  /** FTP only: active mode (PORT) instead of passive (PASV). */
+  ftp_active?: boolean;
+  /** FTP only: accept a self-signed / untrusted TLS certificate. */
+  ftp_insecure_tls?: boolean;
 }
+
+export type FtpSecurity = "none" | "explicit" | "implicit";
 
 export interface TunnelProfile extends JumpFields {
   /** Free-form labels for filtering the sidebar (prod, staging, …). */

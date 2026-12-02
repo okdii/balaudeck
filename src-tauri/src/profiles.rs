@@ -169,6 +169,18 @@ pub struct SftpProfile {
     /// runs elevated. Empty/None = standard subsystem.
     #[serde(default)]
     pub sftp_command: Option<String>,
+    /// File protocol: "sftp" (default, over SSH) or "ftp".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<String>,
+    /// FTP only: "none" | "explicit" (AUTH TLS) | "implicit" (FTPS, port 990).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ftp_security: Option<String>,
+    /// FTP only: active mode (PORT) instead of the default passive (PASV).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ftp_active: bool,
+    /// FTP only: accept a self-signed / untrusted TLS certificate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ftp_insecure_tls: bool,
     #[serde(default, flatten)]
     pub pre: crate::preconnect::PreConnect,
     /// Free-form labels (prod, staging, client name…) for filtering the sidebar.

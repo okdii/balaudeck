@@ -9,7 +9,7 @@ import { Icon, Spinner } from "./Icon";
 import { FilePreview } from "./FilePreview";
 import { ConnectLauncher } from "./SessionUI";
 import { PreConnectFields, cleanPre, knockError, preFrom, spaError, useSpaSaved } from "./PreConnectFields";
-import type { PreConnect, SpaKeys } from "./types";
+import type { FtpSecurity, PreConnect, SpaKeys } from "./types";
 import { AskModal, type AskOptions } from "./AskModal";
 import { maskText } from "./privacy";
 import { subscribeSettings } from "./settings";
@@ -18,6 +18,7 @@ import { TransferList } from "./TransferList";
 import { BridgeMenu } from "./BridgeMenu";
 import { setBridgeTarget, type BridgeTarget } from "./bridge";
 import { isIos, pickDownloadDir, saveVia } from "./saveFile";
+import { FtpFields } from "./FtpFields";
 
 /** The user the SFTP server effectively runs as: the sudo target (a `-u` user,
  *  or root) when an elevated command is set, otherwise the SSH login user. */
@@ -90,6 +91,12 @@ export function SftpPanel({
   const [spaKeys, setSpaKeys] = useState<SpaKeys>({ key: "", hmac_key: "" });
   const spaSaved = useSpaSaved(prefill?.id || null);
   const [port, setPort] = useState("22");
+  // Manual form's file protocol. FTP sessions get "ftp:" ids and the same api
+  // calls (api.ts routes them), so only connect + a few SSH-only extras differ.
+  const [proto, setProto] = useState<"sftp" | "ftp">("sftp");
+  const [ftpSec, setFtpSec] = useState<FtpSecurity>("explicit");
+  const [ftpPassive, setFtpPassive] = useState(true);
+  const [ftpInsecure, setFtpInsecure] = useState(false);
   const [user, setUser] = useState("");
   const [auth, setAuth] = useState<AuthValue>(emptyAuth());
   const [status, setStatus] = useState("disconnected");
@@ -135,6 +142,10 @@ export function SftpPanel({
       setHost(prefill.host);
       setPort(String(prefill.port));
       setUser(prefill.user);
+      setProto(prefill.protocol === "ftp" ? "ftp" : "sftp");
+      setFtpSec(prefill.ftp_security ?? "explicit");
+      setFtpPassive(!prefill.ftp_active);
+      setFtpInsecure(!!prefill.ftp_insecure_tls);
       setAuth({ ...emptyAuth(), auth: prefill.auth });
       setPre(preFrom(prefill));
       setSpaKeys({ key: "", hmac_key: "" });
@@ -164,7 +175,7 @@ export function SftpPanel({
   useEffect(() => {
     setBridgeTarget(
       paneKey,
-      sessionId
+      sessionId && !sessionId.startsWith("ftp:")
         ? {
             kind: "sftp",
             paneId: paneKey,
@@ -213,7 +224,10 @@ export function SftpPanel({
     const loginUser = override ? override.user : user;
     const labelHost = override ? override.host : host;
     const cmd = override ? override.sftp_command : prefill?.sftp_command;
-    const label = `${effectiveSftpUser(loginUser, cmd)}@${labelHost}`;
+    const isFtp = (override ? override.protocol : proto) === "ftp";
+    const label = isFtp
+      ? `${loginUser || "anonymous"}@${labelHost}`
+      : `${effectiveSftpUser(loginUser, cmd)}@${labelHost}`;
     if (!override) {
       const err = knockError(pre.knock_ports ?? "") || spaError(pre, spaKeys, spaSaved);
       if (err) {
@@ -223,7 +237,34 @@ export function SftpPanel({
       }
     }
     try {
-      const id = await api.sftpConnect(
+      const id = isFtp
+        ? await api.ftpConnect(
+            override
+              ? {
+                  host: override.host,
+                  port: override.port,
+                  user: override.user,
+                  profile_id: override.id,
+                  security: override.ftp_security ?? "explicit",
+                  passive: !override.ftp_active,
+                  insecure_tls: !!override.ftp_insecure_tls,
+                }
+              : {
+                  host,
+                  port: Number(port) || 21,
+                  user,
+                  password: auth.password || null,
+                  profile_id: prefill?.id || null,
+                  security: ftpSec,
+                  passive: ftpPassive,
+                  insecure_tls: ftpInsecure,
+                  pre_connect: cleanPre(pre),
+                  spa_keys: pre.spa
+                    ? { key: spaKeys.key?.trim() || null, hmac_key: spaKeys.hmac_key?.trim() || null }
+                    : null,
+                },
+          )
+        : await api.sftpConnect(
         override
           ? {
               host: override.host,
@@ -254,7 +295,8 @@ export function SftpPanel({
       setSessionId(id);
       setConnLabel(label);
       setStatus("connected");
-      onConnInfo?.(
+      // An FTP host isn't an SSH host: don't offer it to "open SSH here" panes.
+      if (!isFtp) onConnInfo?.(
         override ?? {
           id: prefill?.id ?? "",
           name: prefill?.name ?? label,
@@ -576,6 +618,18 @@ export function SftpPanel({
   }
 
   const connecting = status === "connecting…";
+  const isFtpSession = !!sessionId?.startsWith("ftp:");
+  /** Switching protocol moves a default port along with it (22 ⇄ 21/990). */
+  function pickProto(p: "sftp" | "ftp") {
+    setProto(p);
+    if (p === "ftp" && (port === "22" || port === "")) setPort(ftpSec === "implicit" ? "990" : "21");
+    if (p === "sftp" && (port === "21" || port === "990" || port === "")) setPort("22");
+  }
+  function pickFtpSec(v: FtpSecurity) {
+    setFtpSec(v);
+    if (v === "implicit" && port === "21") setPort("990");
+    if (v !== "implicit" && port === "990") setPort("21");
+  }
 
   useEffect(() => {
     onSession?.(sessionId ? connLabel : "");
@@ -592,7 +646,7 @@ export function SftpPanel({
       <div className="panel">
         <ConnectLauncher
           icon="sftp"
-          title="Connect SFTP"
+          title="Connect SFTP / FTP"
           presets={presetProfiles.map((p) => ({ id: p.id, label: p.name || `${p.user}@${p.host}` }))}
           selectedId={selectedProfileId}
           onSelect={setSelectedProfileId}
@@ -603,16 +657,38 @@ export function SftpPanel({
           error={lastError}
         >
           <div className="form-row">
+            <select value={proto} onChange={(e) => pickProto(e.target.value as "sftp" | "ftp")} aria-label="Protocol">
+              <option value="sftp">SFTP (SSH)</option>
+              <option value="ftp">FTP / FTPS</option>
+            </select>
             <input placeholder="host" value={host} onChange={(e) => setHost(e.target.value)} />
             <input className="port" placeholder="port" value={port} onChange={(e) => setPort(e.target.value)} />
-            <input placeholder="user" value={user} onChange={(e) => setUser(e.target.value)} />
+            <input
+              placeholder={proto === "ftp" ? "user (blank = anonymous)" : "user"}
+              value={user}
+              onChange={(e) => setUser(e.target.value)}
+            />
           </div>
-          <AuthFields value={auth} onChange={setAuth} saved={!!prefill?.id} />
+          {proto === "ftp" ? (
+            <FtpFields
+              password={auth.password}
+              onPassword={(password) => setAuth({ ...auth, password })}
+              saved={!!prefill?.id}
+              security={ftpSec}
+              onSecurity={pickFtpSec}
+              passive={ftpPassive}
+              onPassive={setFtpPassive}
+              insecure={ftpInsecure}
+              onInsecure={setFtpInsecure}
+            />
+          ) : (
+            <AuthFields value={auth} onChange={setAuth} saved={!!prefill?.id} />
+          )}
           <PreConnectFields
             value={pre}
             onChange={setPre}
             host={host}
-            port={Number(port) || 22}
+            port={Number(port) || (proto === "ftp" ? 21 : 22)}
             user={user}
             spaKeys={spaKeys}
             onSpaKeys={setSpaKeys}
@@ -755,6 +831,7 @@ export function SftpPanel({
                       >
                         <Icon name="download" size={14} />
                       </button>
+                      {!isFtpSession && (
                       <button
                         className="icon"
                         title={e.is_dir ? "Copy folder to S3…" : "Copy to S3…"}
@@ -765,6 +842,7 @@ export function SftpPanel({
                       >
                         <Icon name="bucket" size={14} />
                       </button>
+                      )}
                       <button
                         className="icon"
                         title="Permissions"

@@ -14,6 +14,7 @@ mod spa;
 mod profiles;
 mod s3;
 mod sftp;
+mod ftp;
 mod spreadsheet;
 mod sql_import;
 mod staging;
@@ -56,6 +57,7 @@ pub fn run() {
     builder
         .manage(ssh::SshState::default())
         .manage(sftp::SftpState::default())
+        .manage(ftp::FtpState::default())
         .manage(tunnel::TunnelState::default())
         .manage(local::LocalState::default())
         .manage(gdrive::GdriveState::default())
@@ -217,6 +219,20 @@ pub fn run() {
             sftp::sftp_chmod,
             sftp::sftp_remove,
             sftp::sftp_close,
+            ftp::ftp_connect,
+            ftp::ftp_home,
+            ftp::ftp_list,
+            ftp::ftp_download,
+            ftp::ftp_download_dir,
+            ftp::ftp_preview,
+            ftp::ftp_upload,
+            ftp::ftp_upload_dir,
+            ftp::ftp_mkdir,
+            ftp::ftp_write_text,
+            ftp::ftp_rename,
+            ftp::ftp_chmod,
+            ftp::ftp_remove,
+            ftp::ftp_close,
             transfers::transfer_cancel,
             tunnel::tunnel_start,
             tunnel::tunnel_stop,

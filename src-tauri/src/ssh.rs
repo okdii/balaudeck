@@ -484,6 +484,66 @@ async fn keyboard_interactive(
     Err("authentication failed (too many prompts)".into())
 }
 
+const FTP_BANNER_MSG: &str =
+    "is an FTP server, not SSH — set the connection's protocol to FTP / FTPS (port 21)";
+
+/// Wraps the SSH socket and fails fast when the server greets with an FTP
+/// banner ("220 …"). russh skips non-SSH lines before the version string (RFC
+/// 4253 allows them), so pointing SFTP at an FTP port would otherwise hang
+/// until a timeout. Only the first bytes are inspected; afterwards it is a
+/// plain pass-through.
+struct FtpBannerGuard<S> {
+    inner: S,
+    head: Vec<u8>,
+}
+
+impl<S> FtpBannerGuard<S> {
+    fn new(inner: S) -> Self {
+        Self { inner, head: Vec::with_capacity(4) }
+    }
+}
+
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for FtpBannerGuard<S> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let res = std::pin::Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let std::task::Poll::Ready(Ok(())) = &res {
+            if self.head.len() < 4 {
+                let take = (4 - self.head.len()).min(buf.filled().len() - before);
+                let new = buf.filled()[before..before + take].to_vec();
+                self.head.extend_from_slice(&new);
+                if self.head.len() == 4 && (self.head == b"220 " || self.head == b"220-") {
+                    return std::task::Poll::Ready(Err(std::io::Error::other(FTP_BANNER_MSG)));
+                }
+            }
+        }
+        res
+    }
+}
+
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for FtpBannerGuard<S> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 /// Resolve a secret: inline value wins, otherwise fall back to the keychain.
 fn resolve_secret(inline: &Option<String>, profile_id: &Option<String>, slot: &str) -> Option<String> {
     if let Some(v) = inline {
@@ -611,9 +671,20 @@ async fn connect_inner(
     // tunnel a direct-tcpip channel to the target to run SSH over.
     let (mut handle, jump_conn): (client::Handle<ClientHandler>, Option<Box<SshConn>>) = match jump {
         None => {
-            let h = client::connect(config, (host, port), handler)
+            let socket = tokio::net::TcpStream::connect((host, port))
                 .await
                 .map_err(|e| format!("connect to {host}:{port} failed: {e}"))?;
+            let _ = socket.set_nodelay(true);
+            let h = client::connect_stream(config, FtpBannerGuard::new(socket), handler)
+                .await
+                .map_err(|e| {
+                    let msg = e.to_string();
+                    if msg.contains(FTP_BANNER_MSG) {
+                        format!("{host}:{port} {FTP_BANNER_MSG}")
+                    } else {
+                        format!("connect to {host}:{port} failed: {msg}")
+                    }
+                })?;
             (h, None)
         }
         Some(j) => {
@@ -1122,7 +1193,32 @@ pub async fn ssh_close(state: State<'_, SshState>, id: String) -> Result<(), Str
 
 #[cfg(test)]
 mod tests {
+
+    /// An FTP server's "220" greeting fails the SSH handshake at once with a
+    /// protocol hint, instead of russh waiting for an SSH version line.
+    #[tokio::test]
+    async fn ftp_banner_fails_fast() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            let (mut s, _) = listener.accept().await.unwrap();
+            s.write_all(b"220 (vsFTPd 3.0.5)\r\n").await.unwrap();
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        });
+        let sock = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let handler = ClientHandler { captured_fingerprint: Arc::new(StdMutex::new(None)), forwarded_tx: None };
+        let res = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client::connect_stream(Arc::new(client::Config::default()), FtpBannerGuard::new(sock), handler),
+        )
+        .await
+        .expect("must not hang");
+        let err = res.err().expect("must fail").to_string();
+        assert!(err.contains(FTP_BANNER_MSG), "{err}");
+    }
     use super::tmux_session_name;
+    use super::{client, Arc, ClientHandler, FtpBannerGuard, StdMutex, FTP_BANNER_MSG};
 
     #[test]
     fn tmux_name_is_shell_safe() {

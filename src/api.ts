@@ -27,6 +27,7 @@ import type {
   SavedQuery,
   SchemaObjects,
   SftpEntry,
+  FtpSecurity,
   SftpProfile,
   SshProfile,
   TunnelInfo,
@@ -69,6 +70,10 @@ export type DumpS3Target = {
   key: string;
   transfer_job_id?: string | null;
 };
+
+/** File-panel sessions: "ftp:…" ids are served by the ftp_* commands, the
+ *  rest by sftp_* — so the panel calls one API for both protocols. */
+const fileCmd = (id: string, op: string) => (id.startsWith("ftp:") ? `ftp_${op}` : `sftp_${op}`);
 
 export const api = {
   profilesLoad: () => invoke<ProfileStore>("profiles_load"),
@@ -630,31 +635,45 @@ export const api = {
     pre_connect?: PreConnect | null;
     spa_keys?: SpaKeys | null;
   }) => invoke<string>("sftp_connect", { params }),
-  sftpHome: (id: string) => invoke<string>("sftp_home", { id }),
-  sftpList: (id: string, path: string) => invoke<SftpEntry[]>("sftp_list", { id, path }),
+  /** FTP/FTPS session for the file panel. Its id starts with "ftp:", and the
+   *  sftp* calls below route such ids to the matching ftp_* commands. */
+  ftpConnect: (params: {
+    host: string;
+    port: number;
+    user: string;
+    password?: string | null;
+    profile_id?: string | null;
+    security?: FtpSecurity;
+    passive?: boolean;
+    insecure_tls?: boolean;
+    pre_connect?: PreConnect | null;
+    spa_keys?: SpaKeys | null;
+  }) => invoke<string>("ftp_connect", { params }),
+  sftpHome: (id: string) => invoke<string>(fileCmd(id, "home"), { id }),
+  sftpList: (id: string, path: string) => invoke<SftpEntry[]>(fileCmd(id, "list"), { id, path }),
   /** With a `jobId`, streams `transfer://progress` events (see transfers.ts)
    *  and honors transferCancel; without one it behaves as a plain await. */
   sftpDownload: (id: string, remotePath: string, localPath: string, jobId?: string) =>
-    invoke<void>("sftp_download", { id, remotePath, localPath, jobId: jobId ?? null }),
+    invoke<void>(fileCmd(id, "download"), { id, remotePath, localPath, jobId: jobId ?? null }),
   /** Resolves with the paths it had to skip (unreadable on the server), each
    *  as "relative/path: reason" — empty when everything came down. */
   sftpDownloadDir: (id: string, remoteDir: string, localDir: string, jobId?: string) =>
-    invoke<string[]>("sftp_download_dir", { id, remoteDir, localDir, jobId: jobId ?? null }),
+    invoke<string[]>(fileCmd(id, "download_dir"), { id, remoteDir, localDir, jobId: jobId ?? null }),
   sftpPreview: (id: string, remotePath: string) =>
-    invoke<S3Preview>("sftp_preview", { id, remotePath }),
+    invoke<S3Preview>(fileCmd(id, "preview"), { id, remotePath }),
   sftpWriteText: (id: string, remotePath: string, content: string) =>
-    invoke<void>("sftp_write_text", { id, remotePath, content }),
+    invoke<void>(fileCmd(id, "write_text"), { id, remotePath, content }),
   sftpUpload: (id: string, localPath: string, remotePath: string, jobId?: string) =>
-    invoke<void>("sftp_upload", { id, localPath, remotePath, jobId: jobId ?? null }),
+    invoke<void>(fileCmd(id, "upload"), { id, localPath, remotePath, jobId: jobId ?? null }),
   sftpUploadDir: (id: string, localDir: string, remoteDir: string, jobId?: string) =>
-    invoke<void>("sftp_upload_dir", { id, localDir, remoteDir, jobId: jobId ?? null }),
-  sftpMkdir: (id: string, path: string) => invoke<void>("sftp_mkdir", { id, path }),
-  sftpRename: (id: string, from: string, to: string) => invoke<void>("sftp_rename", { id, from, to }),
+    invoke<void>(fileCmd(id, "upload_dir"), { id, localDir, remoteDir, jobId: jobId ?? null }),
+  sftpMkdir: (id: string, path: string) => invoke<void>(fileCmd(id, "mkdir"), { id, path }),
+  sftpRename: (id: string, from: string, to: string) => invoke<void>(fileCmd(id, "rename"), { id, from, to }),
   sftpChmod: (id: string, path: string, mode: number) =>
-    invoke<void>("sftp_chmod", { id, path, mode }),
+    invoke<void>(fileCmd(id, "chmod"), { id, path, mode }),
   sftpRemove: (id: string, path: string, isDir: boolean) =>
-    invoke<void>("sftp_remove", { id, path, isDir }),
-  sftpClose: (id: string) => invoke<void>("sftp_close", { id }),
+    invoke<void>(fileCmd(id, "remove"), { id, path, isDir }),
+  sftpClose: (id: string) => invoke<void>(fileCmd(id, "close"), { id }),
 
   /** Flag a running job-id transfer for cancellation (cooperative — the
    *  backend cleans up and ends the job with a "cancelled" event, not an error). */

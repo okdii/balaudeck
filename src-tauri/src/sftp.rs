@@ -20,7 +20,7 @@ use crate::transfers;
 
 /// Transfer chunk size. russh-sftp clamps each wire request to the server's
 /// negotiated limit itself, so a bigger buffer is safe and cuts round-trips.
-const CHUNK: usize = 64 * 1024;
+pub(crate) const CHUNK: usize = 64 * 1024;
 
 /// A live SFTP session plus the SSH connection keeping its transport alive.
 pub(crate) struct SftpConn {
@@ -366,12 +366,12 @@ pub async fn sftp_download(
 /// correct byte prefix, so we continue from it; a complete destination is
 /// skipped; a stale/longer one is redone from scratch.
 #[derive(Debug, PartialEq, Eq)]
-enum ResumePlan {
+pub(crate) enum ResumePlan {
     Skip,
     Fresh,
     Resume(u64),
 }
-fn plan_resume(dest_size: u64, source_size: u64) -> ResumePlan {
+pub(crate) fn plan_resume(dest_size: u64, source_size: u64) -> ResumePlan {
     if dest_size == 0 {
         ResumePlan::Fresh
     } else if dest_size == source_size {
@@ -388,7 +388,7 @@ async fn remote_size(sftp: &SftpSession, path: &str) -> u64 {
     sftp.metadata(path).await.ok().and_then(|m| m.size).unwrap_or(0)
 }
 /// Local file size; 0 when the file doesn't exist yet.
-async fn local_size(path: &Path) -> u64 {
+pub(crate) async fn local_size(path: &Path) -> u64 {
     tokio::fs::metadata(path).await.map(|m| m.len()).unwrap_or(0)
 }
 
@@ -614,7 +614,7 @@ pub async fn sftp_download_dir(
 /// SFTP has no server-supplied content type, so infer one from the filename,
 /// falling back to `application/octet-stream`. Mirrors what an S3 server would
 /// have reported in `s3_preview`.
-fn guess_content_type(remote_path: &str) -> String {
+pub(crate) fn guess_content_type(remote_path: &str) -> String {
     mime_guess::from_path(remote_path)
         .first_raw()
         .unwrap_or("application/octet-stream")
@@ -623,7 +623,7 @@ fn guess_content_type(remote_path: &str) -> String {
 
 /// How a preview's bytes should be presented, decided before the read so we
 /// know whether to read the whole file (pdf/image) or just a bounded window.
-enum PreviewKind {
+pub(crate) enum PreviewKind {
     Pdf,
     Image,
     TooLarge,
@@ -634,7 +634,7 @@ enum PreviewKind {
 /// Turn the already-read `bytes` into an [`S3Preview`], applying the same
 /// text/binary sniff as `s3_preview` for the generic case. Pure (no I/O) so it
 /// is unit-testable; the caller does the SFTP reads and picks the `kind`.
-fn build_preview(
+pub(crate) fn build_preview(
     content_type: String,
     size: i64,
     kind: PreviewKind,

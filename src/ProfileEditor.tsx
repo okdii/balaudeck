@@ -21,7 +21,8 @@ import { defaultTmuxSession } from "./settings";
 import { Icon, Spinner } from "./Icon";
 import { HostPicker, type Preset } from "./SessionUI";
 import { PreConnectFields, cleanPre, knockError, preFrom, spaError, useSpaSaved } from "./PreConnectFields";
-import type { PreConnect, SpaKeys } from "./types";
+import type { FtpSecurity, PreConnect, SpaKeys } from "./types";
+import { FtpFields } from "./FtpFields";
 
 type AnyProfile = SshProfile | DbProfile | SftpProfile | TunnelProfile;
 
@@ -210,6 +211,25 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
   // SFTP: optional sudo password for the elevated command (kept in keychain,
   // never prefilled — blank on edit means "keep existing").
   const [sudoPassword, setSudoPassword] = useState("");
+  // SFTP kind can also hold an FTP/FTPS server (same file panel).
+  const [proto, setProto] = useState<"sftp" | "ftp">(init?.protocol === "ftp" ? "ftp" : "sftp");
+  const [ftpSec, setFtpSec] = useState<FtpSecurity>(init?.ftp_security ?? "explicit");
+  const [ftpPassive, setFtpPassive] = useState(!init?.ftp_active);
+  const [ftpInsecure, setFtpInsecure] = useState(!!init?.ftp_insecure_tls);
+  const isFtp = kind === "sftp" && proto === "ftp";
+  function pickProto(p: "sftp" | "ftp") {
+    setProto(p);
+    if (p === "ftp") {
+      setBaseSshId("");
+      setAuth((a) => ({ ...a, auth: "password" }));
+      if (port === "22" || port === "") setPort(ftpSec === "implicit" ? "990" : "21");
+    } else if (port === "21" || port === "990" || port === "") setPort("22");
+  }
+  function pickFtpSec(v: FtpSecurity) {
+    setFtpSec(v);
+    if (v === "implicit" && port === "21") setPort("990");
+    if (v !== "implicit" && port === "990") setPort("21");
+  }
 
   // SSH / SFTP: optional jump host (ProxyJump) — connect through a saved SSH
   // host or a manually-entered one, then on to the target.
@@ -319,7 +339,17 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
           const sec = secrets(auth);
           const hasInline = sec.some(Boolean);
           await api.sftpProfileSave(
-            { ...profile, ...jumpFields(), sftp_command: sftpCommand.trim() || null },
+            isFtp
+              ? {
+                  ...profile,
+                  auth: "password",
+                  protocol: "ftp",
+                  ftp_security: ftpSec,
+                  ftp_active: !ftpPassive,
+                  ftp_insecure_tls: ftpSec !== "none" && ftpInsecure,
+                  sftp_command: null,
+                }
+              : { ...profile, ...jumpFields(), sftp_command: sftpCommand.trim() || null },
             sec[0],
             sec[1],
             sec[2],
@@ -601,7 +631,16 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
                 </div>
               </label>
             )}
-            {kind === "sftp" && sshProfiles.length > 0 && (
+            {kind === "sftp" && (
+              <label>
+                Protocol
+                <select value={proto} onChange={(e) => pickProto(e.target.value as "sftp" | "ftp")}>
+                  <option value="sftp">SFTP — file transfer over SSH</option>
+                  <option value="ftp">FTP / FTPS</option>
+                </select>
+              </label>
+            )}
+            {kind === "sftp" && !isFtp && sshProfiles.length > 0 && (
               <label>
                 Base on saved SSH host <small>— optional; fills the fields below and reuses its login</small>
                 <select
@@ -682,7 +721,7 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
                 <input value={user} onChange={(e) => setUser(e.target.value)} />
               </label>
             )}
-            {isSshAuth && (
+            {isSshAuth && !isFtp && (
               <div className="jump-field">
                 <label className="check-row">
                   <input
@@ -856,7 +895,20 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
                 )}
               </>
             )}
-            {kind === "sftp" && (
+            {isFtp && (
+              <FtpFields
+                password={auth.password}
+                onPassword={(password) => setAuth((a) => ({ ...a, auth: "password", password }))}
+                saved={editing}
+                security={ftpSec}
+                onSecurity={pickFtpSec}
+                passive={ftpPassive}
+                onPassive={setFtpPassive}
+                insecure={ftpInsecure}
+                onInsecure={setFtpInsecure}
+              />
+            )}
+            {kind === "sftp" && !isFtp && (
               <label>
                 SFTP server command <small>— optional; for sudo, e.g. sudo /usr/lib/openssh/sftp-server</small>
                 <input
@@ -866,7 +918,7 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
                 />
               </label>
             )}
-            {kind === "sftp" && sftpCommand.trim().toLowerCase().startsWith("sudo") && (
+            {kind === "sftp" && !isFtp && sftpCommand.trim().toLowerCase().startsWith("sudo") && (
               <label>
                 Sudo password{" "}
                 <small>— optional; leave blank for passwordless (NOPASSWD) sudo{editing ? ", or to keep the saved one" : ""}</small>
@@ -1113,7 +1165,7 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
             />
           </label>
         )}
-        {isSshAuth && (
+        {isSshAuth && !isFtp && (
           <label>
             Authentication{" "}
             {editing

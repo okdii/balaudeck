@@ -938,6 +938,17 @@ button.icon.on {
   flex-direction: column;
   gap: 6px;
 }
+/* FTP options (file panel form + profile editor) */
+.ftp-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ftp-fields > label:not(.check-row) {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
 /* Connection colour swatches (profile editor) */
 .color-swatches {
   display: flex;

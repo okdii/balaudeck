@@ -414,6 +414,23 @@ pub(crate) mod tls {
         }
     }
 
+    /// Plain rustls client config for other protocols (FTPS): Mozilla roots,
+    /// or — when `verify` is off — accept any certificate (self-signed servers).
+    pub(crate) fn basic_client_config(verify: bool) -> Result<ClientConfig, String> {
+        let builder = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?;
+        let config = if verify {
+            builder.with_root_certificates(roots(None)?).with_no_client_auth()
+        } else {
+            builder
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(NoVerify(provider())))
+                .with_no_client_auth()
+        };
+        Ok(config)
+    }
+
     fn provider() -> Arc<rustls::crypto::CryptoProvider> {
         Arc::new(rustls::crypto::ring::default_provider())
     }
