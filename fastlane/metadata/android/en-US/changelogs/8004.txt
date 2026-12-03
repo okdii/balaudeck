@@ -1,0 +1,3 @@
+• Files: Created and Modified columns
+• Sort the file list by any column
+• Filter files by name

@@ -54,8 +54,8 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 0.8.3
-        CFBundleVersion: "0.8.3"
+        CFBundleShortVersionString: 0.8.4
+        CFBundleVersion: "0.8.4"
         NSFaceIDUsageDescription: BalauDeck uses Face ID to unlock the app and keep your saved connections private.
         ITSAppUsesNonExemptEncryption: false
         # Show the app's Documents folder (downloaded folders, Documents/Downloads)
