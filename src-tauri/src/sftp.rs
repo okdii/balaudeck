@@ -24,7 +24,7 @@ pub(crate) const CHUNK: usize = 64 * 1024;
 
 /// A live SFTP session plus the SSH connection keeping its transport alive.
 pub(crate) struct SftpConn {
-    _conn: crate::ssh::SshConn,
+    ssh: crate::ssh::SshConn,
     pub(crate) sftp: SftpSession,
 }
 
@@ -68,6 +68,11 @@ pub struct SftpEntry {
     pub size: u64,
     pub mtime: u64,
     pub permissions: u32,
+    /// Creation (birth) time in epoch seconds, when the server can report it.
+    /// SFTP v3 has no such attribute: the panel fetches it separately with
+    /// `sftp_created`. FTP fills it from the MLSD `create` fact.
+    #[serde(default)]
+    pub created: Option<u64>,
 }
 
 #[tauri::command]
@@ -181,7 +186,7 @@ pub async fn sftp_connect(
     state.conns.lock().await.insert(
         id.clone(),
         Arc::new(SftpConn {
-            _conn: conn,
+            ssh: conn,
             sftp,
         }),
     );
@@ -246,10 +251,45 @@ pub async fn sftp_list(
             size: meta.size.unwrap_or(0),
             mtime: meta.mtime.unwrap_or(0) as u64,
             permissions: meta.permissions.unwrap_or(0),
+            created: None,
         });
     }
     entries.sort_by(|a, b| (b.is_dir, a.name.to_lowercase()).cmp(&(a.is_dir, b.name.to_lowercase())));
     Ok(entries)
+}
+
+/// Creation (birth) times for a directory's entries, name → epoch seconds.
+/// SFTP v3 carries no creation time, so ask the server's `stat` over an exec
+/// channel: GNU `%W` (Linux) or BSD `%B` (macOS/BSD). Best effort — a server
+/// without a shell (internal-sftp only), a filesystem/kernel that doesn't record
+/// birth time (reported as 0) or an unreadable entry just leaves it out.
+#[tauri::command]
+pub async fn sftp_created(
+    state: State<'_, SftpState>,
+    id: String,
+    path: String,
+) -> Result<HashMap<String, u64>, String> {
+    let c = conn(&state, &id).await?;
+    let cmd = format!(
+        "cd -- {} 2>/dev/null || exit 0; \
+         if stat -c %W . >/dev/null 2>&1; then \
+         find . -mindepth 1 -maxdepth 1 -exec stat -c '%W %n' {{}} + 2>/dev/null; \
+         else find . -mindepth 1 -maxdepth 1 -exec stat -f '%B %N' {{}} + 2>/dev/null; fi",
+        crate::ssh::sh_quote(&path)
+    );
+    let out = crate::ssh::exec_capture_limit(&c.ssh.handle, &cmd, 4 * 1024 * 1024).await?;
+    Ok(parse_created(&out))
+}
+
+fn parse_created(out: &str) -> HashMap<String, u64> {
+    out.lines()
+        .filter_map(|l| {
+            let (t, name) = l.split_once(' ')?;
+            let t: u64 = t.parse().ok().filter(|t| *t > 0)?;
+            let name = name.strip_prefix("./")?;
+            (!name.is_empty() && !name.contains('/')).then(|| (name.to_string(), t))
+        })
+        .collect()
 }
 
 /// Download a remote file, streamed chunk by chunk. With a `job_id`, stats
@@ -1397,6 +1437,15 @@ mod tests {
 #[cfg(test)]
 mod tree_tests {
     use super::*;
+
+    #[test]
+    fn created_times_parse_gnu_and_bsd_output() {
+        let out = "1700000000 ./a.txt\n0 ./no-birth\n1700000001 ./with space\n? ./busybox\ngarbage\n";
+        let m = parse_created(out);
+        assert_eq!(m.get("a.txt"), Some(&1_700_000_000));
+        assert_eq!(m.get("with space"), Some(&1_700_000_001));
+        assert_eq!(m.len(), 2, "zero/unknown/garbage lines are dropped: {m:?}");
+    }
 
     /// Live: BD_SFTP_TEST=host:port:user:password, with a home holding
     /// inc/root.log (root, 600) and inc/locked/ (root, 700) — a folder

@@ -651,6 +651,9 @@ export const api = {
   }) => invoke<string>("ftp_connect", { params }),
   sftpHome: (id: string) => invoke<string>(fileCmd(id, "home"), { id }),
   sftpList: (id: string, path: string) => invoke<SftpEntry[]>(fileCmd(id, "list"), { id, path }),
+  /** SFTP only: creation times (name → epoch s) via the server's `stat`; best effort. */
+  sftpCreated: (id: string, path: string) =>
+    invoke<Record<string, number>>("sftp_created", { id, path }),
   /** With a `jobId`, streams `transfer://progress` events (see transfers.ts)
    *  and honors transferCancel; without one it behaves as a plain await. */
   sftpDownload: (id: string, remotePath: string, localPath: string, jobId?: string) =>

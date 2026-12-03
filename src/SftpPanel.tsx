@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { StoreAiCtx } from "./ai/tools/stores";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
@@ -103,6 +103,12 @@ export function SftpPanel({
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [path, setPath] = useState("/");
   const [entries, setEntries] = useState<SftpEntry[]>([]);
+  // Listing view: name filter + column sort (folders always stay on top).
+  const [filter, setFilter] = useState("");
+  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "name", dir: 1 });
+  // Bumped on every refresh so a slow creation-time lookup for an old listing
+  // can't paint dates onto the new one.
+  const listGen = useRef(0);
   // Names of entries ticked for a batch download. Cleared whenever the listing
   // changes (navigate/refresh/disconnect), since the names it refers to do too.
   const [selected, setSelected] = useState<Set<string>>(new Set());
@@ -207,10 +213,23 @@ export function SftpPanel({
     setPreview(null);
     setPreviewLoading(false);
     setSelected(new Set()); // names are about to change
+    const gen = ++listGen.current;
     try {
       const list = await api.sftpList(id, p);
       setEntries(list);
+      if (p !== path) setFilter("");
       setPath(p);
+      // SFTP has no creation-time attribute: fetch it out of band (best
+      // effort, via the server's `stat`) and merge it in when it arrives.
+      if (!id.startsWith("ftp:")) {
+        api
+          .sftpCreated(id, p)
+          .then((m) => {
+            if (gen !== listGen.current || Object.keys(m).length === 0) return;
+            setEntries((cur) => cur.map((e) => (m[e.name] ? { ...e, created: m[e.name] } : e)));
+          })
+          .catch(() => {});
+      }
     } catch (e) {
       setError(String(e));
     }
@@ -408,8 +427,56 @@ export function SftpPanel({
 
   // Header checkbox: select every row when not all are ticked, else clear.
   function toggleSelectAll() {
-    setSelected((s) => (s.size === entries.length ? new Set() : new Set(entries.map((e) => e.name))));
+    const names = view.map((e) => e.name);
+    setSelected((s) => (names.length > 0 && names.every((n) => s.has(n)) ? new Set() : new Set(names)));
   }
+
+  const view = useMemo(() => {
+    const q = filter.trim().toLowerCase();
+    const list = q ? entries.filter((e) => e.name.toLowerCase().includes(q)) : entries.slice();
+    const val = (e: SftpEntry): number | string => {
+      switch (sort.key) {
+        case "size":
+          return e.is_dir ? -1 : e.size;
+        case "created":
+          return e.created ?? -1;
+        case "modified":
+          return e.mtime;
+        case "perms":
+          return e.permissions & 0o777;
+        default:
+          return e.name.toLowerCase();
+      }
+    };
+    list.sort((a, b) => {
+      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+      const x = val(a);
+      const y = val(b);
+      // Ties (e.g. every folder's "size") stay A→Z whichever way the column sorts.
+      if (x === y) return a.name.localeCompare(b.name);
+      return (x < y ? -1 : 1) * sort.dir;
+    });
+    return list;
+  }, [entries, filter, sort]);
+
+  const allViewSelected = view.length > 0 && view.every((e) => selected.has(e.name));
+  const someViewSelected = view.some((e) => selected.has(e.name));
+
+  function sortBy(key: SortKey) {
+    // Dates and sizes read most usefully newest/largest first.
+    setSort((s) => (s.key === key ? { key, dir: s.dir === 1 ? -1 : 1 } : { key, dir: key === "name" || key === "perms" ? 1 : -1 }));
+  }
+
+  const sortTh = (key: SortKey, label: string, className?: string) => (
+    <th
+      className={["sortable", className].filter(Boolean).join(" ")}
+      onClick={() => sortBy(key)}
+      title="Click to sort"
+    >
+      {label}
+      {sort.key === key && <span className="sort-arrow">{sort.dir === 1 ? " ▲" : " ▼"}</span>}
+    </th>
+  );
 
   // Download every ticked entry into one chosen local folder as separate,
   // individually-cancellable transfers (files land directly in it; folders are
@@ -775,6 +842,23 @@ export function SftpPanel({
               </button>
             </div>
           )}
+          <div className="form-row sftp-filterbar">
+            <input
+              className="sftp-filter"
+              type="search"
+              placeholder="Filter by name"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+            />
+            {filter.trim() && (
+              <span className="sftp-selcount">
+                {view.length} of {entries.length}
+              </span>
+            )}
+          </div>
           <div className="grid-wrap sftp-wrap">
             <table className="grid sftp">
               <thead>
@@ -784,20 +868,29 @@ export function SftpPanel({
                       type="checkbox"
                       title="Select all"
                       ref={(el) => {
-                        if (el) el.indeterminate = selected.size > 0 && selected.size < entries.length;
+                        if (el) el.indeterminate = someViewSelected && !allViewSelected;
                       }}
-                      checked={entries.length > 0 && selected.size === entries.length}
+                      checked={allViewSelected}
                       onChange={toggleSelectAll}
                     />
                   </th>
-                  <th>Name</th>
-                  <th>Size</th>
-                  <th>Perms</th>
+                  {sortTh("name", "Name")}
+                  {sortTh("size", "Size")}
+                  {sortTh("created", "Created", "date-col")}
+                  {sortTh("modified", "Modified", "date-col")}
+                  {sortTh("perms", "Perms")}
                   <th></th>
                 </tr>
               </thead>
               <tbody>
-                {entries.map((e) => (
+                {view.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="sftp-empty">
+                      {filter.trim() ? `No names match “${filter.trim()}”` : "Empty folder"}
+                    </td>
+                  </tr>
+                )}
+                {view.map((e) => (
                   <tr key={e.name} className={selected.has(e.name) ? "row-sel" : undefined}>
                     <td className="sel-cell">
                       <input
@@ -811,6 +904,12 @@ export function SftpPanel({
                       {maskText(e.name)}
                     </td>
                     <td>{e.is_dir ? "" : fmtSize(e.size)}</td>
+                    <td className="date-cell" title={fmtDateLong(e.created)}>
+                      {fmtDate(e.created)}
+                    </td>
+                    <td className="date-cell" title={fmtDateLong(e.mtime)}>
+                      {fmtDate(e.mtime)}
+                    </td>
                     <td
                       className="clickable"
                       title="Change permissions"
@@ -941,4 +1040,19 @@ export function SftpPanel({
       )}
     </div>
   );
+}
+
+type SortKey = "name" | "size" | "created" | "modified" | "perms";
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/** Compact local date for the listing: "2026-12-03 14:05"; blank when unknown. */
+function fmtDate(sec?: number | null): string {
+  if (!sec) return "";
+  const d = new Date(sec * 1000);
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function fmtDateLong(sec?: number | null): string | undefined {
+  return sec ? new Date(sec * 1000).toLocaleString() : undefined;
 }

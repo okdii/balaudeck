@@ -209,6 +209,7 @@ pub fn run() {
             sftp::sftp_connect,
             sftp::sftp_home,
             sftp::sftp_list,
+            sftp::sftp_created,
             sftp::sftp_download,
             sftp::sftp_download_dir,
             sftp::sftp_preview,

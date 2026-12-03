@@ -204,7 +204,7 @@ fn tmux_session_name(requested: &Option<String>) -> String {
 }
 
 /// Single-quote a value for safe interpolation into a shell command.
-fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
@@ -1140,6 +1140,15 @@ async fn exec_capture(
     handle: &client::Handle<ClientHandler>,
     cmd: &str,
 ) -> Result<String, String> {
+    exec_capture_limit(handle, cmd, 64 * 1024).await // plenty for a directory listing
+}
+
+/// `exec_capture` with a caller-chosen output cap (bytes; output past it is cut).
+pub(crate) async fn exec_capture_limit(
+    handle: &client::Handle<ClientHandler>,
+    cmd: &str,
+    limit: usize,
+) -> Result<String, String> {
     let mut ch = handle
         .channel_open_session()
         .await
@@ -1152,8 +1161,8 @@ async fn exec_capture(
         match ch.wait().await {
             Some(ChannelMsg::Data { data }) => {
                 out.extend_from_slice(&data);
-                if out.len() > 64 * 1024 {
-                    break; // plenty for a directory listing
+                if out.len() > limit {
+                    break;
                 }
             }
             Some(ChannelMsg::Eof) | Some(ChannelMsg::Close) | None => break,

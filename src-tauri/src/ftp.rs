@@ -378,6 +378,7 @@ struct Item {
     size: u64,
     mtime: u64,
     permissions: u32,
+    created: Option<u64>,
 }
 
 fn pex_bits(f: &ListFile) -> u32 {
@@ -404,13 +405,33 @@ fn to_item(f: &ListFile) -> Item {
         size: f.size() as u64,
         mtime: f.modified().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
         permissions: pex_bits(f),
+        created: None,
     }
+}
+
+/// The MLSD `create` fact (RFC 3659 time-val, UTC: YYYYMMDDHHMMSS[.sss]).
+/// suppaftp parses only `modify`, so read it from the raw line.
+fn mlsd_created(line: &str) -> Option<u64> {
+    let (facts, _) = line.split_once(' ')?;
+    let v = facts.split(';').find_map(|f| {
+        let (k, v) = f.split_once('=')?;
+        k.eq_ignore_ascii_case("create").then_some(v)
+    })?;
+    let v = v.split('.').next()?;
+    let t = chrono::NaiveDateTime::parse_from_str(v, "%Y%m%d%H%M%S").ok()?;
+    u64::try_from(t.and_utc().timestamp()).ok()
 }
 
 /// One MLSD line. A malformed `unix.mode` (e.g. pyftpdlib's "0o755") makes
 /// the library reject the whole line, so retry without that fact and read the
 /// mode ourselves.
 fn mlsd_item(line: &str) -> Option<Item> {
+    let mut item = mlsd_item_inner(line)?;
+    item.created = mlsd_created(line);
+    Some(item)
+}
+
+fn mlsd_item_inner(line: &str) -> Option<Item> {
     if let Ok(f) = ListParser::parse_mlsd(line) {
         return Some(to_item(&f));
     }
@@ -476,7 +497,7 @@ pub async fn ftp_list(state: State<'_, FtpState>, id: String, path: String) -> R
                 if i.is_link {
                     is_dir = f.cwd(join_remote(&path, &i.name)).await.is_ok();
                 }
-                out.push(SftpEntry { name: i.name, is_dir, size: i.size, mtime: i.mtime, permissions: i.permissions });
+                out.push(SftpEntry { name: i.name, is_dir, size: i.size, mtime: i.mtime, permissions: i.permissions, created: i.created });
             }
             out.sort_by(|a, b| (b.is_dir, a.name.to_lowercase()).cmp(&(a.is_dir, b.name.to_lowercase())));
             Ok(out)
@@ -1157,6 +1178,14 @@ mod tests {
         assert_eq!((i.name.as_str(), i.is_dir, i.permissions), ("sub", true, 0o755));
         let i = mlsd_item("type=file;size=6;unix.mode=0644; a b.txt").unwrap();
         assert_eq!((i.name.as_str(), i.permissions), ("a b.txt", 0o644));
+    }
+
+    #[test]
+    fn mlsd_create_fact_is_read() {
+        let i = mlsd_item("type=file;size=6;modify=20261201120000;create=20240102030405.123; a.txt").unwrap();
+        assert_eq!(i.created, Some(1_704_164_645));
+        let j = mlsd_item("type=file;size=6;modify=20261201120000; b.txt").unwrap();
+        assert_eq!(j.created, None);
     }
 
     #[test]

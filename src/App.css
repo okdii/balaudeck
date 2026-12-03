@@ -3311,6 +3311,28 @@ button.ghost:hover,
   font-size: 12px;
   color: var(--muted);
 }
+/* Name filter above the listing. */
+.sftp-filterbar {
+  align-items: center;
+  gap: 10px;
+}
+.sftp-filter {
+  flex: 0 1 280px;
+  min-width: 0;
+}
+.grid.sftp .date-col,
+.grid.sftp .date-cell {
+  white-space: nowrap;
+}
+.grid.sftp .date-cell {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.grid.sftp .sftp-empty {
+  color: var(--muted);
+  text-align: center;
+  padding: 18px 8px;
+}
 
 /* ---- DB schema browser ---- */
 .db-body {

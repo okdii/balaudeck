@@ -390,6 +390,8 @@ export interface SftpEntry {
   size: number;
   mtime: number;
   permissions: number;
+  /** Creation (birth) time, epoch seconds, when the server reports one. */
+  created?: number | null;
 }
 
 export interface S3Bucket {
