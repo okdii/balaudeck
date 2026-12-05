@@ -5649,7 +5649,7 @@ export function DbPanel({
                     {exp.paused ? " · paused" : ""}
                   </span>
                 </div>
-                {expStalled && (
+                {expStalled > 0 && (
                   <div className="export-stall">
                     No data from the server for {expStalled}s — the connection may have stalled. Cancel stops it.
                   </div>
