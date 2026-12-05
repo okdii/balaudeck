@@ -19,6 +19,17 @@ import { BridgeMenu } from "./BridgeMenu";
 import { setBridgeTarget, type BridgeTarget } from "./bridge";
 import { isIos, pickDownloadDir, saveVia } from "./saveFile";
 import { FtpFields } from "./FtpFields";
+import { LocalFiles, ljoin } from "./LocalFiles";
+import { FolderSyncModal } from "./FolderSyncModal";
+
+const DUAL_KEY = "balaudeck.sftp.dual";
+function loadDual(): boolean {
+  try {
+    return localStorage.getItem(DUAL_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 /** The user the SFTP server effectively runs as: the sudo target (a `-u` user,
  *  or root) when an elevated command is set, otherwise the SSH login user. */
@@ -130,6 +141,36 @@ export function SftpPanel({
     null,
   );
   const [previewLoading, setPreviewLoading] = useState(false);
+  // Dual-pane: this device's files beside the server's. Downloads then land in
+  // the local pane's folder instead of asking where to save.
+  const [dual, setDual] = useState(loadDual);
+  const [localPath, setLocalPath] = useState("");
+  const [localHome, setLocalHome] = useState("");
+  const [localRev, setLocalRev] = useState(0);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [ios, setIos] = useState(false);
+  useEffect(() => void isIos().then(setIos), []);
+  useEffect(() => {
+    if ((dual || syncOpen) && !localPath)
+      void api
+        .localHome()
+        .then((h) => {
+          setLocalHome(h);
+          setLocalPath(h);
+        })
+        .catch(() => setLocalPath("/"));
+  }, [dual, syncOpen, localPath]);
+  function toggleDual() {
+    setDual((d) => {
+      try {
+        localStorage.setItem(DUAL_KEY, d ? "0" : "1");
+      } catch {
+        /* per-device convenience */
+      }
+      return !d;
+    });
+  }
+  const bumpLocal = () => setLocalRev((n) => n + 1);
   // Bumped on every preview request AND on navigate/refresh/disconnect, so a
   // slow preview fetch that resolves after the user moved on is dropped instead
   // of clobbering the current view (the grid stays interactive during the read).
@@ -389,6 +430,32 @@ export function SftpPanel({
     // live `path` — which may have moved on while a preview was open.
     // Non-blocking: progress (and cancel) live in the transfer queue. On iOS the
     // file downloads into the app first and the save picker opens when it's done.
+    if (dual && localPath) {
+      const dest = ljoin(localPath, e.name);
+      // A same-size file would be "resumed" (skipped), so clear it first —
+      // after the user agrees to replace it.
+      const go = (replace: boolean) =>
+        void (replace ? api.localRemove(dest, false).catch(() => {}) : Promise.resolve())
+          .then(() => api.sftpDownload(sid, joinPath(dir, e.name), dest, newJobId()))
+          .then(bumpLocal)
+          .catch((err) => setError(String(err)));
+      void api
+        .localList(localPath)
+        .then((l) => l.some((x) => x.name === e.name))
+        .catch(() => false)
+        .then((exists) =>
+          exists
+            ? setAsk({
+                title: "Replace local file",
+                label: `"${e.name}" already exists in ${localPath}. Replace it? This cannot be undone.`,
+                confirmText: "Replace",
+                danger: true,
+                run: () => go(true),
+              })
+            : go(false),
+        );
+      return;
+    }
     void saveVia({ defaultPath: e.name }, (local) => api.sftpDownload(sid, joinPath(dir, e.name), local, newJobId())).catch(
       (err) => setError(String(err)),
     );
@@ -408,11 +475,14 @@ export function SftpPanel({
   // remote tree is mirrored into <dest>/<folder>/… as one cancellable transfer.
   async function downloadDir(e: SftpEntry, dir: string = path) {
     if (!sessionId) return;
-    const dest = await pickDownloadDir();
+    const dest = dual && localPath ? localPath : await pickDownloadDir();
     if (!dest) return;
     void api
       .sftpDownloadDir(sessionId, joinPath(dir, e.name), dest, newJobId())
-      .then((skipped) => folderDownloaded(e.name, skipped))
+      .then((skipped) => {
+        folderDownloaded(e.name, skipped);
+        bumpLocal();
+      })
       .catch((err) => setError(String(err)));
   }
 
@@ -483,7 +553,7 @@ export function SftpPanel({
   // mirrored into <dest>/<folder>/…, matching the single-folder download).
   async function downloadSelected() {
     if (!sessionId || selected.size === 0) return;
-    const dest = await pickDownloadDir();
+    const dest = dual && localPath ? localPath : await pickDownloadDir();
     if (!dest) return;
     const sid = sessionId;
     const dir = path;
@@ -493,6 +563,7 @@ export function SftpPanel({
       const p = e.is_dir
         ? api.sftpDownloadDir(sid, remote, dest, newJobId()).then((skipped) => folderDownloaded(e.name, skipped))
         : api.sftpDownload(sid, remote, localJoin(dest, e.name), newJobId()).then(() => noteIosDownload(e.name));
+      if (dual) void p.then(bumpLocal, () => {});
       void p.catch((err) => setError(String(err)));
     }
     setSelected(new Set());
@@ -728,12 +799,22 @@ export function SftpPanel({
               <option value="sftp">SFTP (SSH)</option>
               <option value="ftp">FTP / FTPS</option>
             </select>
-            <input placeholder="host" value={host} onChange={(e) => setHost(e.target.value)} />
+            <input
+              placeholder="host"
+              value={host}
+              onChange={(e) => setHost(e.target.value)}
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+            />
             <input className="port" placeholder="port" value={port} onChange={(e) => setPort(e.target.value)} />
             <input
               placeholder={proto === "ftp" ? "user (blank = anonymous)" : "user"}
               value={user}
               onChange={(e) => setUser(e.target.value)}
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
             />
           </div>
           {proto === "ftp" ? (
@@ -785,6 +866,29 @@ export function SftpPanel({
           {staging.total > 0 && `${fmtBytes(staging.done)} / ${fmtBytes(staging.total)}`}
         </div>
       )}
+      <div className={dual ? "dual-pane" : "dual-off"}>
+      {dual && sessionId && localPath && (
+        <LocalFiles
+          path={localPath}
+          onPath={setLocalPath}
+          rev={localRev}
+          sessionId={sessionId}
+          remotePath={path}
+          remoteEntries={entries}
+          onRemoteChanged={() => {
+            if (sessionId) void refresh(sessionId, pathRef.current);
+          }}
+          canPickFolder={!ios}
+          root={localHome}
+          lockRoot={ios}
+        />
+      )}
+      <div className={dual ? "dual-side dual-remote" : "dual-off"}>
+      {dual && (
+        <div className="dual-head">
+          <Icon name="server" size={13} /> {maskText(connLabel)}
+        </div>
+      )}
       {sessionId && (
         <>
           <div className="form-row">
@@ -807,6 +911,16 @@ export function SftpPanel({
             </button>
             <button className="ghost" onClick={mkdir}>
               <Icon name="folder" size={14} /> New folder
+            </button>
+            <button
+              className={"ghost" + (dual ? " on" : "")}
+              onClick={toggleDual}
+              title="Show this device's files beside the server's"
+            >
+              <Icon name="split" size={14} /> {dual ? "Hide local" : "Local files"}
+            </button>
+            <button className="ghost" onClick={() => setSyncOpen(true)} title="Compare and sync a local folder with this one">
+              <Icon name="arrowUpDown" size={14} /> Sync…
             </button>
           </div>
           {error && <pre className="error">{error}</pre>}
@@ -835,7 +949,7 @@ export function SftpPanel({
             <div className="form-row sftp-selbar">
               <span className="sftp-selcount">{selected.size} selected</span>
               <button onClick={downloadSelected}>
-                <Icon name="download" size={14} /> Download selected
+                <Icon name="download" size={14} /> {dual ? "← Download to local" : "Download selected"}
               </button>
               <button className="ghost" onClick={() => setSelected(new Set())}>
                 Clear
@@ -964,6 +1078,24 @@ export function SftpPanel({
           </>
           )}
         </>
+      )}
+      </div>
+      </div>
+      {syncOpen && sessionId && localPath && (
+        <FolderSyncModal
+          sessionId={sessionId}
+          isFtp={isFtpSession}
+          localPath={localPath}
+          localRoot={localHome}
+          remotePath={path}
+          canPickFolder={!ios}
+          onLocalPath={setLocalPath}
+          onClose={() => setSyncOpen(false)}
+          onDone={() => {
+            bumpLocal();
+            if (sessionId) void refresh(sessionId, pathRef.current);
+          }}
+        />
       )}
       {!sessionId && error && <pre className="error">{error}</pre>}
       {ask && <AskModal ask={ask} onClose={() => setAsk(null)} />}

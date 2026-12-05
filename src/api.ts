@@ -677,6 +677,17 @@ export const api = {
   sftpRemove: (id: string, path: string, isDir: boolean) =>
     invoke<void>(fileCmd(id, "remove"), { id, path, isDir }),
   sftpClose: (id: string) => invoke<void>(fileCmd(id, "close"), { id }),
+  /** Stamp a remote file's modified time (epoch s) — folder sync uses it. */
+  sftpSetMtime: (id: string, path: string, mtime: number) =>
+    invoke<void>(fileCmd(id, "set_mtime"), { id, path, mtime }),
+
+  /** This device's files, for the file panel's local pane and folder sync. */
+  localHome: () => invoke<string>("localfs_home"),
+  localList: (path: string) => invoke<SftpEntry[]>("localfs_list", { path }),
+  localMkdir: (path: string) => invoke<void>("localfs_mkdir", { path }),
+  localRename: (from: string, to: string) => invoke<void>("localfs_rename", { from, to }),
+  localRemove: (path: string, isDir: boolean) => invoke<void>("localfs_remove", { path, isDir }),
+  localSetMtime: (path: string, mtime: number) => invoke<void>("localfs_set_mtime", { path, mtime }),
 
   /** Flag a running job-id transfer for cancellation (cooperative — the
    *  backend cleans up and ends the job with a "cancelled" event, not an error). */

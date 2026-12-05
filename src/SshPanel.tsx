@@ -850,14 +850,14 @@ export function SshPanel({
             }
           >
             <div className="form-row">
-              <input placeholder="host" value={host} onChange={(e) => setHost(e.target.value)} />
+              <input placeholder="host" value={host} onChange={(e) => setHost(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
               <input
                 className="port"
                 placeholder="port"
                 value={port}
                 onChange={(e) => setPort(e.target.value)}
               />
-              <input placeholder="user" value={user} onChange={(e) => setUser(e.target.value)} />
+              <input placeholder="user" value={user} onChange={(e) => setUser(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
             </div>
             <AuthFields value={auth} onChange={setAuth} saved={!!(selectedProfileId || prefill?.id)} />
 

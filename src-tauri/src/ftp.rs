@@ -1005,6 +1005,30 @@ pub async fn ftp_chmod(state: State<'_, FtpState>, id: String, path: String, mod
     .await
 }
 
+/// Set a remote file's modified time: `MFMT` (RFC draft, most servers), else
+/// the older `MDTM <time> <path>` form vsftpd accepts. Times are UTC.
+#[tauri::command]
+pub async fn ftp_set_mtime(state: State<'_, FtpState>, id: String, path: String, mtime: u64) -> Result<(), String> {
+    let c = conn(&state, &id).await?;
+    let ts = chrono::DateTime::from_timestamp(mtime as i64, 0)
+        .ok_or("bad time")?
+        .format("%Y%m%d%H%M%S")
+        .to_string();
+    on_browse(&c, |f| {
+        Box::pin(async move {
+            let ok = [Status::File, Status::CommandOk, Status::RequestedFileActionOk];
+            if f.custom_command(format!("MFMT {ts} {path}"), &ok).await.is_ok() {
+                return Ok(());
+            }
+            f.custom_command(format!("MDTM {ts} {path}"), &ok)
+                .await
+                .map(|_| ())
+                .map_err(|e| ftp_err("set time failed (the server supports neither MFMT nor MDTM-set)", e))
+        })
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn ftp_remove(state: State<'_, FtpState>, id: String, path: String, is_dir: bool) -> Result<(), String> {
     let c = conn(&state, &id).await?;

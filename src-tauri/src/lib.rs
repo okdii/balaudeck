@@ -7,6 +7,7 @@ mod engines;
 mod ext_import;
 mod gdrive;
 mod local;
+mod localfs;
 mod mongo;
 mod rediskv;
 mod preconnect;
@@ -218,6 +219,13 @@ pub fn run() {
             sftp::sftp_mkdir,
             sftp::sftp_rename,
             sftp::sftp_chmod,
+            sftp::sftp_set_mtime,
+            localfs::localfs_home,
+            localfs::localfs_list,
+            localfs::localfs_mkdir,
+            localfs::localfs_rename,
+            localfs::localfs_remove,
+            localfs::localfs_set_mtime,
             sftp::sftp_remove,
             sftp::sftp_close,
             ftp::ftp_connect,
@@ -232,6 +240,7 @@ pub fn run() {
             ftp::ftp_write_text,
             ftp::ftp_rename,
             ftp::ftp_chmod,
+            ftp::ftp_set_mtime,
             ftp::ftp_remove,
             ftp::ftp_close,
             transfers::transfer_cancel,

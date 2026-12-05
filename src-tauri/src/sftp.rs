@@ -1203,6 +1203,21 @@ pub async fn sftp_chmod(
         .map_err(|e| format!("chmod failed: {e}"))
 }
 
+/// Set a remote file's modified (and access) time — folder sync stamps each
+/// copy with its source's time so the next compare sees them as equal.
+#[tauri::command]
+pub async fn sftp_set_mtime(state: State<'_, SftpState>, id: String, path: String, mtime: u64) -> Result<(), String> {
+    let c = conn(&state, &id).await?;
+    let mut attrs = russh_sftp::protocol::FileAttributes::empty();
+    let t = mtime.min(u32::MAX as u64) as u32;
+    attrs.atime = Some(t);
+    attrs.mtime = Some(t);
+    c.sftp
+        .set_metadata(&path, attrs)
+        .await
+        .map_err(|e| format!("set time failed: {e}"))
+}
+
 #[tauri::command]
 pub async fn sftp_remove(
     state: State<'_, SftpState>,
