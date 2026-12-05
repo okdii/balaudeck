@@ -168,6 +168,7 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
   const [tmux, setTmux] = useState(init?.tmux ?? false);
   const [tmuxSession, setTmuxSession] = useState(init?.tmux_session ?? "");
   const [tmuxMouse, setTmuxMouse] = useState(init?.tmux_mouse ?? false);
+  const [agentFwd, setAgentFwd] = useState(init?.agent_forward ?? false);
   // SSH: optional command auto-run after login (e.g. `sudo su -`) + its escalation
   // password (kept in keychain, never prefilled — blank on edit means "keep").
   const [afterLogin, setAfterLogin] = useState(init?.after_login ?? "");
@@ -327,6 +328,7 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
               tmux,
               tmux_session: tmuxSession.trim() || null,
               tmux_mouse: tmux && tmuxMouse,
+              agent_forward: agentFwd,
               verbose,
               after_login: afterLogin.trim() || null,
             },
@@ -854,6 +856,20 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
                     </label>
                   </>
                 )}
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={agentFwd}
+                    onChange={(e) => setAgentFwd(e.target.checked)}
+                  />
+                  <span>
+                    Forward SSH agent{" "}
+                    <small>
+                      — lets git/ssh on the server use your login key (ssh -A). Anyone with root there can
+                      use it while you're connected, so only on servers you trust.
+                    </small>
+                  </span>
+                </label>
                 <label>
                   Run after login{" "}
                   <small>— optional; sent once the shell is ready, e.g. sudo su -</small>

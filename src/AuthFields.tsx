@@ -18,6 +18,22 @@ export interface AuthValue {
   passphrase: string;
 }
 
+/** The OpenSSH certificate line carried in a key field, if any. */
+const CERT_RE = /^\s*\S+-cert-v01@openssh\.com\s.*$/m;
+export function certLine(key: string): string | null {
+  const m = key.match(CERT_RE);
+  return m ? m[0].trim() : null;
+}
+/** The key text with any certificate line removed. */
+function withoutCert(key: string): string {
+  return key.replace(new RegExp(CERT_RE.source, "gm"), "").replace(/\n{2,}$/, "\n");
+}
+/** Attach (or replace) a certificate line on a key field's text. */
+function withCert(key: string, cert: string): string {
+  const base = withoutCert(key).trimEnd();
+  return base ? `${base}\n${cert}\n` : `${cert}\n`;
+}
+
 export function emptyAuth(): AuthValue {
   return { auth: "password", password: "", key: "", passphrase: "" };
 }
@@ -61,11 +77,46 @@ export function AuthFields({
     setKeyErr("");
     try {
       const text = await api.readTextFile(path);
-      onChange({ ...value, key: text });
+      onChange({ ...value, key: await withSiblingCert(text, path) });
     } catch {
       setKeyErr("Couldn't read that key file.");
     }
   }
+
+  /** Like `ssh`, pick up `<key>-cert.pub` sitting next to the key file. */
+  async function withSiblingCert(text: string, path: string): Promise<string> {
+    if (certLine(text)) return text;
+    try {
+      const cert = certLine(await api.readTextFile(`${path}-cert.pub`));
+      return cert ? withCert(text, cert) : text;
+    } catch {
+      return text;
+    }
+  }
+
+  async function importCert() {
+    let defaultPath: string | undefined;
+    try {
+      defaultPath = await join(await homeDir(), ".ssh");
+    } catch {
+      /* ignored */
+    }
+    const path = await open({ multiple: false, defaultPath, title: "Select OpenSSH certificate (…-cert.pub)" });
+    if (!path || Array.isArray(path)) return;
+    setKeyErr("");
+    try {
+      const cert = certLine(await api.readTextFile(path));
+      if (!cert) {
+        setKeyErr("That isn't an OpenSSH certificate — pick the …-cert.pub file your CA signed.");
+        return;
+      }
+      onChange({ ...value, key: withCert(value.key, cert) });
+    } catch {
+      setKeyErr("Couldn't read that certificate file.");
+    }
+  }
+
+  const cert = certLine(value.key);
 
   // Load a key from a typed path, expanding a leading ~. Works on desktop; a
   // sandboxed Mac App Store build can only read files chosen via the picker.
@@ -77,7 +128,7 @@ export function AuthFields({
       let p = raw;
       if (p.startsWith("~")) p = await join(await homeDir(), p.replace(/^~[/\\]?/, ""));
       const text = await api.readTextFile(p);
-      onChange({ ...value, key: text });
+      onChange({ ...value, key: await withSiblingCert(text, p) });
       setKeyPath("");
     } catch {
       setKeyErr(
@@ -173,6 +224,23 @@ export function AuthFields({
               {keyErr}
             </div>
           )}
+          <div className="form-row auth-cert">
+            <button className="ghost" onClick={importCert}>
+              {cert ? "Replace certificate…" : "Add certificate…"}
+            </button>
+            {cert ? (
+              <>
+                <span className="auth-cert-tag" title={cert}>
+                  ✓ OpenSSH certificate {cert.split(/\s+/)[2] ? `(${cert.split(/\s+/)[2]})` : "attached"}
+                </span>
+                <button className="ghost" onClick={() => onChange({ ...value, key: withoutCert(value.key) })}>
+                  Remove
+                </button>
+              </>
+            ) : (
+              <small className="auth-cert-hint">optional — for servers that trust a user CA</small>
+            )}
+          </div>
           <textarea
             className="sql key-area"
             placeholder={

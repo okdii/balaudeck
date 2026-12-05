@@ -74,6 +74,11 @@ pub struct SshProfile {
     /// Add `-v` to the nested-jump ssh command for verbose diagnostics.
     #[serde(default)]
     pub verbose: bool,
+    /// Forward the agent (`ssh -A`): the login key (or local ssh-agent) is
+    /// usable from the server, e.g. for `git pull`. Off by default — anyone
+    /// with root there can use it while the session is open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_forward: bool,
     /// A command sent once the shell is ready (e.g. `sudo su -`). Any matching
     /// escalation password lives in the keychain slot "escalate_password" and is
     /// auto-sent when the shell prompts for it.
@@ -566,6 +571,19 @@ fn store_secrets(
         set_secret(kind, owner, "password", Some(&p))?;
     }
     if let Some(k) = key {
+        // A certificate on its own (added to a saved profile without re-pasting
+        // the key) joins the stored private key instead of replacing it.
+        let (pk, cert) = crate::ssh::split_key_cert(&k);
+        let k = match (pk.is_empty(), cert) {
+            (true, Some(cert)) => match get_secret(kind, owner, "key") {
+                Ok(Some(existing)) => {
+                    let (old_pk, _) = crate::ssh::split_key_cert(&existing);
+                    if old_pk.is_empty() { cert } else { format!("{}\n{cert}\n", old_pk.trim_end()) }
+                }
+                _ => cert,
+            },
+            _ => k,
+        };
         set_secret(kind, owner, "key", Some(&k))?;
     }
     if let Some(pp) = passphrase {

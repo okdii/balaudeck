@@ -94,6 +94,7 @@ export function SshPanel({
   const [tmuxOn, setTmuxOn] = useState(false);
   const [tmuxName, setTmuxName] = useState("");
   const [tmuxMouse, setTmuxMouse] = useState(false);
+  const [agentFwd, setAgentFwd] = useState(false);
   // Manual form's "before connecting" steps (port knock / SPA / command);
   // prefilled from a picked saved host, whose keychain SPA keys fill blanks.
   const [pre, setPre] = useState<PreConnect>(() => preFrom(null));
@@ -126,6 +127,7 @@ export function SshPanel({
     setTmuxOn(!!p.tmux);
     setTmuxName(p.tmux_session ?? "");
     setTmuxMouse(!!p.tmux_mouse);
+    setAgentFwd(!!p.agent_forward);
     setPre(preFrom(p));
     setSpaKeys({ key: "", hmac_key: "" });
   }
@@ -506,6 +508,7 @@ export function SshPanel({
           tmux_session: tmuxSessionFor(override.tmux_session),
           tmux_mouse: override.tmux_mouse ?? false,
           verbose: override.verbose ?? false,
+          agent_forward: override.agent_forward ?? false,
         }
       : {
           host,
@@ -522,6 +525,7 @@ export function SshPanel({
           tmux: tmuxOn,
           tmux_session: tmuxOn ? tmuxSessionFor(tmuxName) : null,
           tmux_mouse: tmuxOn && tmuxMouse,
+          agent_forward: agentFwd,
           verbose: jumpOn && jumpMode === "nested" ? verbose : false,
           pre_connect: cleanPre(pre),
           spa_keys: pre.spa ? { key: spaKeys.key?.trim() || null, hmac_key: spaKeys.hmac_key?.trim() || null } : null,
@@ -977,6 +981,13 @@ export function SshPanel({
                 </label>
               </>
             )}
+
+<label className="check-row">
+              <input type="checkbox" checked={agentFwd} onChange={(e) => setAgentFwd(e.target.checked)} />
+              <span>
+                Forward SSH agent <small>— lets git/ssh on the server use your login key (ssh -A). Only on servers you trust.</small>
+              </span>
+            </label>
 
             <PreConnectFields
               value={pre}

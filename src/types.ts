@@ -84,6 +84,8 @@ export interface SshProfile extends JumpFields, PreConnect {
   tmux_session?: string | null;
   /** Enable tmux mouse mode on attach so wheel scroll pages the history. */
   tmux_mouse?: boolean;
+  /** Forward the SSH agent (`ssh -A`) into the session. */
+  agent_forward?: boolean;
   /** Add `-v` to the nested-jump ssh command for verbose diagnostics. */
   verbose?: boolean;
   /** Command sent once the shell is ready (e.g. `sudo su -`); its escalation

@@ -43,6 +43,24 @@ pub(crate) struct ClientHandler {
     /// `forwarded-tcpip` channels here, which we relay to a local target.
     /// `None` for every other connection (the channel is then dropped).
     forwarded_tx: Option<mpsc::UnboundedSender<russh::Channel<russh::client::Msg>>>,
+    /// What answers the server's agent-forwarding channels (`ssh -A`). Set
+    /// after authentication; the server only opens such channels when a shell
+    /// asked for forwarding, so this is inert otherwise.
+    agent_src: Arc<StdMutex<AgentSrc>>,
+}
+
+/// The agent a forwarded `auth-agent@openssh.com` channel is served from.
+#[derive(Default, Clone)]
+pub(crate) enum AgentSrc {
+    #[default]
+    None,
+    /// Relay to the local ssh-agent (SSH_AUTH_SOCK / 1Password / Secretive /
+    /// the Windows OpenSSH agent).
+    Local,
+    /// Serve the key this session logged in with from an in-process agent —
+    /// works on iOS / Android and in the sandboxed store builds, where no
+    /// local agent exists.
+    Key(Arc<russh::keys::PrivateKey>),
 }
 
 impl client::Handler for ClientHandler {
@@ -84,6 +102,89 @@ impl client::Handler for ClientHandler {
         }
         Ok(())
     }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: russh::Channel<russh::client::Msg>,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut russh::client::Session,
+    ) -> Result<(), Self::Error> {
+        let src = self.agent_src.lock().unwrap().clone();
+        match src {
+            // Dropping `reply` rejects the channel.
+            AgentSrc::None => {}
+            AgentSrc::Local => {
+                reply.accept().await;
+                tokio::spawn(async move {
+                    if let Ok(mut local) = open_local_agent().await {
+                        let mut ch = channel.into_stream();
+                        let _ = tokio::io::copy_bidirectional(&mut ch, &mut local).await;
+                    }
+                });
+            }
+            AgentSrc::Key(key) => {
+                reply.accept().await;
+                tokio::spawn(serve_key_agent(channel, key));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A raw byte stream to the local ssh-agent, for relaying forwarded channels.
+async fn open_local_agent(
+) -> Result<Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin + 'static>, String> {
+    #[cfg(unix)]
+    {
+        let sock = agent_socket().ok_or("no local ssh-agent")?;
+        let s = tokio::net::UnixStream::connect(&sock)
+            .await
+            .map_err(|e| format!("ssh-agent at {}: {e}", sock.display()))?;
+        Ok(Box::new(s))
+    }
+    #[cfg(windows)]
+    {
+        let s = tokio::net::windows::named_pipe::ClientOptions::new()
+            .open(r"\\.\pipe\openssh-ssh-agent")
+            .map_err(|e| format!("Windows OpenSSH agent: {e}"))?;
+        Ok(Box::new(s))
+    }
+}
+
+/// Answer one forwarded agent channel from an in-process agent that holds only
+/// `key`. russh's agent server keeps its keys per `serve` call, so a private
+/// connection loads the key first, then the channel is bridged in — its
+/// requests can't arrive before the key is there.
+async fn serve_key_agent(channel: russh::Channel<russh::client::Msg>, key: Arc<russh::keys::PrivateKey>) {
+    let (load_a, load_b) = tokio::io::duplex(64 * 1024);
+    let (chan_a, mut chan_b) = tokio::io::duplex(64 * 1024);
+    let listener = futures_util::stream::iter(vec![Ok::<_, std::io::Error>(load_a), Ok(chan_a)]);
+    tokio::spawn(russh::keys::agent::server::serve(listener, ()));
+    let mut loader = russh::keys::agent::client::AgentClient::connect(load_b);
+    if loader.add_identity(&key, &[]).await.is_err() {
+        return;
+    }
+    drop(loader);
+    let mut ch = channel.into_stream();
+    let _ = tokio::io::copy_bidirectional(&mut ch, &mut chan_b).await;
+}
+
+/// A key field may carry an OpenSSH certificate (`…-cert-v01@openssh.com …`
+/// line) alongside the private key — imported together in the UI and stored
+/// in the same keychain slot. Split them: (private key text, certificate line).
+pub(crate) fn split_key_cert(text: &str) -> (String, Option<String>) {
+    let mut key = Vec::new();
+    let mut cert = None;
+    for line in text.lines() {
+        let first = line.split_whitespace().next().unwrap_or("");
+        if first.ends_with("-cert-v01@openssh.com") {
+            cert = Some(line.trim().to_string());
+        } else {
+            key.push(line);
+        }
+    }
+    let key = key.join("\n");
+    (if key.trim().is_empty() { String::new() } else { key }, cert)
 }
 
 #[derive(Deserialize)]
@@ -167,6 +268,10 @@ pub struct SshConnectParams {
     /// Add `-v` to the nested-jump ssh command for verbose diagnostics.
     #[serde(default)]
     pub verbose: bool,
+    /// Forward the agent to the server (`ssh -A`), so `git`/`ssh` there can use
+    /// the key this session logged in with (or the local ssh-agent).
+    #[serde(default)]
+    pub agent_forward: bool,
     /// "Before connecting" steps typed in the manual form. When present they
     /// replace the saved profile's (blank SPA keys fall back to its keychain).
     #[serde(default)]
@@ -216,8 +321,9 @@ fn nested_ssh_command(params: &SshConnectParams) -> String {
     // -v prints connection/auth diagnostics (opt-in); -o ConnectTimeout avoids a
     // long hang on an unreachable target.
     let verbose = if params.verbose { "-v " } else { "" };
+    let fwd = if params.agent_forward { "-A " } else { "" };
     let mut cmd = format!(
-        "exec ssh {verbose}-tt -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -p {} {target}",
+        "exec ssh {verbose}{fwd}-tt -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -p {} {target}",
         params.port
     );
     if params.tmux {
@@ -662,9 +768,11 @@ async fn connect_inner(
     config.keepalive_max = 2;
     let config = Arc::new(config);
     let captured_fingerprint = Arc::new(StdMutex::new(None));
+    let agent_src: Arc<StdMutex<AgentSrc>> = Default::default();
     let handler = ClientHandler {
         captured_fingerprint: captured_fingerprint.clone(),
         forwarded_tx,
+        agent_src: agent_src.clone(),
     };
 
     // Either dial the target directly, or first connect the jump host and
@@ -759,13 +867,41 @@ async fn connect_inner(
             },
         },
         SshAuthKind::Key => {
-            let pem = resolve_secret(key, profile_id, "key").ok_or("no private key provided")?;
+            // The inline key may be just a certificate (added to a saved
+            // profile without re-pasting its key): fall back to the stored key.
+            let (inline_pk, inline_cert) = split_key_cert(key.as_deref().unwrap_or(""));
+            let (pem, stored_cert) = if inline_pk.is_empty() {
+                let stored = resolve_secret(&None, profile_id, "key").ok_or("no private key provided")?;
+                split_key_cert(&stored)
+            } else {
+                (inline_pk, None)
+            };
+            if pem.is_empty() {
+                return Err("no private key provided (only a certificate)".into());
+            }
+            let cert = inline_cert.or(stored_cert);
             let passphrase = resolve_secret(passphrase, profile_id, "passphrase");
             let parsed = Arc::new(
                 russh::keys::decode_secret_key(&pem, passphrase.as_deref())
                     .map_err(|e| format!("invalid private key: {e}"))?,
             );
-            if matches!(parsed.algorithm(), ssh_key::Algorithm::Rsa { .. }) {
+            *agent_src.lock().unwrap() = AgentSrc::Key(parsed.clone());
+            if let Some(cert) = cert {
+                let cert = ssh_key::Certificate::from_openssh(&cert)
+                    .map_err(|e| format!("invalid OpenSSH certificate: {e}"))?;
+                if cert.public_key() != parsed.public_key().key_data() {
+                    return Err("the OpenSSH certificate is for a different key than the private key".into());
+                }
+                if let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+                    if now.as_secs() > cert.valid_before() {
+                        return Err("the OpenSSH certificate has expired — ask your CA for a new one".into());
+                    }
+                }
+                handle
+                    .authenticate_openssh_cert(user, parsed, cert)
+                    .await
+                    .map_err(|e| format!("auth error: {e}"))?
+            } else if matches!(parsed.algorithm(), ssh_key::Algorithm::Rsa { .. }) {
                 // RSA: modern servers (OpenSSH 8.2+) reject ssh-rsa (SHA-1). Prefer
                 // the server's advertised rsa-sha2 choice (server-sig-algs); if it
                 // doesn't advertise, probe sha2-512 -> sha2-256 -> ssh-rsa so every
@@ -801,8 +937,14 @@ async fn connect_inner(
                     .map_err(|e| format!("auth error: {e}"))?
             }
         }
-        SshAuthKind::Agent => agent_auth(&mut handle, user).await?,
+        SshAuthKind::Agent => {
+            *agent_src.lock().unwrap() = AgentSrc::Local;
+            agent_auth(&mut handle, user).await?
+        }
     };
+    if matches!(auth, SshAuthKind::Password) && local_agent_present() {
+        *agent_src.lock().unwrap() = AgentSrc::Local;
+    }
     if let russh::client::AuthResult::Failure {
         remaining_methods,
         partial_success,
@@ -821,6 +963,18 @@ async fn connect_inner(
         handle,
         _jump: jump_conn,
     })
+}
+
+/// A local ssh-agent this process could relay to (none on mobile / sandbox).
+fn local_agent_present() -> bool {
+    #[cfg(unix)]
+    {
+        agent_socket().is_some()
+    }
+    #[cfg(windows)]
+    {
+        std::path::Path::new(r"\\.\pipe\openssh-ssh-agent").exists()
+    }
 }
 
 type DynAgent = russh::keys::agent::client::AgentClient<
@@ -954,6 +1108,11 @@ pub async fn ssh_open_shell(
         .channel_open_session()
         .await
         .map_err(|e| format!("open session failed: {e}"))?;
+    if params.agent_forward {
+        // Ask before the shell starts so SSH_AUTH_SOCK is in its environment.
+        // A server with AllowAgentForwarding=no just declines; not fatal.
+        let _ = channel.agent_forward(false).await;
+    }
     channel
         .request_pty(false, "xterm-256color", params.cols, params.rows, 0, 0, &[])
         .await
@@ -1216,7 +1375,7 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         });
         let sock = tokio::net::TcpStream::connect(addr).await.unwrap();
-        let handler = ClientHandler { captured_fingerprint: Arc::new(StdMutex::new(None)), forwarded_tx: None };
+        let handler = ClientHandler { captured_fingerprint: Arc::new(StdMutex::new(None)), forwarded_tx: None, agent_src: Default::default() };
         let res = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             client::connect_stream(Arc::new(client::Config::default()), FtpBannerGuard::new(sock), handler),
@@ -1247,6 +1406,66 @@ mod tests {
 
 #[cfg(test)]
 mod agent_tests {
+    /// Live: BD_CERT_TEST="host:port:user:key_path:cert_path" against an sshd
+    /// that trusts the cert's CA (TrustedUserCAKeys) and allows forwarding.
+    /// Proves cert auth (the bare key is refused there) and that a forwarded
+    /// agent served from the login key answers `ssh-add -l` on the server.
+    #[tokio::test]
+    #[ignore]
+    async fn cert_auth_and_agent_forward_live() {
+        use super::{AgentSrc, ClientHandler, StdMutex};
+        use russh::{client, ChannelMsg};
+        use std::sync::Arc;
+        let Ok(spec) = std::env::var("BD_CERT_TEST") else { return };
+        let p: Vec<&str> = spec.split(':').collect();
+        let text = format!(
+            "{}\n{}",
+            std::fs::read_to_string(p[3]).unwrap(),
+            std::fs::read_to_string(p[4]).unwrap()
+        );
+        let (pk, cert) = super::split_key_cert(&text);
+        let key = Arc::new(russh::keys::decode_secret_key(&pk, None).unwrap());
+        let cert = ssh_key::Certificate::from_openssh(&cert.unwrap()).unwrap();
+        let src: Arc<StdMutex<AgentSrc>> = Default::default();
+        let handler = ClientHandler {
+            captured_fingerprint: Arc::new(StdMutex::new(None)),
+            forwarded_tx: None,
+            agent_src: src.clone(),
+        };
+        let mut h = client::connect(Arc::new(client::Config::default()), (p[0], p[1].parse::<u16>().unwrap()), handler)
+            .await
+            .unwrap();
+        *src.lock().unwrap() = AgentSrc::Key(key.clone());
+        let r = h.authenticate_openssh_cert(p[2], key, cert).await.unwrap();
+        assert!(r.success(), "cert auth failed: {r:?}");
+        let mut ch = h.channel_open_session().await.unwrap();
+        ch.agent_forward(false).await.unwrap();
+        ch.exec(true, "ssh-add -l".as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        while let Some(m) = ch.wait().await {
+            match m {
+                ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => out.extend_from_slice(&data),
+                ChannelMsg::Eof | ChannelMsg::Close => break,
+                _ => {}
+            }
+        }
+        let out = String::from_utf8_lossy(&out);
+        assert!(out.contains("ED25519"), "forwarded agent did not list the key: {out}");
+    }
+
+    #[test]
+    fn key_and_certificate_split() {
+        let text = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----\nssh-ed25519-cert-v01@openssh.com AAAA me@host\n";
+        let (k, c) = super::split_key_cert(text);
+        assert!(k.starts_with("-----BEGIN") && k.trim_end().ends_with("KEY-----"));
+        assert_eq!(c.as_deref(), Some("ssh-ed25519-cert-v01@openssh.com AAAA me@host"));
+        let (k, c) = super::split_key_cert("ssh-rsa-cert-v01@openssh.com BBBB");
+        assert!(k.is_empty());
+        assert!(c.is_some());
+        let (k, c) = super::split_key_cert("-----BEGIN X-----\nz\n-----END X-----");
+        assert!(!k.is_empty() && c.is_none());
+    }
+
     use super::*;
 
     /// Live check against a throwaway sshd: BD_AGENT_TEST=host:port:user and
@@ -1259,6 +1478,7 @@ mod agent_tests {
         let handler = ClientHandler {
             captured_fingerprint: Arc::new(StdMutex::new(None)),
             forwarded_tx: None,
+            agent_src: Default::default(),
         };
         let mut h = client::connect(Arc::new(client::Config::default()), (p[0], p[1].parse::<u16>().unwrap()), handler)
             .await
@@ -1284,7 +1504,7 @@ mod russh_live_tests {
         let p: Vec<&str> = spec.splitn(4, ':').collect();
         let fp = Arc::new(StdMutex::new(None));
         let (fwd_tx, mut fwd_rx) = mpsc::unbounded_channel();
-        let handler = ClientHandler { captured_fingerprint: fp.clone(), forwarded_tx: Some(fwd_tx) };
+        let handler = ClientHandler { captured_fingerprint: fp.clone(), forwarded_tx: Some(fwd_tx), agent_src: Default::default() };
         let mut h = client::connect(Arc::new(client::Config::default()), (p[0], p[1].parse::<u16>().unwrap()), handler)
             .await
             .expect("connect");
