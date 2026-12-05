@@ -3883,6 +3883,57 @@ mod tests {
         assert_eq!(n, Some(1));
     }
 
+    /// Pause holds a running dump still and Resume carries it on to the end.
+    /// Run with: `BD_MYSQL_STALL="port:password:db:table:container" cargo test --lib pause_resume_dump -- --ignored --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn pause_resume_dump() {
+        use std::sync::atomic::AtomicU64;
+        use tauri::ipc::{Channel, InvokeResponseBody};
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let spec = std::env::var("BD_MYSQL_STALL").expect("set BD_MYSQL_STALL");
+        let v: Vec<String> = spec.split(':').map(String::from).collect();
+        let params = DbConnectParams {
+            engine: "mysql".into(),
+            host: "127.0.0.1".into(),
+            port: v[0].parse().unwrap(),
+            user: "root".into(),
+            password: Some(v[1].clone()),
+            database: Some(v[2].clone()),
+            file: None,
+            profile_id: None,
+            region: None,
+            path_style: None,
+            tls: None, ssl_mode: None, ssl_ca: None, tls_host: None, ssl_cert: None, ssl_key: None,
+        };
+        let ctl = Arc::new(JobCtl { cancelled: AtomicBool::new(false), paused: AtomicBool::new(false) });
+        let events = Arc::new(AtomicU64::new(0));
+        let ev = events.clone();
+        let (db, table) = (v[2].clone(), v[3].clone());
+        let c2 = ctl.clone();
+        let job = tokio::spawn(async move {
+            let ch = Channel::new(move |_: InvokeResponseBody| {
+                ev.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            });
+            let mut out = std::io::sink();
+            mysql_dump_to_writer(&params, &db, Some(table), None, InsertBudget::default(), 20, &mut out, &c2, &ch).await
+        });
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        ctl.paused.store(true, Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let a = events.load(Ordering::Relaxed);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let b = events.load(Ordering::Relaxed);
+        println!("while paused: {a} -> {b} events");
+        assert!(b - a <= 1, "dump kept going while paused");
+        ctl.paused.store(false, Ordering::Relaxed);
+        let res = tokio::time::timeout(Duration::from_secs(120), job).await.expect("resume never finished");
+        let (rows, _) = res.unwrap().unwrap();
+        println!("resumed and finished: {rows} rows");
+        assert!(rows > 0 && events.load(Ordering::Relaxed) > b);
+    }
+
     #[tokio::test]
     #[ignore]
     async fn dump_orders_views_last() {
