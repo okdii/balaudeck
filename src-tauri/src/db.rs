@@ -94,6 +94,28 @@ pub(crate) fn register_job(id: &str) -> (Arc<JobCtl>, CtlGuard) {
     (ctl, CtlGuard(id.to_string()))
 }
 
+/// Resolves once the job is cancelled (polled — the flag is a plain atomic).
+pub(crate) async fn wait_cancelled(ctl: &JobCtl) {
+    while !ctl.cancelled.load(Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+/// Best effort `KILL CONNECTION` from a second connection, bounded so a dead
+/// network can't hang the cancel itself.
+/// Runs in the background so the cancel itself returns at once.
+async fn kill_connection(pool: &Pool, id: u32) {
+    let pool = pool.clone();
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_secs(10), async {
+            if let Ok(mut c) = pool.get_conn().await {
+                let _ = c.query_drop(format!("KILL CONNECTION {id}")).await;
+            }
+        })
+        .await;
+    });
+}
+
 /// Removes the export's control entry when the dump finishes (any exit path).
 pub(crate) struct CtlGuard(String);
 impl Drop for CtlGuard {
@@ -2109,6 +2131,7 @@ async fn mysql_dump_to_writer(
         .await;
     let _ = conn.query_drop("SET SESSION max_statement_time = 0").await;
     let _ = conn.query_drop("SET SESSION max_execution_time = 0").await;
+    let conn_id = conn.id();
 
     // Routines/triggers/events belong to the whole database, so only a full
     // export (no single table, no per-table selection) dumps them.
@@ -2296,7 +2319,16 @@ async fn mysql_dump_to_writer(
                 // to import than one INSERT per row. Flush on a row or byte budget.
                 let mut buf = String::new();
                 let mut rows_in_stmt = 0usize;
-                while let Some(row) = stream.next().await {
+                loop {
+                    // Race the next row against Cancel: a read stalled on the
+                    // network (a dropped tunnel, a wedged server) would
+                    // otherwise only notice the flags when a row arrives —
+                    // i.e. never, leaving Pause/Cancel apparently dead.
+                    let next = tokio::select! {
+                        r = stream.next() => r,
+                        _ = wait_cancelled(ctl) => None,
+                    };
+                    let Some(row) = next else { break };
                     while ctl.paused.load(Ordering::Relaxed) && !ctl.cancelled.load(Ordering::Relaxed) {
                         tokio::time::sleep(Duration::from_millis(120)).await;
                     }
@@ -2343,6 +2375,12 @@ async fn mysql_dump_to_writer(
                 }
             }
             drop(result);
+            if ctl.cancelled.load(Ordering::Relaxed) {
+                // The connection may be mid-result (or mid-packet, if the read
+                // was abandoned): have the server kill it so it isn't drained
+                // row by row, and so the pool discards it instead of reusing it.
+                kill_connection(&pool, conn_id).await;
+            }
         }
 
         on_progress
@@ -3033,6 +3071,7 @@ async fn mysql_transfer_streaming(
         .get_conn()
         .await
         .map_err(|e| format!("source connect failed: {e}"))?;
+    let sconn_id = sconn.id();
     let mut tconn = get_pool(target).await.unwrap()
         .get_conn()
         .await
@@ -3244,7 +3283,13 @@ async fn mysql_transfer_streaming(
             .await
             .map_err(|e| format!("read failed for {t}: {e}"))?
         {
-            'rows: while let Some(row) = stream.next().await {
+            'rows: loop {
+                // Cancel must also end a read stalled on the network.
+                let next = tokio::select! {
+                    r = stream.next() => r,
+                    _ = wait_cancelled(ctl) => None,
+                };
+                let Some(row) = next else { break };
                 while ctl.paused.load(Ordering::Relaxed) && !ctl.cancelled.load(Ordering::Relaxed) {
                     tokio::time::sleep(Duration::from_millis(120)).await;
                 }
@@ -3323,6 +3368,11 @@ async fn mysql_transfer_streaming(
             }
         }
         drop(result);
+        if ctl.cancelled.load(Ordering::Relaxed) {
+            if let Ok(pool) = get_pool(source).await {
+                kill_connection(&pool, sconn_id).await;
+            }
+        }
 
         if let Some(msg) = aborted {
             let _ = tconn.query_drop("ROLLBACK").await;
@@ -3781,6 +3831,58 @@ mod tests {
     /// when a view sorts BEFORE its table alphabetically (the old interleaved
     /// order would create the view first and fail the re-import).
     /// Run: `MARIA_PW=… cargo test --lib dump_orders_views_last -- --ignored --nocapture`
+    /// Cancel must end a dump whose read is stalled on the network. Against a
+    /// docker MySQL with a big table: start a dump, `docker pause` the server
+    /// mid-stream, cancel, and expect the dump to return within seconds.
+    /// Run with: `BD_MYSQL_STALL="port:password:db:table:container" cargo test --lib cancel_ends_stalled_dump -- --ignored --nocapture`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn cancel_ends_stalled_dump() {
+        use tauri::ipc::{Channel, InvokeResponseBody};
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let spec = std::env::var("BD_MYSQL_STALL").expect("set BD_MYSQL_STALL");
+        let v: Vec<String> = spec.split(':').map(String::from).collect();
+        let params = DbConnectParams {
+            engine: "mysql".into(),
+            host: "127.0.0.1".into(),
+            port: v[0].parse().unwrap(),
+            user: "root".into(),
+            password: Some(v[1].clone()),
+            database: Some(v[2].clone()),
+            file: None,
+            profile_id: None,
+            region: None,
+            path_style: None,
+            tls: None, ssl_mode: None, ssl_ca: None, tls_host: None, ssl_cert: None, ssl_key: None,
+        };
+        let params2 = params.clone();
+        let ctl = Arc::new(JobCtl { cancelled: AtomicBool::new(false), paused: AtomicBool::new(false) });
+        let (db, table, container) = (v[2].clone(), v[3].clone(), v[4].clone());
+        let c2 = ctl.clone();
+        let job = tokio::spawn(async move {
+            let ch = Channel::new(|_: InvokeResponseBody| Ok(()));
+            let mut out = std::io::sink();
+            mysql_dump_to_writer(&params, &db, Some(table), None, InsertBudget::default(), 20, &mut out, &c2, &ch).await
+        });
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!job.is_finished(), "dump finished before the stall — use a bigger table");
+        std::process::Command::new("docker").args(["pause", &container]).status().unwrap();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let t0 = Instant::now();
+        ctl.cancelled.store(true, Ordering::Relaxed);
+        let res = tokio::time::timeout(Duration::from_secs(20), job).await;
+        std::process::Command::new("docker").args(["unpause", &container]).status().unwrap();
+        let took = t0.elapsed();
+        println!("cancel took {took:?}: {res:?}");
+        assert!(res.is_ok(), "cancel did not end the stalled dump");
+        assert!(took < Duration::from_secs(10));
+        // The pool must still hand out a working connection afterwards.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let n: Option<u64> = get_pool(&params2).await.unwrap().get_conn().await.unwrap()
+            .query_first("SELECT 1").await.unwrap();
+        assert_eq!(n, Some(1));
+    }
+
     #[tokio::test]
     #[ignore]
     async fn dump_orders_views_last() {

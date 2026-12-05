@@ -89,6 +89,11 @@ interface ExportState {
   paused: boolean;
   done: boolean;
   cancelled: boolean;
+  /** Cancel pressed, waiting for the backend to wind down. */
+  cancelling?: boolean;
+  /** When rows last moved (ms) — a long gap while running means the server
+   *  or the network has stalled, which the dialog says instead of looking frozen. */
+  lastMove?: number;
 }
 
 /** The export dialog's destination picker, shown before the dump starts:
@@ -887,6 +892,21 @@ export function DbPanel({
   const [ask, setAsk] = useState<AskOptions | null>(null);
   const [notice, setNotice] = useState("");
   const [exp, setExp] = useState<ExportState | null>(null);
+  // Seconds without row progress while an export runs (0 = moving / paused).
+  const [expStalled, setExpStalled] = useState(0);
+  useEffect(() => {
+    if (!exp || exp.done || exp.paused || !exp.lastMove) {
+      setExpStalled(0);
+      return;
+    }
+    const tick = () => {
+      const s = Math.floor((Date.now() - (exp.lastMove ?? Date.now())) / 1000);
+      setExpStalled(s >= 20 ? s : 0);
+    };
+    tick();
+    const t = setInterval(tick, 1000);
+    return () => clearInterval(t);
+  }, [exp?.done, exp?.paused, exp?.lastMove, exp]);
   const [expSetup, setExpSetup] = useState<ExportSetup | null>(null);
   const [imp, setImp] = useState<ImportState | null>(null);
   const [csvImp, setCsvImp] = useState<CsvImportState | null>(null);
@@ -1263,9 +1283,9 @@ export function DbPanel({
           case "start":
             return { ...p, tablesTotal: m.tables };
           case "table":
-            return { ...p, current: m.name, tableIndex: m.index, tablesTotal: m.total, total: m.rows, written: 0 };
+            return { ...p, current: m.name, tableIndex: m.index, tablesTotal: m.total, total: m.rows, written: 0, lastMove: Date.now() };
           case "rows":
-            return { ...p, written: m.written, total: m.total };
+            return { ...p, written: m.written, total: m.total, lastMove: Date.now() };
           case "table_done":
             return { ...p, log: [...p.log, { name: m.name, rows: m.rows }] };
           case "done":
@@ -1302,16 +1322,17 @@ export function DbPanel({
   }
 
   function exportPause() {
-    setExp((p) => {
-      if (!p) return p;
-      const paused = !p.paused;
-      api.dbJobControl(p.id, paused ? "pause" : "resume").catch(() => {});
-      return { ...p, paused };
-    });
+    if (!exp) return;
+    const paused = !exp.paused;
+    // Outside the state updater: React may run updaters twice.
+    api.dbJobControl(exp.id, paused ? "pause" : "resume").catch(() => {});
+    setExp((p) => (p ? { ...p, paused, lastMove: Date.now() } : p));
   }
 
   function exportCancel() {
-    if (exp) api.dbJobControl(exp.id, "cancel").catch(() => {});
+    if (!exp) return;
+    api.dbJobControl(exp.id, "cancel").catch(() => {});
+    setExp((p) => (p ? { ...p, cancelling: true } : p));
   }
 
   async function importSql(targetDb?: string) {
@@ -5628,6 +5649,11 @@ export function DbPanel({
                     {exp.paused ? " · paused" : ""}
                   </span>
                 </div>
+                {expStalled && (
+                  <div className="export-stall">
+                    No data from the server for {expStalled}s — the connection may have stalled. Cancel stops it.
+                  </div>
+                )}
                 <div className={"pbar" + (exp.total ? "" : " indet")}>
                   <div
                     className="pfill"
@@ -5656,11 +5682,11 @@ export function DbPanel({
                 <button onClick={() => setExp(null)}>Close</button>
               ) : (
                 <>
-                  <button className="ghost" onClick={exportPause}>
+                  <button className="ghost" onClick={exportPause} disabled={exp.cancelling}>
                     {exp.paused ? "Resume" : "Pause"}
                   </button>
-                  <button className="danger-btn" onClick={exportCancel}>
-                    Cancel
+                  <button className="danger-btn" onClick={exportCancel} disabled={exp.cancelling}>
+                    {exp.cancelling ? "Cancelling…" : "Cancel"}
                   </button>
                 </>
               )}
