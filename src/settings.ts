@@ -80,6 +80,10 @@ export interface Settings {
   /** 0 = Auto (responsive default); otherwise a fixed px size in [10, 20]. */
   termFontSize: number;
   termScheme: TermScheme;
+  /** Terminal font family (an installed font's name). Empty = the built-in
+   *  monospace stack. A Nerd Font here is what makes powerlevel10k / agnoster
+   *  prompt glyphs render instead of boxes. */
+  termFont: string;
   /** Privacy-mode master toggle. Persisted so it survives a restart. */
   privacyOn: boolean;
   privacy: PrivacySections;
@@ -129,6 +133,7 @@ const DEFAULTS: Settings = {
   accent: "teal",
   termFontSize: 0,
   termScheme: "default",
+  termFont: "",
   privacyOn: false,
   privacy: { folders: true, names: true, endpoints: true, data: true },
   privacyPatterns: [],
@@ -342,6 +347,53 @@ export function applyAppTheme(s: Settings = current): void {
 export function resolveFontSize(s: Settings = current): number {
   if (s.termFontSize >= 10 && s.termFontSize <= 40) return s.termFontSize;
   return window.matchMedia("(max-width: 430px)").matches ? 11 : 14;
+}
+
+const DEFAULT_TERM_FONT = 'Menlo, Monaco, Consolas, "Courier New", monospace';
+
+/** CSS font-family for xterm: the chosen font first, then the default stack so
+ *  glyphs it lacks (and a font that isn't installed) still fall back cleanly. */
+export function termFontFamily(s: Settings = current): string {
+  const f = s.termFont.trim().replace(/["\\]/g, "");
+  return f ? `"${f}", ${DEFAULT_TERM_FONT}` : DEFAULT_TERM_FONT;
+}
+
+/** Monospace fonts offered in Settings → Terminal; only installed ones show. */
+export const TERM_FONT_PRESETS = [
+  "MesloLGS NF",
+  "MesloLGS Nerd Font",
+  "JetBrainsMono Nerd Font",
+  "JetBrainsMono NF",
+  "FiraCode Nerd Font",
+  "Hack Nerd Font",
+  "CaskaydiaCove Nerd Font",
+  "SF Mono",
+  "Menlo",
+  "Monaco",
+  "JetBrains Mono",
+  "Fira Code",
+  "Cascadia Code",
+  "Cascadia Mono",
+  "Consolas",
+  "Source Code Pro",
+  "IBM Plex Mono",
+  "Ubuntu Mono",
+  "DejaVu Sans Mono",
+  "Courier New",
+];
+
+/** Whether a font is installed: text in it measures differently from the
+ *  generic fallbacks (checked against two, in case it happens to match one). */
+export function fontInstalled(name: string): boolean {
+  const ctx = document.createElement("canvas").getContext("2d");
+  if (!ctx) return false;
+  const sample = "mmmmmmmmmlli10OQ@#";
+  return ["monospace", "serif"].some((base) => {
+    ctx.font = `72px ${base}`;
+    const w0 = ctx.measureText(sample).width;
+    ctx.font = `72px "${name}", ${base}`;
+    return ctx.measureText(sample).width !== w0;
+  });
 }
 
 export function termTheme(s: Settings = current): TermTheme {

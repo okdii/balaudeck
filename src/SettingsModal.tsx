@@ -9,9 +9,11 @@ import {
   AI_ANTHROPIC_MODELS,
   AI_ANTHROPIC_AUTO,
   PRIVACY_SECTIONS,
+  TERM_FONT_PRESETS,
   TERM_SCHEMES,
   TMUX_SESSION_FALLBACK,
   defaultModelFor,
+  fontInstalled,
   getSettings,
   resolveFontSize,
   sanitizeTmuxSession,
@@ -204,6 +206,14 @@ export function SettingsModal({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
+  // Installed monospace fonts, measured once when the Terminal pane opens.
+  const [fonts, setFonts] = useState<string[]>([]);
+  useEffect(() => {
+    if (tab === "terminal" && fonts.length === 0) setFonts(TERM_FONT_PRESETS.filter(fontInstalled));
+  }, [tab, fonts.length]);
+  const customFont = s.termFont !== "" && !fonts.includes(s.termFont);
+  const [fontOther, setFontOther] = useState(false);
+
   const auto = !(s.termFontSize >= 10 && s.termFontSize <= 40);
 
   return (
@@ -286,6 +296,41 @@ export function SettingsModal({
                     onChange={(e) => update({ termFontSize: Number(e.target.value) })}
                   />
                 </div>
+
+                <div className="settings-label">Font</div>
+                <select
+                  value={fontOther || customFont ? "__other" : s.termFont}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setFontOther(v === "__other");
+                    if (v !== "__other") update({ termFont: v });
+                  }}
+                  aria-label="Terminal font"
+                >
+                  <option value="">Default (Menlo / system monospace)</option>
+                  {fonts.map((f) => (
+                    <option key={f} value={f} style={{ fontFamily: `"${f}", monospace` }}>
+                      {f}
+                    </option>
+                  ))}
+                  <option value="__other">Other…</option>
+                </select>
+                {(fontOther || customFont) && (
+                  <input
+                    className="font-other"
+                    value={s.termFont}
+                    onChange={(e) => update({ termFont: e.target.value })}
+                    placeholder="Installed font name, e.g. MesloLGS NF"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                  />
+                )}
+                <p className="settings-hint">
+                  Only fonts installed on this device are listed. For powerlevel10k or
+                  agnoster prompts pick a Nerd Font (e.g. <code>MesloLGS NF</code>) so the
+                  prompt icons don't show as boxes.
+                </p>
 
                 <div className="settings-label">Colour scheme</div>
                 <div className="scheme-grid" role="group" aria-label="Terminal colour scheme">

@@ -28,6 +28,7 @@ import {
   defaultTmuxSession,
   getSettings,
   resolveFontSize,
+  termFontFamily,
   termTheme,
   subscribeSettings,
 } from "./settings";
@@ -267,6 +268,7 @@ export function SshPanel({
     // font on narrow phones; iPad/desktop keep 14).
     const term = new Terminal({
       fontSize: resolveFontSize(),
+      fontFamily: termFontFamily(),
       cursorBlink: true,
       convertEol: false,
       // Keep far more history than xterm's 1000-line default so scrolling up
@@ -310,6 +312,7 @@ export function SshPanel({
     // Re-apply terminal settings live when the user changes them.
     const unsubscribeSettings = subscribeSettings(() => {
       term.options.fontSize = resolveFontSize();
+      term.options.fontFamily = termFontFamily();
       term.options.theme = termTheme();
       try {
         fit.fit();

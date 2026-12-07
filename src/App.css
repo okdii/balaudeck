@@ -5869,6 +5869,10 @@ button.ghost:hover,
   flex: 1;
   accent-color: var(--teal);
 }
+.font-other {
+  margin-top: 8px;
+  width: 100%;
+}
 /* Terminal colour-scheme grid */
 .scheme-grid {
   display: grid;

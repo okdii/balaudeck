@@ -10,7 +10,7 @@ import { attachWebLinks, attachSearch, makeExtrasKey } from "./terminalExtras";
 import { TermSearch } from "./TermSearch";
 import type { SearchAddon } from "@xterm/addon-search";
 import { registerPaneWriter, broadcastInput } from "./broadcast";
-import { getSettings, resolveFontSize, termTheme, subscribeSettings } from "./settings";
+import { getSettings, resolveFontSize, termFontFamily, termTheme, subscribeSettings } from "./settings";
 import { storeBuild } from "./updater";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { AiChat } from "./AiChat";
@@ -114,6 +114,7 @@ function LocalTerminal({
     let raf = 0;
     const term = new Terminal({
       fontSize: resolveFontSize(),
+      fontFamily: termFontFamily(),
       cursorBlink: true,
       // Keep far more history than xterm's 1000-line default so scrolling up
       // still shows earlier commands/output on long-lived sessions.
@@ -131,6 +132,7 @@ function LocalTerminal({
     const extrasKey = makeExtrasKey({ term, openSearch: () => setSearchOpen(true) });
     const unsubscribeSettings = subscribeSettings(() => {
       term.options.fontSize = resolveFontSize();
+      term.options.fontFamily = termFontFamily();
       term.options.theme = termTheme();
       try {
         fit.fit();
