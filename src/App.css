@@ -10021,3 +10021,24 @@ button.ghost.on {
     max-height: 60vh;
   }
 }
+
+/* Import SQL: pre-script box */
+.pre-sql {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: 13px;
+}
+.pre-sql small {
+  color: var(--muted);
+}
+.pre-sql textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 64px;
+  font-size: 12.5px;
+}
+.pre-sql .pre-sql-note {
+  color: var(--warn);
+}

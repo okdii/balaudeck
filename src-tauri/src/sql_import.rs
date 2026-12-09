@@ -333,6 +333,9 @@ pub(crate) struct SqlStatementReader<R: Read> {
     buf: Box<[u8; CHUNK]>,
     bytes_read: u64,
     done: bool,
+    /// Statements run before the file's own (the import dialog's pre-script),
+    /// on the same connection — so session settings like `sql_mode` apply.
+    prelude: std::collections::VecDeque<String>,
 }
 
 impl SqlStatementReader<BufReader<std::fs::File>> {
@@ -359,7 +362,24 @@ impl<R: Read> SqlStatementReader<R> {
             buf: Box::new([0u8; CHUNK]),
             bytes_read: 0,
             done: false,
+            prelude: Default::default(),
         }
+    }
+
+    /// Queue `sql` (split into statements like the file itself) to run first.
+    pub(crate) fn with_prelude(mut self, sql: &str) -> Self {
+        let mut sp = Splitter::new();
+        sp.feed(sql);
+        sp.finish();
+        while let Some(st) = sp.pop() {
+            self.prelude.push_back(st);
+        }
+        self
+    }
+
+    /// Whether a pre-script was queued (it may change session state).
+    pub(crate) fn has_prelude(&self) -> bool {
+        !self.prelude.is_empty()
     }
 
     /// Raw file bytes consumed so far — drives the byte-based progress bar.
@@ -399,6 +419,9 @@ impl<R: Read> Iterator for SqlStatementReader<R> {
     type Item = io::Result<String>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        if let Some(s) = self.prelude.pop_front() {
+            return Some(Ok(s));
+        }
         loop {
             if let Some(s) = self.splitter.pop() {
                 return Some(Ok(s));
@@ -567,5 +590,21 @@ mod tests {
         );
         let got2: Vec<String> = reader2.map(|r| r.unwrap()).collect();
         assert_eq!(got2, vec!["SELECT 'café' AS s".to_string(), "SELECT 2".to_string()]);
+    }
+
+    #[test]
+    fn prelude_runs_first() {
+        let file = std::io::Cursor::new(b"SELECT 1;\nSELECT 2;".to_vec());
+        let reader = SqlStatementReader::from_reader(file, None)
+            .with_prelude("SET SESSION sql_mode = 'STRICT_TRANS_TABLES';\n-- note\nSET time_zone='+08:00'");
+        assert!(reader.has_prelude());
+        let got: Vec<String> = reader.map(|r| r.unwrap()).collect();
+        assert_eq!(got.len(), 4);
+        assert!(got[0].starts_with("SET SESSION sql_mode"));
+        assert!(got[1].contains("time_zone"));
+        assert_eq!(&got[2..], &["SELECT 1".to_string(), "SELECT 2".to_string()]);
+
+        let none = SqlStatementReader::from_reader(std::io::Cursor::new(Vec::new()), None).with_prelude("  ");
+        assert!(!none.has_prelude());
     }
 }

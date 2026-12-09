@@ -540,6 +540,7 @@ export const api = {
     autocommitOff: boolean,
     multiQuery: boolean,
     encoding: string | null,
+    preSql: string | null,
     onProgress: Channel<ImportProgress>,
   ) =>
     invoke<{ executed: number; failed: number; error: string | null }>("db_import_file", {
@@ -552,6 +553,7 @@ export const api = {
       autocommitOff,
       multiQuery,
       encoding,
+      preSql,
       onProgress,
     }),
 

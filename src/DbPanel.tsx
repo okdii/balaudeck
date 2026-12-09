@@ -181,6 +181,8 @@ async function nextDumpName(base: string, dir: string | null): Promise<string> {
   return `${prefix}${n}.sql`;
 }
 
+const PRE_SQL_KEY = "balaudeck.import.preSql";
+
 interface ImportState {
   id: string;
   title: string;
@@ -190,6 +192,8 @@ interface ImportState {
   autocommitOff: boolean;
   multiQuery: boolean;
   encoding: string;
+  /** SQL run on the import's connection before the file (e.g. SET SESSION sql_mode). */
+  preSql: string;
   started: boolean;
   bytes: number;
   totalBytes: number;
@@ -1348,6 +1352,7 @@ export function DbPanel({
       autocommitOff: true,
       multiQuery: true,
       encoding: "utf-8",
+      preSql: localStorage.getItem(PRE_SQL_KEY) ?? "",
       started: false,
       bytes: 0,
       totalBytes: 0,
@@ -1363,7 +1368,12 @@ export function DbPanel({
 
   async function runImport() {
     if (!imp) return;
-    const { id, path, title, continueOnError, dropTables, autocommitOff, multiQuery, encoding } = imp;
+    const { id, path, title, continueOnError, dropTables, autocommitOff, multiQuery, encoding, preSql } = imp;
+    try {
+      localStorage.setItem(PRE_SQL_KEY, preSql);
+    } catch {
+      /* convenience only */
+    }
     setImp({ ...imp, started: true });
     const ch = new Channel<ImportProgress>();
     ch.onmessage = (m) =>
@@ -1403,6 +1413,7 @@ export function DbPanel({
         autocommitOff,
         multiQuery,
         encoding || null,
+        preSql.trim() || null,
         ch,
       );
       setImp((p) => (p ? { ...p, done: true } : p));
@@ -5773,6 +5784,26 @@ export function DbPanel({
                     </span>
                   </label>
                 </div>
+                <label className="pre-sql">
+                  <span>
+                    Pre-script <small>— runs first, on the same connection (optional)</small>
+                  </span>
+                  <textarea
+                    className="mono"
+                    rows={3}
+                    value={imp.preSql}
+                    onChange={(e) => setImp((p) => (p ? { ...p, preSql: e.target.value } : p))}
+                    placeholder={"SET SESSION sql_mode = 'STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION';"}
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                  />
+                  {/sql_mode/i.test(imp.preSql) && (
+                    <small className="pre-sql-note">
+                      A mysqldump file sets its own SQL_MODE in its header, which replaces this one for the rest of the file.
+                    </small>
+                  )}
+                </label>
                 <div className="form-row end">
                   <button className="ghost" onClick={() => setImp(null)}>
                     Cancel

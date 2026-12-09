@@ -2727,6 +2727,7 @@ pub async fn db_import_file(
     autocommit_off: bool,
     multi_query: bool,
     encoding: Option<String>,
+    pre_sql: Option<String>,
     on_progress: Channel<ImportProgress>,
 ) -> Result<ImportResult, String> {
     // Stream the file: never hold the whole dump (or all statements) in memory.
@@ -2746,8 +2747,11 @@ pub async fn db_import_file(
     // pre-splits the whole file, so there's no "Preparing…" phase.
     on_progress.send(ImportProgress::Start { total_bytes }).ok();
 
-    let reader = crate::sql_import::SqlStatementReader::open(&path, encoding.as_deref())
+    let mut reader = crate::sql_import::SqlStatementReader::open(&path, encoding.as_deref())
         .map_err(|e| format!("read file failed: {e}"))?;
+    if let Some(pre) = pre_sql.as_deref().filter(|p| !p.trim().is_empty()) {
+        reader = reader.with_prelude(pre);
+    }
 
     import_file_core(
         params,
@@ -2804,6 +2808,9 @@ async fn import_file_core(
         .await;
     }
 
+    // A pre-script may change session state (sql_mode, time_zone, …) on this
+    // pooled connection; reset it on every exit so later borrowers don't inherit it.
+    let reset_session = reader.has_prelude();
     let pool = get_pool(&params).await.unwrap();
     let mut conn = pool
         .get_conn()
@@ -2908,7 +2915,7 @@ async fn import_file_core(
     // the bulk-load checks we turned off — the last one UNCONDITIONALLY, since the
     // pooled connection is about to be reused and must not carry checks-off state.
     // Best-effort throughout.
-    async fn unwind(conn: &mut mysql_async::Conn, active: bool) {
+    async fn unwind(conn: &mut mysql_async::Conn, active: bool, reset: bool) {
         if active {
             let _ = conn.query_drop("ROLLBACK").await;
             let _ = conn.query_drop("SET autocommit=1").await;
@@ -2916,6 +2923,9 @@ async fn import_file_core(
         let _ = conn
             .query_drop("SET foreign_key_checks=1, unique_checks=1")
             .await;
+        if reset {
+            let _ = conn.reset().await;
+        }
     }
 
     let mut batch: Vec<String> = Vec::new();
@@ -2926,7 +2936,7 @@ async fn import_file_core(
             tokio::time::sleep(Duration::from_millis(120)).await;
         }
         if ctl.cancelled.load(Ordering::Relaxed) {
-            unwind(&mut conn, autocommit_off).await;
+            unwind(&mut conn, autocommit_off, reset_session).await;
             on_progress
                 .send(ImportProgress::Cancelled { executed, failed })
                 .ok();
@@ -2945,7 +2955,7 @@ async fn import_file_core(
                 }
                 Some(Err(e)) => {
                     let msg = format!("read file failed: {e}");
-                    unwind(&mut conn, autocommit_off).await;
+                    unwind(&mut conn, autocommit_off, reset_session).await;
                     on_progress
                         .send(ImportProgress::Failed { executed, error: msg.clone() })
                         .ok();
@@ -2971,7 +2981,7 @@ async fn import_file_core(
             let last = stmt_no + batch.len();
             if let Err(e) = conn.query_drop(batch.join(";\n")).await {
                 let msg = format!("statements {first}-{last}: {e}");
-                unwind(&mut conn, autocommit_off).await;
+                unwind(&mut conn, autocommit_off, reset_session).await;
                 on_progress
                     .send(ImportProgress::Failed { executed, error: msg.clone() })
                     .ok();
@@ -2996,7 +3006,7 @@ async fn import_file_core(
                                 .ok();
                         } else {
                             let msg = format!("statement {stmt_no}: {e}");
-                            unwind(&mut conn, autocommit_off).await;
+                            unwind(&mut conn, autocommit_off, reset_session).await;
                             on_progress
                                 .send(ImportProgress::Failed { executed, error: msg.clone() })
                                 .ok();
@@ -3024,7 +3034,7 @@ async fn import_file_core(
     if autocommit_off {
         if let Err(e) = conn.query_drop("COMMIT").await {
             let msg = format!("commit failed: {e}");
-            unwind(&mut conn, true).await;
+            unwind(&mut conn, true, reset_session).await;
             on_progress
                 .send(ImportProgress::Failed { executed, error: msg.clone() })
                 .ok();
@@ -3037,6 +3047,9 @@ async fn import_file_core(
     let _ = conn
         .query_drop("SET foreign_key_checks=1, unique_checks=1")
         .await;
+    if reset_session {
+        let _ = conn.reset().await;
+    }
     drop(conn);
     on_progress
         .send(ImportProgress::Done { executed, failed })
@@ -4831,6 +4844,7 @@ mod tests {
     #[tokio::test]
     #[ignore]
     async fn import_command_e2e() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
         use std::io::Write;
         fn params(db: Option<&str>) -> DbConnectParams {
             DbConnectParams {
@@ -4876,7 +4890,7 @@ mod tests {
             body.push_str(&format!("INSERT INTO t VALUES ({i});\n"));
         }
         let f = write_sql("bdk_e2e_clean.sql", &body);
-        let r = db_import_file(params(Some(db)), f, Some(db.into()), "e2e-a".into(), false, false, true, true, None, noop())
+        let r = db_import_file(params(Some(db)), f, Some(db.into()), "e2e-a".into(), false, false, true, true, None, None, noop())
             .await
             .unwrap();
         assert_eq!((r.executed, r.failed, r.error.is_some()), (250, 0, false), "clean batched import");
@@ -4895,7 +4909,7 @@ mod tests {
         }
         let f = write_sql("bdk_e2e_dup.sql", &body);
         // continue_on_error=true, autocommit_off=true, multi_query=true.
-        let r = db_import_file(params(Some(db)), f, Some(db.into()), "e2e-b".into(), true, false, true, true, None, noop())
+        let r = db_import_file(params(Some(db)), f, Some(db.into()), "e2e-b".into(), true, false, true, true, None, None, noop())
             .await
             .unwrap();
         assert_eq!(r.failed, 1, "exactly the duplicate should fail");
@@ -4910,7 +4924,7 @@ mod tests {
                     INSERT INTO t VALUES (902);\n";
         let f = write_sql("bdk_e2e_fatal.sql", body);
         // continue_on_error=false, autocommit_off=true, multi_query=false.
-        let r = db_import_file(params(Some(db)), f, Some(db.into()), "e2e-c".into(), false, false, true, false, None, noop())
+        let r = db_import_file(params(Some(db)), f, Some(db.into()), "e2e-c".into(), false, false, true, false, None, None, noop())
             .await
             .unwrap();
         assert!(r.error.is_some(), "fatal error expected (per-statement)");
@@ -4925,12 +4939,36 @@ mod tests {
                     INSERT INTO t VALUES (932);\n";
         let f = write_sql("bdk_e2e_batch_fatal.sql", body);
         // continue_on_error=false, autocommit_off=true, multi_query=true.
-        let r = db_import_file(params(Some(db)), f, Some(db.into()), "e2e-d".into(), false, false, true, true, None, noop())
+        let r = db_import_file(params(Some(db)), f, Some(db.into()), "e2e-d".into(), false, false, true, true, None, None, noop())
             .await
             .unwrap();
         assert!(r.error.is_some(), "fatal error expected (batched)");
         assert!(r.error.as_deref().unwrap().contains("statements 1-4"), "reports the batch range");
         assert_eq!(count(&p).await, before, "batch abort rolled back the transaction");
+
+        // (E) pre-script: a non-strict sql_mode lets an out-of-range value clamp
+        // instead of failing, and the session is reset before the pooled
+        // connection goes back (no sql_mode leak to the next borrower).
+        let body = "CREATE TABLE tm (v TINYINT);\nINSERT INTO tm VALUES (1000);\n";
+        let f = write_sql("bdk_e2e_presql.sql", body);
+        let r = db_import_file(params(Some(db)), f.clone(), Some(db.into()), "e2e-e".into(), false, false, false, false, None, Some("SET SESSION sql_mode = ''".into()), noop())
+            .await
+            .unwrap();
+        assert_eq!((r.executed, r.failed, r.error.is_none()), (3, 0, true), "pre-script + file: {:?}", r.error);
+        {
+            let mut c = get_pool(&p).await.unwrap().get_conn().await.unwrap();
+            let v: i64 = c.query_first("SELECT v FROM tm").await.unwrap().unwrap();
+            assert_eq!(v, 127, "clamped under the pre-script's sql_mode");
+            let (sess, glob): (String, String) =
+                c.query_first("SELECT @@SESSION.sql_mode, @@GLOBAL.sql_mode").await.unwrap().unwrap();
+            assert_eq!(sess, glob, "session sql_mode must not leak back into the pool");
+        }
+        // Without the pre-script the same file fails under the default strict mode.
+        get_pool(&p).await.unwrap().get_conn().await.unwrap().query_drop("DROP TABLE tm").await.unwrap();
+        let r = db_import_file(params(Some(db)), f, Some(db.into()), "e2e-f".into(), false, false, false, false, None, None, noop())
+            .await
+            .unwrap();
+        assert!(r.error.is_some(), "strict default rejects 1000 in TINYINT");
 
         get_pool(&params(None)).await.unwrap().get_conn().await.unwrap()
             .query_drop(format!("DROP DATABASE {db}")).await.unwrap();
