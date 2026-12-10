@@ -324,7 +324,23 @@ export function toCurl(d: ApiDraft, auth: ApiAuth): string {
   if (d.method !== "GET" || (d.bodyMode !== "none" && d.method === "GET")) parts.push("-X", d.method);
   let url = d.url.trim();
   const qs: string[] = [];
-  for (const p of d.params.filter((p) => p.enabled && p.key)) qs.push(`${encodeURIComponent(p.key)}=${encodeURIComponent(p.value)}`);
+  for (const p of d.params.filter((p) => p.enabled && p.key)) {
+    // Path variables ({{key}} / :key in the path) fill the URL, as http.rs does.
+    const k = p.key.trim();
+    const esc = k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const cut = url.search(/[?#]/);
+    let path = cut < 0 ? url : url.slice(0, cut);
+    const tail = cut < 0 ? "" : url.slice(cut);
+    const val = p.value.includes("{{") ? p.value : encodeURIComponent(p.value);
+    const before = path;
+    path = path.replace(new RegExp(`\\{\\{\\s*${esc}\\s*\\}\\}`, "g"), () => val);
+    if (/^[A-Za-z_]/.test(k)) path = path.replace(new RegExp(`(?<=[^/]/):${esc}(?=/|$)`, "g"), () => val);
+    if (path !== before) {
+      url = path + tail;
+      continue;
+    }
+    qs.push(`${encodeURIComponent(p.key)}=${encodeURIComponent(p.value)}`);
+  }
   const ap: [string, string][] = [];
   const hdr: [string, string][] = [];
   let userArg = "";

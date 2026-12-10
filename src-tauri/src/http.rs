@@ -410,8 +410,83 @@ pub(crate) fn subst(text: &str, vars: &HashMap<String, String>, missing: &mut Ve
     out
 }
 
+/// Path variables: an enabled param whose key appears in the URL as
+/// `{{key}}` or Postman-style `:key` (a whole path segment) fills that spot
+/// (percent-encoded) and is not also sent in the query string. A param wins
+/// over an environment variable of the same name.
+pub(crate) fn apply_path_params(mut r: HttpRequest) -> HttpRequest {
+    let (base, tail) = match r.url.find(['?', '#']) {
+        Some(i) => (r.url[..i].to_string(), r.url[i..].to_string()),
+        None => (r.url.clone(), String::new()),
+    };
+    let mut path = base;
+    let mut used = vec![false; r.params.len()];
+    for (i, p) in r.params.iter().enumerate() {
+        let key = p.key.trim();
+        if !p.enabled || key.is_empty() {
+            continue;
+        }
+        // The value may itself hold {{vars}}; keep those for `subst`.
+        let val = if p.value.contains("{{") { p.value.clone() } else { encode_segment(&p.value) };
+        let mut hit = false;
+        // {{key}} / {{ key }}
+        let mut out = String::with_capacity(path.len());
+        let mut rest = path.as_str();
+        while let Some(start) = rest.find("{{") {
+            let after = &rest[start + 2..];
+            match after.find("}}") {
+                Some(end) if after[..end].trim() == key => {
+                    out.push_str(&rest[..start]);
+                    out.push_str(&val);
+                    rest = &after[end + 2..];
+                    hit = true;
+                }
+                _ => {
+                    out.push_str(&rest[..start + 2]);
+                    rest = after;
+                }
+            }
+        }
+        out.push_str(rest);
+        path = out;
+        // :key as a whole segment (after the scheme://host part)
+        let starts_ident = key.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+        if starts_ident {
+            let host_end = path.find("://").map(|i| i + 3).unwrap_or(0);
+            let host_end = path[host_end..].find('/').map(|i| i + host_end).unwrap_or(path.len());
+            let segs: Vec<String> = path[host_end..]
+                .split('/')
+                .map(|seg| if seg.strip_prefix(':') == Some(key) { hit = true; val.clone() } else { seg.to_string() })
+                .collect();
+            path = format!("{}{}", &path[..host_end], segs.join("/"));
+        }
+        used[i] = hit;
+    }
+    r.url = path + &tail;
+    let mut i = 0;
+    r.params.retain(|_| {
+        let keep = !used[i];
+        i += 1;
+        keep
+    });
+    r
+}
+
+fn encode_segment(v: &str) -> String {
+    let mut out = String::new();
+    for b in v.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// Apply `subst` to every user-editable part of the request.
-pub(crate) fn resolve(mut r: HttpRequest, vars: &HashMap<String, String>) -> (HttpRequest, Vec<String>) {
+pub(crate) fn resolve(r: HttpRequest, vars: &HashMap<String, String>) -> (HttpRequest, Vec<String>) {
+    let mut r = apply_path_params(r);
     let mut m = Vec::new();
     r.url = subst(&r.url, vars, &mut m);
     for kv in r.params.iter_mut().chain(r.headers.iter_mut()).filter(|kv| kv.enabled) {
@@ -738,6 +813,32 @@ mod tests {
             HttpBody::Raw { text, .. } => assert_eq!(text, "{\"a\":\"abc\"} {{"),
             _ => panic!(),
         }
+    }
+
+    #[test]
+    fn path_params() {
+        let req = HttpRequest {
+            method: "GET".into(),
+            url: "https://x.test/api/{{ic}}/items/:id?keep=1".into(),
+            params: vec![kv("ic", "12 3", true), kv("id", "{{tok}}", true), kv("q", "v", true), kv("off", "z", false)],
+            headers: vec![],
+            body: HttpBody::None,
+            timeout_secs: 0,
+            follow_redirects: true,
+            insecure: false,
+            auth: None,
+            proxy: None,
+            proxy_url: None,
+            tls: None,
+        };
+        let vars = HashMap::from([("tok".to_string(), "abc".to_string()), ("ic".to_string(), "env".to_string())]);
+        let (r, missing) = resolve(req, &vars);
+        assert!(missing.is_empty());
+        assert_eq!(r.url, "https://x.test/api/12%203/items/abc?keep=1");
+        assert_eq!(r.params.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), vec!["q", "off"]);
+        // ports are not path variables
+        let r2 = apply_path_params(HttpRequest { url: "http://h:8080/a".into(), params: vec![kv("8080", "x", true)], ..r });
+        assert_eq!(r2.url, "http://h:8080/a");
     }
 
     #[test]
