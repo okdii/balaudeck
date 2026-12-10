@@ -17,6 +17,7 @@ import {
   type AiSettings,
 } from "./settings";
 import { api } from "./api";
+import { AiRunStatus, isActive, useAiRun } from "./AiRunStatus";
 import { runAgent, type ApprovalDecision } from "./ai/agentLoop";
 import { renderMarkdown } from "./ai/markdown";
 import {
@@ -96,15 +97,9 @@ export function AiChat({
   const hydratingRef = useRef(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [past, setPast] = useState<SavedChat[]>([]);
-  const [now, setNow] = useState(Date.now());
-  const [liveStart, setLiveStart] = useState(0);
-  useEffect(() => {
-    if (!running) return;
-    const t = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(t);
-  }, [running]);
 
   const stopRef = useRef(false);
+  const aiRun = useAiRun();
   const approveRef = useRef<((d: ApprovalDecision) => void) | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -202,6 +197,7 @@ export function AiChat({
 
   function stop() {
     stopRef.current = true;
+    aiRun.cancel(); // aborts the in-flight provider request, not just the loop
     resolveApproval(false, "The user stopped the assistant.");
   }
 
@@ -327,9 +323,9 @@ export function AiChat({
     let msgCount = history.length;
     const fallbackModel = ai.model === AI_ANTHROPIC_AUTO ? autoModel || ai.model : ai.model;
     let stats = emptyRun(fallbackModel);
-    setNow(started);
-    setLiveStart(started);
     setLive(stats);
+    aiRun.begin(ai.provider);
+    let failure: string | undefined;
 
     const toolset = makeToolset();
     try {
@@ -351,8 +347,11 @@ export function AiChat({
         toolset,
         autoRunReadOnly: ai.autoRunReadOnly,
         stop: () => stopRef.current,
+        requestId: aiRun.request,
         hooks: {
           onStreaming: setStreaming,
+          onEvent: aiRun.onEvent,
+          onPhase: aiRun.setPhase,
           onMessage: (m) => {
             msgCount += 1;
             setMessages((prev) => [...prev, m]);
@@ -400,10 +399,14 @@ export function AiChat({
                 resolve(d);
               };
             }),
-          onError: setError,
+          onError: (m) => {
+            failure = m;
+            setError(m);
+          },
         },
       });
     } finally {
+      aiRun.finish(failure);
       setRunning(false);
       setStreaming("");
       const done = { ...stats, ms: Date.now() - started };
@@ -591,16 +594,15 @@ export function AiChat({
         ])}
 
         {streaming && <div className="ai-msg assistant streaming">{streaming}</div>}
-        {running && !streaming && !pending && (
-          <div className="ai-msg assistant thinking">
-            <Spinner size={13} /> {live && live.tools > 0 ? "working" : "thinking"}…
-            {live && (
-              <span className="ai-live">
-                {live.steps > 0 && ` · step ${live.steps + 1}`}
+        {aiRun.run && (isActive(aiRun.run) || aiRun.run.phase === "stopped") && (
+          <div className="ai-run-wrap">
+            <AiRunStatus run={aiRun.run} onStop={stop} onDismiss={aiRun.clear} className="in-chat" />
+            {running && live && (live.steps > 0 || live.tools > 0) && (
+              <div className="ai-live">
+                {live.steps > 0 && `step ${live.steps + 1}`}
                 {live.tools > 0 && ` · ${live.tools} ${live.tools === 1 ? "command" : "commands"}`}
                 {live.inputTokens > 0 && ` · ${fmtTokens(live.inputTokens + live.outputTokens)} tokens`}
-                {` · ${fmtDuration(Math.max(0, now - liveStart))}`}
-              </span>
+              </div>
             )}
           </div>
         )}

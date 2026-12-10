@@ -176,6 +176,7 @@ pub fn run() {
             spreadsheet::write_xlsx,
             db::db_schema_objects,
             ai::ai_complete,
+            ai::ai_cancel,
             ai::ai_key_save,
             ai::ai_key_exists,
             applock::applock_pin_set,

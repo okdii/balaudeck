@@ -100,6 +100,81 @@ pub struct AiTurn {
 pub enum AiEvent {
     TextDelta { text: String },
     ToolUseStart { id: String, name: String },
+    /// The provider accepted the request (HTTP 2xx headers arrived) and the
+    /// response stream is open — the UI moves from "Sending…" to "Thinking…".
+    Connected,
+    /// Stream bytes arrived that produced no visible event (keep-alive pings,
+    /// usage/metadata frames). Throttled; lets the UI tell "slow" from "stalled".
+    Ping,
+}
+
+// ---- Cancellation ------------------------------------------------------------
+
+/// In-flight `ai_complete` calls that the UI can abort by request id.
+static INFLIGHT: once_cell::sync::Lazy<
+    std::sync::Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
+> = once_cell::sync::Lazy::new(Default::default);
+
+/// Error string returned when a request is cancelled from the UI.
+pub const CANCELLED: &str = "Cancelled";
+
+/// Registers a request id for the lifetime of the call; unregisters on drop.
+struct Inflight(Option<String>);
+
+impl Inflight {
+    fn register(id: Option<String>) -> (Self, tokio_util::sync::CancellationToken) {
+        let token = tokio_util::sync::CancellationToken::new();
+        let id = id.filter(|s| !s.is_empty());
+        if let Some(id) = &id {
+            INFLIGHT.lock().unwrap().insert(id.clone(), token.clone());
+        }
+        (Inflight(id), token)
+    }
+}
+
+impl Drop for Inflight {
+    fn drop(&mut self) {
+        if let Some(id) = &self.0 {
+            INFLIGHT.lock().unwrap().remove(id);
+        }
+    }
+}
+
+/// Abort an in-flight `ai_complete` (drops the HTTP stream). Returns whether a
+/// matching request was found — it may already have finished.
+#[tauri::command]
+pub fn ai_cancel(request_id: String) -> bool {
+    match INFLIGHT.lock().unwrap().remove(&request_id) {
+        Some(t) => {
+            t.cancel();
+            true
+        }
+        None => false,
+    }
+}
+
+/// Sends `Ping` at most once a second.
+struct PingThrottle(Option<std::time::Instant>);
+
+impl PingThrottle {
+    fn tick(&mut self, on_event: &Channel<AiEvent>) {
+        let now = std::time::Instant::now();
+        if self.0.map_or(true, |t| now.duration_since(t) >= std::time::Duration::from_secs(1)) {
+            self.0 = Some(now);
+            on_event.send(AiEvent::Ping).ok();
+        }
+    }
+}
+
+/// Adds a plain-language hint to common provider HTTP failures.
+fn status_hint(status: reqwest::StatusCode) -> &'static str {
+    match status.as_u16() {
+        401 | 403 => " — check the API key in Settings → AI Assistant",
+        404 => " — check the model name / base URL",
+        429 => " — rate limited; wait a moment and try again",
+        500..=599 => " — the provider is having trouble; try again shortly",
+        _ => "",
+    }
 }
 
 // ---- Keychain-backed key commands -------------------------------------------
@@ -132,7 +207,26 @@ pub async fn ai_complete(
     messages: Vec<AiMessage>,
     tools: Vec<AiTool>,
     max_tokens: Option<u32>,
+    request_id: Option<String>,
     on_event: Channel<AiEvent>,
+) -> Result<AiTurn, String> {
+    let (_guard, token) = Inflight::register(request_id);
+    tokio::select! {
+        r = ai_complete_inner(provider, model, base_url, system, messages, tools, max_tokens, &on_event) => r,
+        _ = token.cancelled() => Err(CANCELLED.to_string()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ai_complete_inner(
+    provider: String,
+    model: String,
+    base_url: Option<String>,
+    system: Option<String>,
+    messages: Vec<AiMessage>,
+    tools: Vec<AiTool>,
+    max_tokens: Option<u32>,
+    on_event: &Channel<AiEvent>,
 ) -> Result<AiTurn, String> {
     // The key is optional for OpenAI-compatible / Ollama (local servers often
     // need none); it's only required for Anthropic.
@@ -151,7 +245,7 @@ pub async fn ai_complete(
             } else {
                 model
             };
-            anthropic_complete(&key, &model, system.as_deref(), &messages, &tools, max_tokens, &on_event)
+            anthropic_complete(&key, &model, system.as_deref(), &messages, &tools, max_tokens, on_event)
                 .await
         }
         "openai" | "ollama" => {
@@ -167,7 +261,7 @@ pub async fn ai_complete(
                 .unwrap_or(default_base)
                 .trim_end_matches('/')
                 .to_string();
-            openai_complete(key.as_deref(), &base, &model, system.as_deref(), &messages, &tools, max_tokens, &on_event)
+            openai_complete(key.as_deref(), &base, &model, system.as_deref(), &messages, &tools, max_tokens, on_event)
                 .await
         }
         other => Err(format!("Unknown AI provider: {other}")),
@@ -424,14 +518,17 @@ async fn anthropic_complete(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        return Err(format!("Anthropic {status}: {}", trim_err(&text)));
+        return Err(format!("Anthropic {status}{}: {}", status_hint(status), trim_err(&text)));
     }
+    on_event.send(AiEvent::Connected).ok();
 
     let mut acc = Accum::default();
     let mut sse = SseBuf::default();
+    let mut ping = PingThrottle(None);
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("Anthropic stream error: {e}"))?;
+        let mut shown = false;
         for line in sse.push(&chunk) {
             if let Some(data) = line.strip_prefix("data:") {
                 let data = data.trim();
@@ -439,11 +536,18 @@ async fn anthropic_complete(
                     continue;
                 }
                 if let Ok(v) = serde_json::from_str::<Value>(data) {
+                    if let Some(msg) = anthropic_stream_error(&v) {
+                        return Err(msg);
+                    }
                     for ev in anthropic_step(&mut acc, &v) {
+                        shown = true;
                         on_event.send(ev).ok();
                     }
                 }
             }
+        }
+        if !shown {
+            ping.tick(on_event);
         }
     }
     Ok(acc.into_turn())
@@ -534,6 +638,22 @@ fn anthropic_block(b: &AiBlock) -> Value {
 }
 
 /// One Anthropic SSE event → accumulator mutation + any display events to emit.
+/// A mid-stream `{"type":"error",...}` frame (e.g. overloaded) as a message.
+fn anthropic_stream_error(v: &Value) -> Option<String> {
+    if v["type"].as_str() != Some("error") {
+        return None;
+    }
+    let e = &v["error"];
+    let kind = e["type"].as_str().unwrap_or("error");
+    let msg = e["message"].as_str().unwrap_or("");
+    let hint = match kind {
+        "overloaded_error" => " — Anthropic is overloaded; try again shortly",
+        "rate_limit_error" => " — rate limited; wait a moment and try again",
+        _ => "",
+    };
+    Some(format!("Anthropic {kind}{hint}: {}", trim_err(msg)))
+}
+
 fn anthropic_step(acc: &mut Accum, v: &Value) -> Vec<AiEvent> {
     let mut out = Vec::new();
     match v["type"].as_str() {
@@ -690,14 +810,17 @@ async fn openai_complete(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        return Err(format!("OpenAI {status}: {}", trim_err(&text)));
+        return Err(format!("OpenAI {status}{}: {}", status_hint(status), trim_err(&text)));
     }
+    on_event.send(AiEvent::Connected).ok();
 
     let mut acc = OaAccum::default();
     let mut sse = SseBuf::default();
+    let mut ping = PingThrottle(None);
     let mut stream = resp.bytes_stream();
     'outer: while let Some(chunk) = stream.next().await {
         let chunk = chunk.map_err(|e| format!("OpenAI stream error: {e}"))?;
+        ping.tick(on_event);
         for line in sse.push(&chunk) {
             if let Some(data) = line.strip_prefix("data:") {
                 let data = data.trim();
@@ -708,6 +831,9 @@ async fn openai_complete(
                     break 'outer;
                 }
                 if let Ok(v) = serde_json::from_str::<Value>(data) {
+                    if let Some(m) = v["error"]["message"].as_str() {
+                        return Err(format!("OpenAI stream error: {}", trim_err(m)));
+                    }
                     for ev in openai_step(&mut acc, &v) {
                         on_event.send(ev).ok();
                     }
@@ -1086,5 +1212,33 @@ mod tests {
             }
             _ => panic!("expected tool_use block"),
         }
+    }
+
+    #[test]
+    fn anthropic_mid_stream_error_is_reported() {
+        let v = json!({"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}});
+        let m = anthropic_stream_error(&v).unwrap();
+        assert!(m.contains("overloaded_error") && m.contains("Overloaded") && m.contains("try again"));
+        assert!(anthropic_stream_error(&json!({"type":"ping"})).is_none());
+    }
+
+    #[test]
+    fn cancel_finds_registered_request_and_unregisters_on_drop() {
+        let (guard, token) = Inflight::register(Some("req-1".into()));
+        assert!(!token.is_cancelled());
+        assert!(ai_cancel("req-1".into()));
+        assert!(token.is_cancelled());
+        assert!(!ai_cancel("req-1".into()), "already removed");
+        drop(guard);
+        let (g2, _t2) = Inflight::register(Some("req-2".into()));
+        drop(g2);
+        assert!(!ai_cancel("req-2".into()), "dropped guard unregisters");
+    }
+
+    #[test]
+    fn status_hints() {
+        assert!(status_hint(reqwest::StatusCode::UNAUTHORIZED).contains("API key"));
+        assert!(status_hint(reqwest::StatusCode::TOO_MANY_REQUESTS).contains("rate"));
+        assert_eq!(status_hint(reqwest::StatusCode::BAD_REQUEST), "");
     }
 }

@@ -46,7 +46,11 @@ export interface AiTurn {
 /** Streamed during a turn for live display (typing + a "calling tool" hint). */
 export type AiEvent =
   | { kind: "text_delta"; text: string }
-  | { kind: "tool_use_start"; id: string; name: string };
+  | { kind: "tool_use_start"; id: string; name: string }
+  /** The provider accepted the request; its response stream is open. */
+  | { kind: "connected" }
+  /** Stream activity with nothing to show (keep-alives, metadata). Throttled. */
+  | { kind: "ping" };
 
 export type AiProvider = "anthropic" | "openai" | "ollama";
 

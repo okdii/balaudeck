@@ -1773,6 +1773,148 @@ button.ghost.danger-btn:hover {
   background: color-mix(in srgb, var(--teal) 14%, transparent);
 }
 
+/* Live AI request status (AiRunStatus): phase · elapsed · Stop. Floats at the
+   bottom of a terminal pane for `# …`, sits inside the ask bar for ⌘I, and
+   inline in the AI chat. Amber when the provider has gone quiet (stall). */
+.ai-run {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 4px 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--chrome);
+  border: 1px solid color-mix(in srgb, var(--teal) 45%, var(--border));
+}
+.ai-run-icon {
+  flex: 0 0 auto;
+  display: inline-flex;
+  color: var(--teal);
+}
+.ai-run-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 6px;
+}
+.ai-run-phase {
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.ai-run-prompt {
+  min-width: 0;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1 1 80px;
+}
+.ai-run-stall {
+  flex-basis: 100%;
+  font-size: 11.5px;
+  color: var(--warn);
+}
+.ai-run-time {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  padding: 0 2px;
+}
+.ai-run-stop {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--err-text);
+  background: transparent;
+  border: 1px solid var(--err-border);
+}
+.ai-run-stop:hover {
+  background: var(--err-soft);
+}
+.ai-run.stall {
+  border-color: color-mix(in srgb, var(--warn) 70%, var(--border));
+}
+.ai-run.stall .ai-run-icon {
+  color: var(--warn);
+}
+.ai-run.err {
+  border-color: color-mix(in srgb, var(--err-text) 50%, var(--border));
+}
+.ai-run.err .ai-run-icon,
+.ai-run.err .ai-run-phase {
+  color: var(--err-text);
+}
+.ai-run.err .ai-run-phase {
+  white-space: normal;
+  font-weight: 500;
+}
+.ai-run.done .ai-run-icon {
+  color: var(--ok);
+}
+.ai-run.stopped .ai-run-icon,
+.ai-run.stopped .ai-run-phase {
+  color: var(--muted);
+}
+/* Terminal pane: bottom-left pill, above the shell, never wider than the pane. */
+.ai-run.term-ai-run {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 7;
+  max-width: min(620px, calc(100% - 24px));
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+  animation: term-ai-in 0.14s ease-out;
+}
+/* Inside the ⌘I ask bar: its own full-width row, flat. */
+.ai-run.in-bar {
+  flex-basis: 100%;
+  border-radius: 8px;
+  border-color: var(--border);
+}
+/* AI chat: inline under the streaming answer. */
+.ai-run-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-self: stretch;
+}
+.ai-run.in-chat {
+  border-radius: 8px;
+}
+.ai-run-wrap .ai-live {
+  font-size: 11px;
+  padding-left: 4px;
+}
+@media (max-width: 760px), (pointer: coarse) {
+  .ai-run.term-ai-run {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    max-width: none;
+    border-radius: 12px;
+  }
+  .ai-run-prompt {
+    display: none;
+  }
+  .ai-run-stop {
+    height: 32px;
+    padding: 0 14px;
+  }
+}
+
 /* "Connection lost" bar overlaid at the top of the terminal (scrollback stays
    visible behind it) with Reconnect + auto-reconnect controls. */
 .term-banner {

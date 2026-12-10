@@ -6,7 +6,8 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Terminal } from "@xterm/xterm";
-import { Icon, Spinner } from "./Icon";
+import { Icon } from "./Icon";
+import { AiRunStatus, isActive, useAiRun } from "./AiRunStatus";
 import { getSettings } from "./settings";
 import { extractInput } from "./suggest";
 import {
@@ -22,6 +23,21 @@ import type { Toolset } from "./ai/tool";
 export const IS_APPLE = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
 export const ASK_SHORTCUT = IS_APPLE ? "⌘I" : "Ctrl+Shift+I";
 
+/** `<prompt> # do something` at the cursor → "do something". The prompt must
+ *  end in a usual prompt glyph — $ # % > ❯ » (bash/zsh/fish/starship), ➜ ✗ λ ›
+ *  → ▶ (oh-my-zsh & co.) — followed by whitespace, so `cmd # trailing comment`
+ *  isn't hijacked. A `)` or `]` counts only as part of a prompt (`git:(main)`,
+ *  a line that is just `[user@host dir]`): `echo $(date) # note` is a command. */
+export function hashPrompt(upto: string): string | null {
+  const m =
+    /(?:^|[$#%>❯»➜✗λ›→▶])\s+#\s*(\S.*)$/u.exec(upto) ??
+    /^\s*[➜λ→▶]\s+\S+\s+git:\([^()\s]*\)\s+#\s*(\S.*)$/u.exec(upto) ??
+    /^\s*\[[^\]]*\]\s+#\s*(\S.*)$/u.exec(upto) ??
+    // oh-my-zsh "robbyrussell" outside a git repo: `➜  dirname # …`
+    /^\s*[➜λ→▶]\s+\S+\s+#\s*(\S.*)$/u.exec(upto);
+  return m ? m[1].trim() : null;
+}
+
 export function useTerminalAi(opts: {
   termRef: { current: Terminal | null };
   sessionId: { current: string | null };
@@ -36,7 +52,9 @@ export function useTerminalAi(opts: {
   const { termRef, sessionId, write, label, where, onAiOpen } = opts;
   const [askOpen, setAskOpen] = useState(false);
   const [askText, setAskText] = useState("");
-  const [askBusy, setAskBusy] = useState(false);
+  const aiRun = useAiRun();
+  const askBusy = isActive(aiRun.run);
+  const [runPrompt, setRunPrompt] = useState("");
   const [askNote, setAskNote] = useState<{ text: string; err?: boolean } | null>(null);
   const askInputRef = useRef<HTMLInputElement>(null);
   const askNoteTimer = useRef(0);
@@ -90,10 +108,23 @@ export function useTerminalAi(opts: {
   }
 
   function closeAsk() {
+    if (askBusy) aiRun.cancel();
     setAskOpen(false);
-    setAskBusy(false);
     termRef.current?.focus();
   }
+
+  function stopAsk() {
+    aiRun.cancel();
+    termRef.current?.focus();
+  }
+
+  // A stopped run's pill fades out by itself; a failure stays until dismissed.
+  const runPhase = aiRun.run?.phase;
+  useEffect(() => {
+    if (runPhase !== "stopped") return;
+    const t = window.setTimeout(aiRun.clear, 2500);
+    return () => window.clearTimeout(t);
+  }, [runPhase, aiRun.clear]);
 
   async function runAsk(text: string) {
     const term = termRef.current;
@@ -103,23 +134,30 @@ export function useTerminalAi(opts: {
       setAskNote({ text: "Turn on the AI assistant in Settings → AI Assistant first.", err: true });
       return;
     }
-    setAskBusy(true);
+    aiRun.cancel(); // a newer request replaces one still in flight
     setAskNote(null);
+    setRunPrompt(prompt);
+    const token = aiRun.begin(getSettings().ai.provider);
+    const requestId = aiRun.request();
     try {
-      const s = await askCommand(prompt, screenText(term, 40), live.current.where);
+      const s = await askCommand(prompt, screenText(term, 40), live.current.where, {
+        requestId,
+        onEvent: aiRun.onEvent,
+      });
+      if (!aiRun.isCurrent(token) || aiRun.wasStopped()) return;
+      aiRun.finish();
+      aiRun.clear();
       if (!sessionId.current) return;
       // Replace whatever is at the prompt with the command — NOT run.
       live.current.write("\x05\x15" + s.command);
       setAskOpen(false);
       setAskText("");
-      setAskNote({ text: (s.explanation ? s.explanation + " — " : "") + "press Enter to run it." });
+      setAskNote({ text: "Done — " + (s.explanation ? s.explanation + " — " : "") + "press Enter to run it." });
       window.clearTimeout(askNoteTimer.current);
       askNoteTimer.current = window.setTimeout(() => setAskNote(null), 9000);
       term.focus();
     } catch (e) {
-      setAskNote({ text: String(e), err: true });
-    } finally {
-      setAskBusy(false);
+      if (aiRun.isCurrent(token)) aiRun.finish(String(e));
     }
   }
 
@@ -137,10 +175,19 @@ export function useTerminalAi(opts: {
     const row = buf.baseY + buf.cursorY;
     // `# do something` at the prompt asks the AI instead of running.
     const upto = (buf.getLine(row)?.translateToString(true) ?? "").slice(0, buf.cursorX);
-    const hash = /[$#%>❯»]\s+#\s*(\S.*)$/.exec(upto);
-    if (hash && enabled()) {
+    const hash = hashPrompt(upto);
+    if (hash) {
+      if (!enabled()) {
+        // Let the shell treat it as a comment, but say why nothing happened.
+        setAskNote({ text: "`#` asks the AI — turn it on in Settings → AI Assistant first.", err: true });
+        window.clearTimeout(askNoteTimer.current);
+        askNoteTimer.current = window.setTimeout(() => setAskNote(null), 7000);
+        return undefined;
+      }
+      // Clear the typed line; the status pill shows the request instead.
       live.current.write("\x05\x15");
-      openAsk(hash[1].trim(), true);
+      setAskOpen(false);
+      void runAsk(hash);
       return false;
     }
     // Remember the command so its output can be checked for errors.
@@ -184,11 +231,7 @@ export function useTerminalAi(opts: {
             spellCheck={false}
             aria-label="Ask AI for a command"
           />
-          {askBusy ? (
-            <span className="term-ai-busy">
-              <Spinner size={13} /> Thinking…
-            </span>
-          ) : (
+          {!askBusy && (
             <button className="term-ai-go" onClick={() => runAsk(askText)} disabled={!askText.trim()}>
               Insert
             </button>
@@ -196,15 +239,27 @@ export function useTerminalAi(opts: {
           <button className="icon" title="Close (Esc)" onClick={closeAsk}>
             <Icon name="x" size={13} />
           </button>
-          {askNote?.err && <div className="term-ai-note err">{askNote.text}</div>}
+          {aiRun.run && (
+            <AiRunStatus run={aiRun.run} onStop={stopAsk} onDismiss={aiRun.clear} className="in-bar" />
+          )}
+          {askNote?.err && !aiRun.run && <div className="term-ai-note err">{askNote.text}</div>}
         </div>
       )}
-      {connected && !askOpen && askNote && (
+      {connected && !askOpen && aiRun.run && (
+        <AiRunStatus
+          run={aiRun.run}
+          prompt={runPrompt}
+          onStop={stopAsk}
+          onDismiss={aiRun.clear}
+          className="term-ai-run"
+        />
+      )}
+      {connected && !askOpen && !aiRun.run && askNote && (
         <div className={"term-ai-toast" + (askNote.err ? " err" : "")} onClick={() => setAskNote(null)}>
           <Icon name="sparkles" size={12} /> {askNote.text}
         </div>
       )}
-      {connected && errChip && !askOpen && (
+      {connected && errChip && !askOpen && !aiRun.run && (
         <div className="term-ai-err">
           <button className="term-ai-err-go" onClick={explainError} title={errChip.cmd}>
             <Icon name="sparkles" size={12} /> Explain error

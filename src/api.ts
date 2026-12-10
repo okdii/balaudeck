@@ -654,8 +654,9 @@ export const api = {
   /** One AI turn: stream text deltas over `onEvent`, resolve with the finished
    *  assistant turn (text + tool_use blocks). The API key stays in the keychain
    *  — only the provider/model/messages/tools cross the IPC boundary. */
-  aiComplete: (req: AiCompleteReq, onEvent: Channel<AiEvent>) =>
+  aiComplete: (req: AiCompleteReq, onEvent: Channel<AiEvent>, requestId?: string) =>
     invoke<AiTurn>("ai_complete", {
+      requestId: requestId ?? null,
       provider: req.provider,
       model: req.model,
       baseUrl: req.baseUrl ?? null,
@@ -668,6 +669,8 @@ export const api = {
   /** Save (non-empty) or clear (null/"") a provider's API key in the keychain. */
   aiKeySave: (provider: AiProvider, key: string | null) =>
     invoke<void>("ai_key_save", { provider, key }),
+  /** Abort an in-flight `aiComplete` started with this `requestId`. */
+  aiCancel: (requestId: string) => invoke<boolean>("ai_cancel", { requestId }),
   aiKeyExists: (provider: AiProvider) => invoke<boolean>("ai_key_exists", { provider }),
   /** Models installed on a local Ollama server (for the model picker). */
   aiOllamaModels: (baseUrl: string) => invoke<string[]>("ai_ollama_models", { baseUrl }),

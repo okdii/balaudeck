@@ -33,6 +33,10 @@ export interface AgentHooks {
   /** Each finished model call (token usage + the model that answered). */
   onTurn?: (turn: AiTurn) => void;
   onError: (message: string) => void;
+  /** Every raw stream event of each model call (for a live status display). */
+  onEvent?: (ev: AiEvent) => void;
+  /** Tool lifecycle: awaiting approval, then running. */
+  onPhase?: (phase: "approval" | "tool_run", tool: string) => void;
 }
 
 export interface RunAgentConfig {
@@ -44,6 +48,9 @@ export interface RunAgentConfig {
   hooks: AgentHooks;
   /** Cooperative cancel — checked between and within iterations. */
   stop: () => boolean;
+  /** Called before each model call; the returned id lets the caller abort that
+   *  call mid-stream with `api.aiCancel(id)`. */
+  requestId?: () => string;
   maxIterations?: number;
 }
 
@@ -61,6 +68,7 @@ export async function runAgent(cfg: RunAgentConfig): Promise<void> {
     let streamed = "";
     const channel = new Channel<AiEvent>();
     channel.onmessage = (ev) => {
+      cfg.hooks.onEvent?.(ev);
       if (ev.kind === "text_delta") {
         streamed += ev.text;
         cfg.hooks.onStreaming(streamed);
@@ -68,12 +76,13 @@ export async function runAgent(cfg: RunAgentConfig): Promise<void> {
     };
     let turn: AiTurn;
     try {
-      turn = await api.aiComplete({ ...cfg.req, messages }, channel);
+      turn = await api.aiComplete({ ...cfg.req, messages }, channel, cfg.requestId?.());
     } catch (e) {
       cfg.hooks.onStreaming("");
-      cfg.hooks.onError(String(e));
+      if (!cfg.stop()) cfg.hooks.onError(String(e)); // a user Stop isn't an error
       return;
     }
+    if (cfg.stop()) return;
     cfg.hooks.onStreaming("");
     cfg.hooks.onTurn?.(turn);
 
@@ -93,6 +102,7 @@ export async function runAgent(cfg: RunAgentConfig): Promise<void> {
 
       let result: ToolRunResult;
       if (risk.level === "write" || !cfg.autoRunReadOnly) {
+        cfg.hooks.onPhase?.("approval", c.name);
         const decision = await cfg.hooks.onApproval(call, risk);
         if (!decision.approved) {
           result = {
@@ -105,6 +115,7 @@ export async function runAgent(cfg: RunAgentConfig): Promise<void> {
         }
       }
 
+      cfg.hooks.onPhase?.("tool_run", c.name);
       try {
         result = await cfg.toolset.execute(call);
       } catch (e) {

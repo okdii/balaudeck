@@ -45,12 +45,25 @@ export function cleanTerminalText(s: string): string {
     .join("\n");
 }
 
+export interface CompleteOpts {
+  /** Lets the caller abort the request with `api.aiCancel(requestId)`. */
+  requestId?: string;
+  /** Live stream events (for a progress indicator). */
+  onEvent?: (ev: AiEvent) => void;
+}
+
 /** One-shot completion, no tools (used by the terminal ask bar, SQL ⌘K and
  *  Drawing AI). `attachments` (images / PDFs) go before the text. */
-export async function complete(system: string, user: string, maxTokens = 400, attachments: AiBlock[] = []): Promise<string> {
+export async function complete(
+  system: string,
+  user: string,
+  maxTokens = 400,
+  attachments: AiBlock[] = [],
+  opts: CompleteOpts = {},
+): Promise<string> {
   const ai = getSettings().ai;
   const ch = new Channel<AiEvent>();
-  ch.onmessage = () => {};
+  ch.onmessage = (ev) => opts.onEvent?.(ev);
   const turn = await api.aiComplete(
     {
       provider: ai.provider,
@@ -63,6 +76,7 @@ export async function complete(system: string, user: string, maxTokens = 400, at
       maxTokens,
     },
     ch,
+    opts.requestId,
   );
   return turn.content
     .map((b) => (b.type === "text" ? b.text : ""))
@@ -100,7 +114,12 @@ export function parseSuggestion(reply: string): CommandSuggestion {
   };
 }
 
-export async function askCommand(prompt: string, screen: string, where: string): Promise<CommandSuggestion> {
+export async function askCommand(
+  prompt: string,
+  screen: string,
+  where: string,
+  opts: CompleteOpts = {},
+): Promise<CommandSuggestion> {
   const system = [
     "You turn a request into ONE shell command for the user's interactive terminal.",
     `The terminal is ${where}. The recent terminal screen is given for context (OS, cwd, prior errors).`,
@@ -110,7 +129,7 @@ export async function askCommand(prompt: string, screen: string, where: string):
     "Prefer safe, read-only commands when the request allows. Never add sudo unless needed. Nothing else.",
   ].join("\n");
   const user = `Terminal screen:\n${screen.slice(-4000)}\n\nRequest: ${prompt}`;
-  const s = parseSuggestion(await complete(system, user));
+  const s = parseSuggestion(await complete(system, user, 400, [], opts));
   if (!s.command) throw new Error(s.explanation || "The model didn't return a command.");
   return s;
 }
