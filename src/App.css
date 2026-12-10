@@ -11151,3 +11151,29 @@ button.primary.small {
 .api-split-resizer.dragging::after {
   background: var(--teal);
 }
+
+/* HTTP API: GraphQL body = query + variables side by side (stacked on phones) */
+.api-gql {
+  flex: 1;
+  min-height: 160px;
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 8px;
+}
+.api-gql-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+}
+.api-gql-label {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+@media (max-width: 600px) {
+  /* Stacked: fixed-height editors, the request pane scrolls instead of
+     the two editors squeezing into (and overlapping) one row. */
+  .api-gql { display: flex; flex-direction: column; flex: none; }
+  .api-gql-col { flex: none; }
+  .api-gql .api-editor { flex: none; height: 150px; min-height: 0; }
+}

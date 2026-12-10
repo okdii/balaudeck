@@ -16,7 +16,7 @@ export interface FormField extends KV {
 
 export const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
 
-export type BodyMode = "none" | "json" | "text" | "xml" | "form" | "multipart" | "binary";
+export type BodyMode = "none" | "json" | "text" | "xml" | "form" | "multipart" | "binary" | "graphql";
 
 export const BODY_MODES: { id: BodyMode; label: string }[] = [
   { id: "none", label: "None" },
@@ -26,6 +26,7 @@ export const BODY_MODES: { id: BodyMode; label: string }[] = [
   { id: "form", label: "Form URL-encoded" },
   { id: "multipart", label: "Multipart" },
   { id: "binary", label: "Binary file" },
+  { id: "graphql", label: "GraphQL" },
 ];
 
 const RAW_TYPES: Partial<Record<BodyMode, string>> = {
@@ -199,7 +200,10 @@ export interface ApiDraft {
   params: KV[];
   headers: KV[];
   bodyMode: BodyMode;
+  /** For GraphQL: the query document. */
   bodyText: string;
+  /** GraphQL variables (JSON text; may hold {{vars}}). */
+  gqlVars?: string;
   form: KV[];
   multipart: FormField[];
   binaryPath: string;
@@ -259,6 +263,13 @@ export interface ApiResponse {
   via?: string | null;
 }
 
+/** GraphQL POST body. Built as text (not JSON.stringify of parsed variables)
+ *  so `{{vars}}` inside the variables still get substituted when sent. */
+export function gqlBody(d: Pick<ApiDraft, "bodyText" | "gqlVars">): string {
+  const vars = (d.gqlVars ?? "").trim();
+  return `{"query":${JSON.stringify(d.bodyText)}${vars ? `,"variables":${vars}` : ""}}`;
+}
+
 /** The backend `HttpRequest` (serde snake_case field names). */
 function toWire(d: ApiDraft) {
   let body: Record<string, unknown>;
@@ -267,6 +278,9 @@ function toWire(d: ApiDraft) {
     case "text":
     case "xml":
       body = { kind: "raw", text: d.bodyText, content_type: RAW_TYPES[d.bodyMode] };
+      break;
+    case "graphql":
+      body = { kind: "raw", text: gqlBody(d), content_type: "application/json" };
       break;
     case "form":
       body = { kind: "form", fields: d.form };

@@ -4,6 +4,7 @@
 import {
   defaultAuth,
   emptyDraft,
+  gqlBody,
   isKcRef,
   splitQuery,
   type ApiAuth,
@@ -264,7 +265,13 @@ export function parseCurl(cmd: string): ApiDraft {
   } else if (data.length) {
     const body = data.join("&");
     const isJson = ct.includes("json") || (!ct && /^\s*[[{]/.test(body) && safeJson(body));
-    if (isJson) {
+    const gql = isJson ? graphqlOf(body) : null;
+    if (gql) {
+      d.bodyMode = "graphql";
+      d.bodyText = gql.query;
+      d.gqlVars = gql.variables;
+      d.headers = d.headers.filter((h) => !(/^content-type$/i.test(h.key) && /^application\/json\s*$/i.test(h.value)));
+    } else if (isJson) {
       d.bodyMode = "json";
       d.bodyText = safeJson(body) ? JSON.stringify(JSON.parse(body), null, 2) : body;
       d.headers = d.headers.filter((h) => !(/^content-type$/i.test(h.key) && /^application\/json\s*$/i.test(h.value)));
@@ -344,10 +351,11 @@ export function toCurl(d: ApiDraft, auth: ApiAuth): string {
   if (userArg) parts.push("-u", userArg);
   for (const h of d.headers.filter((h) => h.enabled && h.key)) hdr.push([h.key, hide(h.value)]);
   const hasCt = hdr.some(([k]) => /^content-type$/i.test(k));
-  const ctFor: Partial<Record<BodyMode, string>> = { json: "application/json", xml: "application/xml", text: "text/plain" };
+  const ctFor: Partial<Record<BodyMode, string>> = { json: "application/json", xml: "application/xml", text: "text/plain", graphql: "application/json" };
   if (!hasCt && ctFor[d.bodyMode]) hdr.push(["Content-Type", ctFor[d.bodyMode]!]);
   for (const [k, v] of hdr) parts.push("-H", q(`${k}: ${v}`));
   if (d.bodyMode === "json" || d.bodyMode === "xml" || d.bodyMode === "text") parts.push("--data-raw", q(d.bodyText));
+  if (d.bodyMode === "graphql") parts.push("--data-raw", q(gqlBody(d)));
   if (d.bodyMode === "form")
     for (const f of d.form.filter((f) => f.enabled && f.key)) parts.push("--data-urlencode", q(`${f.key}=${hide(f.value)}`));
   if (d.bodyMode === "multipart")
@@ -506,14 +514,9 @@ function pmRequest(r: Record<string, unknown> | string, warn: (m: string) => voi
         break;
       case "graphql": {
         const g = b.graphql as Record<string, unknown> | undefined;
-        d.bodyMode = "json";
-        let variables: unknown = undefined;
-        try {
-          variables = g?.variables ? JSON.parse(String(g.variables)) : undefined;
-        } catch {
-          variables = undefined;
-        }
-        d.bodyText = JSON.stringify({ query: g?.query ?? "", variables }, null, 2);
+        d.bodyMode = "graphql";
+        d.bodyText = String(g?.query ?? "");
+        d.gqlVars = g?.variables ? String(g.variables) : "";
         break;
       }
     }
@@ -594,4 +597,17 @@ export function parsePostmanEnvironment(v: unknown): { name: string; vars: { key
         enabled: x.enabled !== false,
       })),
   };
+}
+
+/** A JSON body shaped like a GraphQL request ({query, variables?, operationName?}). */
+function graphqlOf(body: string): { query: string; variables: string } | null {
+  try {
+    const v = JSON.parse(body) as Record<string, unknown>;
+    if (!v || typeof v !== "object" || Array.isArray(v) || typeof v.query !== "string") return null;
+    if (Object.keys(v).some((k) => !["query", "variables", "operationName"].includes(k))) return null;
+    if (!/^\s*(query|mutation|subscription|fragment|\{)/.test(v.query)) return null;
+    return { query: v.query, variables: v.variables != null ? JSON.stringify(v.variables, null, 2) : "" };
+  } catch {
+    return null;
+  }
 }

@@ -903,6 +903,44 @@ mod tests {
         assert!(!looks_like_link_error("Variable {{x}} is not set"));
     }
 
+    /// A collection HTTP proxy (with user:pass) gets the absolute-form request
+    /// line and Basic Proxy-Authorization.
+    #[tokio::test]
+    async fn http_proxy_forwards_with_credentials() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let paddr = proxy.local_addr().unwrap();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<String>();
+        tokio::spawn(async move {
+            let (mut c, _) = proxy.accept().await.unwrap();
+            let mut buf = vec![0u8; 8192];
+            let n = c.read(&mut buf).await.unwrap_or(0);
+            let _ = seen_tx.send(String::from_utf8_lossy(&buf[..n]).to_string());
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+        });
+        let r = send(HttpRequest {
+            method: "GET".into(),
+            url: "http://api.internal:8000/v1/ping".into(),
+            params: vec![],
+            headers: vec![],
+            body: HttpBody::None,
+            timeout_secs: 5,
+            follow_redirects: true,
+            insecure: false,
+            auth: None,
+            proxy: Some(format!("http://alice:s3cret@{paddr}")),
+            proxy_url: None,
+            tls: None,
+        }, None)
+        .await
+        .expect("send via http proxy");
+        assert_eq!(r.status, 200);
+        let seen = seen_rx.await.unwrap();
+        assert!(seen.starts_with("GET http://api.internal:8000/v1/ping HTTP/1.1"), "{seen}");
+        // base64("alice:s3cret")
+        assert!(seen.to_lowercase().contains("proxy-authorization: basic ywxpy2u6cznjcmv0"), "{seen}");
+    }
+
     /// mTLS against a local server (needs one running; see the test body):
     /// BD_MTLS_DIR=<dir with ca.pem client.pem client.key> cargo test --lib mtls -- --ignored
     #[tokio::test]

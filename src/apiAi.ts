@@ -37,6 +37,10 @@ export function describeRequest(d: ApiDraft): string {
     case "xml":
       if (d.bodyText.trim()) out.push(`Body (${d.bodyMode}):\n${cut(redact(d.bodyText))}`);
       break;
+    case "graphql":
+      out.push(`GraphQL query:\n${cut(redact(d.bodyText))}`);
+      if (d.gqlVars?.trim()) out.push(`GraphQL variables:\n${cut(redact(d.gqlVars))}`);
+      break;
     case "form":
       out.push(`Body (application/x-www-form-urlencoded):\n${rows(d.form)}`);
       break;

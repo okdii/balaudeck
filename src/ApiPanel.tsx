@@ -878,7 +878,13 @@ export function ApiPanel({
                     type="radio"
                     name={`body-${paneId}`}
                     checked={d.bodyMode === m.id}
-                    onChange={() => update({ bodyMode: m.id as BodyMode })}
+                    onChange={() =>
+                      update({
+                        bodyMode: m.id as BodyMode,
+                        // GraphQL goes over POST.
+                        ...(m.id === "graphql" && (d.method === "GET" || d.method === "HEAD") ? { method: "POST" } : {}),
+                      })
+                    }
                   />
                   {m.label}
                 </label>
@@ -950,6 +956,38 @@ export function ApiPanel({
                   basicSetup={{ foldGutter: true, highlightActiveLine: true }}
                   extensions={[...bodyLang, EditorView.lineWrapping, pvExt]}
                 />
+              </div>
+            )}
+            {d.bodyMode === "graphql" && (
+              <div className="api-gql">
+                <div className="api-gql-col">
+                  <span className="api-gql-label">Query</span>
+                  <div className="api-editor">
+                    <CodeMirror
+                      value={d.bodyText}
+                      onChange={(v) => update({ bodyText: v })}
+                      theme={dark ? "dark" : "light"}
+                      height="100%"
+                      placeholder={"query GetItem($id: ID!) {\n  item(id: $id) { id name }\n}"}
+                      basicSetup={{ foldGutter: true, highlightActiveLine: true }}
+                      extensions={[EditorView.lineWrapping, pvExt]}
+                    />
+                  </div>
+                </div>
+                <div className="api-gql-col">
+                  <span className="api-gql-label">Variables (JSON)</span>
+                  <div className="api-editor">
+                    <CodeMirror
+                      value={d.gqlVars ?? ""}
+                      onChange={(v) => update({ gqlVars: v })}
+                      theme={dark ? "dark" : "light"}
+                      height="100%"
+                      placeholder={'{ "id": "{{item_id}}" }'}
+                      basicSetup={{ foldGutter: true, highlightActiveLine: true }}
+                      extensions={[json(), EditorView.lineWrapping, pvExt]}
+                    />
+                  </div>
+                </div>
               </div>
             )}
             {d.bodyMode === "form" && (
