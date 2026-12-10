@@ -237,7 +237,10 @@ export function ApiSidebar({
       if (target) void moveNode(c, n, target);
     };
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") cleanup();
+      if (ev.key !== "Escape") return;
+      // The pointerup that follows still produces a click; don't let it open/toggle a row.
+      if (active) suppressClickUntil.current = Date.now() + 400;
+      cleanup();
     };
     function cleanup() {
       window.clearTimeout(timer);

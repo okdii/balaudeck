@@ -121,7 +121,35 @@ const MAX_SENT_BODY: usize = 256 * 1024;
 /// Mask secrets in what is reported back to the webview: values of
 /// credential-looking headers, and any known secret value wherever it occurs.
 pub(crate) fn redact_sent(r: &mut SentRequest, secrets: &[String]) {
-    let mut secrets: Vec<&String> = secrets.iter().filter(|v| v.len() >= 4).collect();
+    // Query params and form bodies are url-encoded on the way out (and userinfo /
+    // path segments percent-encoded), so look for those spellings too.
+    let mut all: Vec<String> = Vec::new();
+    for v in secrets.iter().filter(|v| v.len() >= 4) {
+        // Same encoder build_url uses for query pairs (and reqwest for forms).
+        let form = reqwest::Url::parse("http://x")
+            .map(|mut u| {
+                u.query_pairs_mut().append_pair("k", v);
+                u.query().unwrap_or("").trim_start_matches("k=").to_string()
+            })
+            .unwrap_or_default();
+        let pct: String = v
+            .bytes()
+            .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+            .collect();
+        let userinfo = reqwest::Url::parse("http://h")
+            .ok()
+            .and_then(|mut u| u.set_password(Some(v)).ok().map(|_| u.password().unwrap_or("").to_string()))
+            .unwrap_or_default();
+        for e in [v.clone(), form.replace('+', "%20"), form, pct, encode_segment(v), userinfo] {
+            if e.is_empty() {
+                continue;
+            }
+            if !all.contains(&e) {
+                all.push(e);
+            }
+        }
+    }
+    let mut secrets: Vec<&String> = all.iter().collect();
     secrets.sort_by_key(|v| std::cmp::Reverse(v.len()));
     let scrub = |t: &str| {
         let mut t = t.to_string();
@@ -541,6 +569,12 @@ pub(crate) fn apply_path_params(mut r: HttpRequest) -> HttpRequest {
         None => (r.url.clone(), String::new()),
     };
     let mut path = base;
+    // Only the path is filled: `{{x}}` before it (scheme/host, or a leading
+    // `{{baseUrl}}`) belongs to the environment, not to a query param.
+    let host_end = {
+        let s = path.find("://").map(|i| i + 3).unwrap_or(0);
+        path[s..].find('/').map(|i| i + s).unwrap_or(path.len())
+    };
     let mut used = vec![false; r.params.len()];
     for (i, p) in r.params.iter().enumerate() {
         let key = p.key.trim();
@@ -551,8 +585,8 @@ pub(crate) fn apply_path_params(mut r: HttpRequest) -> HttpRequest {
         let val = if p.value.contains("{{") { p.value.clone() } else { encode_segment(&p.value) };
         let mut hit = false;
         // {{key}} / {{ key }}
-        let mut out = String::with_capacity(path.len());
-        let mut rest = path.as_str();
+        let mut out = path[..host_end].to_string();
+        let mut rest = &path[host_end..];
         while let Some(start) = rest.find("{{") {
             let after = &rest[start + 2..];
             match after.find("}}") {
@@ -573,8 +607,6 @@ pub(crate) fn apply_path_params(mut r: HttpRequest) -> HttpRequest {
         // :key as a whole segment (after the scheme://host part)
         let starts_ident = key.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
         if starts_ident {
-            let host_end = path.find("://").map(|i| i + 3).unwrap_or(0);
-            let host_end = path[host_end..].find('/').map(|i| i + host_end).unwrap_or(path.len());
             let segs: Vec<String> = path[host_end..]
                 .split('/')
                 .map(|seg| if seg.strip_prefix(':') == Some(key) { hit = true; val.clone() } else { seg.to_string() })
@@ -987,6 +1019,36 @@ mod tests {
         // ports are not path variables
         let r2 = apply_path_params(HttpRequest { url: "http://h:8080/a".into(), params: vec![kv("8080", "x", true)], ..r });
         assert_eq!(r2.url, "http://h:8080/a");
+        // {{x}} in the host (or a leading {{baseUrl}}) stays for the environment.
+        let r3 = apply_path_params(HttpRequest {
+            url: "https://{{tenant}}.api.test/v1/{{tenant}}".into(),
+            params: vec![kv("tenant", "eu", true)],
+            ..r2.clone()
+        });
+        assert_eq!(r3.url, "https://{{tenant}}.api.test/v1/eu");
+        let r4 = apply_path_params(HttpRequest { url: "{{baseUrl}}/u/{{id}}".into(), params: vec![kv("baseUrl", "x", true), kv("id", "7", true)], ..r2 });
+        assert_eq!(r4.url, "{{baseUrl}}/u/7");
+        assert_eq!(r4.params.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), vec!["baseUrl"]);
+    }
+
+    #[test]
+    fn redacts_encoded_secrets() {
+        let mut r = SentRequest {
+            method: "POST".into(),
+            url: {
+                let mut u = build_url("https://h.test/a", &[kv("key", "AbC+12/xyz==", true), kv("x", "1", true)]).unwrap();
+                u.set_username("u").unwrap();
+                u.set_password(Some("p@ss word!")).unwrap();
+                u.to_string()
+            },
+            headers: vec![],
+            body_text: Some("pw=p%40ss+word%21&k=AbC%2B12%2Fxyz%3D%3D".into()),
+            body_note: None,
+        };
+        redact_sent(&mut r, &["AbC+12/xyz==".into(), "p@ss word!".into()]);
+        assert!(!r.url.contains("AbC") && !r.url.contains("p%40ss"), "{}", r.url);
+        assert!(!r.body_text.as_deref().unwrap().contains("p%40ss"), "{:?}", r.body_text);
+        assert!(!r.body_text.as_deref().unwrap().contains("AbC"));
     }
 
     #[test]
@@ -1060,6 +1122,40 @@ mod tests {
         assert_eq!(r.status, 201);
         assert!(r.body_text.as_deref().unwrap().contains("POST /items?q=1 HTTP/1.1"));
         assert!(r.headers.iter().any(|(k, v)| k == "x-seen-auth" && v == "true"));
+
+        // What was sent is reported back (before redaction, which run_once does).
+        let sent = r.request.clone().expect("sent request captured");
+        assert_eq!(sent.method, "POST");
+        assert!(sent.url.ends_with("/items?q=1"), "{}", sent.url);
+        assert_eq!(sent.body_text.as_deref(), Some("{\"a\":1}"));
+        assert!(sent.headers.iter().any(|(k, v)| k == "authorization" && v == "Bearer abc"));
+        assert!(sent.headers.iter().any(|(k, v)| k == "content-type" && v == "application/json"));
+        assert!(sent.headers.iter().any(|(k, _)| k == "user-agent"));
+
+        // Path variable + form body + Basic auth, through resolve → send → redact.
+        let req = HttpRequest {
+            method: "POST".into(),
+            url: format!("http://{addr}/users/{{{{uid}}}}/notes"),
+            params: vec![kv("uid", "42", true), kv("page", "2", true)],
+            headers: vec![kv("Authorization", "Basic dTpzM2NyM3Q=", true)],
+            body: HttpBody::Form { fields: vec![kv("u", "bob", true), kv("pw", "s3cr3t", true)] },
+            timeout_secs: 5,
+            follow_redirects: true,
+            insecure: false,
+            auth: None,
+            proxy: None,
+            proxy_url: None,
+            tls: None,
+        };
+        let (req, missing) = resolve(req, &HashMap::new());
+        assert!(missing.is_empty());
+        let mut r2 = send(req, None).await.unwrap();
+        assert!(r2.body_text.as_deref().unwrap().contains("POST /users/42/notes?page=2 HTTP/1.1"), "{:?}", r2.body_text);
+        let sent2 = r2.request.as_mut().unwrap();
+        assert_eq!(sent2.body_text.as_deref(), Some("u=bob&pw=s3cr3t"));
+        redact_sent(sent2, &["s3cr3t".into()]);
+        assert_eq!(sent2.body_text.as_deref(), Some("u=bob&pw=••••••"));
+        assert!(sent2.headers.iter().any(|(k, v)| k == "authorization" && v == "Basic ••••••"));
 
         let slow = tokio::spawn(send_cancellable(
             "t2".into(),

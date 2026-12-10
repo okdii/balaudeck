@@ -332,11 +332,17 @@ export function toCurl(d: ApiDraft, auth: ApiAuth): string {
     let path = cut < 0 ? url : url.slice(0, cut);
     const tail = cut < 0 ? "" : url.slice(cut);
     const val = p.value.includes("{{") ? p.value : encodeURIComponent(p.value);
-    const before = path;
-    path = path.replace(new RegExp(`\\{\\{\\s*${esc}\\s*\\}\\}`, "g"), () => val);
-    if (/^[A-Za-z_]/.test(k)) path = path.replace(new RegExp(`(?<=[^/]/):${esc}(?=/|$)`, "g"), () => val);
-    if (path !== before) {
-      url = path + tail;
+    // Only the path part: {{x}} in the host (or a leading {{baseUrl}}) is the environment's.
+    const s0 = path.includes("://") ? path.indexOf("://") + 3 : 0;
+    const slash = path.indexOf("/", s0);
+    const hostEnd = slash < 0 ? path.length : slash;
+    const head = path.slice(0, hostEnd);
+    let rest = path.slice(hostEnd);
+    const before = rest;
+    rest = rest.replace(new RegExp(`\\{\\{\\s*${esc}\\s*\\}\\}`, "g"), () => val);
+    if (/^[A-Za-z_]/.test(k)) rest = rest.replace(new RegExp(`(?<=/):${esc}(?=/|$)`, "g"), () => val);
+    if (rest !== before) {
+      url = head + rest + tail;
       continue;
     }
     qs.push(`${encodeURIComponent(p.key)}=${encodeURIComponent(p.value)}`);
