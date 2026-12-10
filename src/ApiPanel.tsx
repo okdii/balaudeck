@@ -13,7 +13,7 @@ import { api } from "./api";
 import { ApiSidebar } from "./ApiSidebar";
 import { ApiEnvModal } from "./ApiEnvModal";
 import { AuthEditor, JwtInspector } from "./ApiAuth";
-import type { ApiCollectionRec, ApiEnv } from "./types";
+import type { ApiCollectionRec, ApiEnv, SshProfile } from "./types";
 import {
   collData,
   extractValue,
@@ -177,6 +177,7 @@ export function ApiPanel({
   onTitle,
   collections,
   collectionId,
+  sshProfiles,
   envs,
   onStoreChanged,
 }: {
@@ -185,6 +186,8 @@ export function ApiPanel({
   collections: ApiCollectionRec[];
   /** Pane opened from a sidebar connection: only this collection is shown. */
   collectionId?: string;
+  /** For naming the SSH connection a collection routes through. */
+  sshProfiles?: SshProfile[];
   envs: ApiEnv[];
   /** Reload the profile store after a collection/environment change. */
   onStoreChanged: () => Promise<void> | void;
@@ -215,6 +218,11 @@ export function ApiPanel({
   const [authNote, setAuthNote] = useState("");
 
   const saved = d.savedId ? findRequest(collections, d.savedId) : null;
+  // A collection may route its requests through an SSH connection.
+  const routeColl = saved?.coll ?? (collectionId ? visColls[0] : undefined);
+  const viaSsh = routeColl?.via_ssh_profile_id || null;
+  const viaProfile = viaSsh ? sshProfiles?.find((p) => p.id === viaSsh) : undefined;
+  const viaName = viaSsh ? viaProfile?.name || (viaProfile ? `${viaProfile.user}@${viaProfile.host}` : "missing SSH") : null;
   const dirty = !!saved && JSON.stringify(requestPart(saved.node.draft)) !== JSON.stringify(requestPart(d));
   const env = envs.find((e) => e.id === d.envId) ?? null;
 
@@ -308,7 +316,7 @@ export function ApiPanel({
    *  token (cached in memory), and on a 401 log in again and retry once. */
   async function sendWithAuth(id: string): Promise<ApiResponse> {
     const a = effectiveAuth(d, d.savedId);
-    if (a.type !== "login") return httpSend(id, d, a);
+    if (a.type !== "login") return httpSend(id, d, a, viaSsh);
     const key = `${a.request_id}|${d.envId ?? ""}`;
     const login = async (): Promise<string> => {
       const hit = findRequest(collections, a.request_id);
@@ -316,7 +324,7 @@ export function ApiPanel({
       const ld: ApiDraft = { ...emptyDraft(), ...hit.node.draft, envId: d.envId };
       let la = effectiveAuth(ld, hit.node.id);
       if (la.type === "login") la = { type: "none" };
-      const r = await httpSend(id, ld, la);
+      const r = await httpSend(id, ld, la, hit.coll.via_ssh_profile_id);
       if (r.status >= 400) throw new Error(`Login request "${hit.node.name}" failed: ${r.status} ${r.status_text}`);
       const v = extractValue(a.path || "$.token", r.body_text, r.headers);
       if (!v) throw new Error(`Login response has no ${a.path || "$.token"}`);
@@ -327,10 +335,10 @@ export function ApiPanel({
     let token = LOGIN_TOKENS.get(key);
     const cached = !!token;
     if (!token) token = await login();
-    let r = await httpSend(id, d, bearer(token));
+    let r = await httpSend(id, d, bearer(token), viaSsh);
     if (r.status === 401 && cached) {
       token = await login();
-      r = await httpSend(id, d, bearer(token));
+      r = await httpSend(id, d, bearer(token), viaSsh);
       setAuthNote("401 with cached token → logged in again and retried");
     } else {
       setAuthNote(cached ? "Login: cached token" : "Login: new token");
@@ -514,6 +522,11 @@ export function ApiPanel({
           ))}
           <option value="__manage">Manage environments…</option>
         </select>
+        {viaName && (
+          <span className="api-via" title="Requests go through this SSH connection (set in Edit HTTP API)">
+            <Icon name="tunnel" size={12} /> {maskText(viaName)}
+          </span>
+        )}
         <button className="ghost small" onClick={() => setJwtOpen("")} title="Decode a JWT">
           JWT
         </button>
@@ -765,6 +778,13 @@ export function ApiPanel({
         )}
         {res && (
           <>
+            {res.via && (
+              <div className="api-extracted">
+                <span className="api-chip on" title="Sent through an SSH tunnel; the address was resolved on that server">
+                  <Icon name="tunnel" size={11} /> via {maskText(res.via)}
+                </span>
+              </div>
+            )}
             {(res.auth_info || authNote) && (
               <div className="api-extracted">
                 <span className="api-chip on" title="Auth">

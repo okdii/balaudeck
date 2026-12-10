@@ -10360,6 +10360,7 @@ button.ghost.on {
 .api-crumbs {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   font-size: 12.5px;
   min-width: 0;
@@ -10656,4 +10657,22 @@ button.ghost.on {
 .api-conn-source .error {
   color: var(--danger, #dc2626);
   font-size: 12.5px;
+}
+.api-via {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: #9333ea;
+  border: 1px solid color-mix(in srgb, #9333ea 45%, transparent);
+  white-space: nowrap;
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+.api-via svg {
+  flex-shrink: 0;
 }

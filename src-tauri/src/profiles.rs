@@ -274,6 +274,9 @@ pub struct ApiCollection {
     pub folder_id: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,
+    /// Send this collection's requests through this SSH profile (SOCKS tunnel).
+    #[serde(default)]
+    pub via_ssh_profile_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -332,6 +335,34 @@ fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|e| format!("no app data dir: {e}"))?;
     fs::create_dir_all(&dir).map_err(|e| format!("create data dir: {e}"))?;
     Ok(dir.join("profiles.json"))
+}
+
+/// The saved profile store (read-only use from other modules).
+pub fn profile_store(app: &AppHandle) -> Result<ProfileStore, String> {
+    read_store(app)
+}
+
+/// The jump host of an SSH profile as `ssh::JumpHost` JSON (mirrors the
+/// frontend's `resolveJump`): another saved profile, or the inline jump fields.
+pub fn jump_param(store: &ProfileStore, p: &SshProfile) -> Option<serde_json::Value> {
+    let nested = p.jump_mode.as_deref() == Some("nested");
+    if let Some(jid) = p.jump_profile_id.as_deref().filter(|s| !s.is_empty()) {
+        if let Some(j) = store.ssh.iter().find(|s| s.id == jid) {
+            return Some(serde_json::json!({
+                "host": j.host, "port": j.port, "user": j.user, "auth": j.auth,
+                "profile_id": j.id, "nested": nested,
+            }));
+        }
+    }
+    let host = p.jump_host.as_deref().map(str::trim).filter(|h| !h.is_empty())?;
+    Some(serde_json::json!({
+        "host": host,
+        "port": p.jump_port.unwrap_or(22),
+        "user": p.jump_user.clone().unwrap_or_default(),
+        "auth": p.jump_auth.clone().unwrap_or_default(),
+        "profile_id": format!("{}~jump", p.id),
+        "nested": nested,
+    }))
 }
 
 fn read_store(app: &AppHandle) -> Result<ProfileStore, String> {
@@ -1227,6 +1258,7 @@ fn duplicate_collection(src: &ApiCollection, new_id: &str) -> ApiCollection {
         updated_at: src.updated_at,
         folder_id: src.folder_id.clone(),
         tags: src.tags.clone(),
+        via_ssh_profile_id: src.via_ssh_profile_id.clone(),
     }
 }
 
@@ -1592,6 +1624,10 @@ fn prune_dangling(store: &mut ProfileStore) {
         clear_if_absent(&mut p.folder_id, &folder_ids);
         clear_if_absent(&mut p.via_ssh_profile_id, &ssh_ids);
     }
+    for c in store.api_collections.iter_mut() {
+        clear_if_absent(&mut c.folder_id, &folder_ids);
+        clear_if_absent(&mut c.via_ssh_profile_id, &ssh_ids);
+    }
     for p in store.sftp.iter_mut() {
         clear_if_absent(&mut p.folder_id, &folder_ids);
         clear_if_absent(&mut p.jump_profile_id, &ssh_ids);
@@ -1747,6 +1783,7 @@ mod tests {
             updated_at: 1,
             folder_id: Some("fold".into()),
             tags: vec!["prod".into()],
+            via_ssh_profile_id: None,
         };
         let d = duplicate_collection(&src, "c2");
         assert_eq!(d.id, "c2");

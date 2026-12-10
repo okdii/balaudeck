@@ -369,6 +369,8 @@ export interface ApiCollectionRec {
   /** Listed in the sidebar as a connection, like the other kinds. */
   folder_id?: string | null;
   tags?: string[];
+  /** Send requests through this SSH profile (a SOCKS tunnel). */
+  via_ssh_profile_id?: string | null;
 }
 export interface ApiVar {
   key: string;

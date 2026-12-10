@@ -18,6 +18,28 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::http::KeyValue;
 
+/// How auth-side HTTP calls (token requests) reach the network: the same TLS
+/// leniency and SSH SOCKS route as the request they serve.
+#[derive(Clone, Default)]
+pub struct Net {
+    pub insecure: bool,
+    /// `socks5h://127.0.0.1:<port>` when routed through an SSH tunnel.
+    pub proxy: Option<String>,
+}
+
+impl Net {
+    pub fn client(&self, timeout: Duration) -> Result<reqwest::Client, String> {
+        let mut cb = reqwest::Client::builder()
+            .user_agent(concat!("BalauDeck/", env!("CARGO_PKG_VERSION")))
+            .danger_accept_invalid_certs(self.insecure)
+            .timeout(timeout);
+        if let Some(p) = &self.proxy {
+            cb = cb.proxy(reqwest::Proxy::all(p).map_err(|e| format!("proxy: {e}"))?);
+        }
+        cb.build().map_err(|e| format!("http client: {e}"))
+    }
+}
+
 #[derive(Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct JwtCfg {
@@ -279,7 +301,7 @@ fn header_value(prefix: &str, token_type: &str, token: &str) -> String {
 }
 
 /// Token for `o`: cached unless `force`, else refreshed or freshly granted.
-pub async fn oauth_token(o: &OAuth2Cfg, env_id: &str, force: bool, insecure: bool) -> Result<Token, String> {
+pub async fn oauth_token(o: &OAuth2Cfg, env_id: &str, force: bool, net: &Net) -> Result<Token, String> {
     let key = cache_key(o, env_id);
     let cached = TOKENS.lock().unwrap().get(&key).cloned();
     if let Some(t) = &cached {
@@ -295,14 +317,14 @@ pub async fn oauth_token(o: &OAuth2Cfg, env_id: &str, force: bool, insecure: boo
         if !o.scope.trim().is_empty() {
             form.push(("scope".into(), o.scope.clone()));
         }
-        if let Ok(j) = token_request(o, form, insecure).await {
+        if let Ok(j) = token_request(o, form, net).await {
             json = Some(j);
             note = "token refreshed";
         }
     }
     let json = match json {
         Some(j) => j,
-        None => grant(o, insecure).await?,
+        None => grant(o, net).await?,
     };
     let access = json
         .get("access_token")
@@ -336,7 +358,7 @@ pub async fn oauth_token(o: &OAuth2Cfg, env_id: &str, force: bool, insecure: boo
 }
 
 /// Perform the configured grant and return the token endpoint's JSON.
-async fn grant(o: &OAuth2Cfg, insecure: bool) -> Result<serde_json::Value, String> {
+async fn grant(o: &OAuth2Cfg, net: &Net) -> Result<serde_json::Value, String> {
     let mut form: Vec<(String, String)> = Vec::new();
     let mut push = |k: &str, v: &str| {
         if !v.trim().is_empty() {
@@ -376,23 +398,18 @@ async fn grant(o: &OAuth2Cfg, insecure: bool) -> Result<serde_json::Value, Strin
     }
     push("scope", &o.scope);
     push("audience", &o.audience);
-    token_request(o, form, insecure).await
+    token_request(o, form, net).await
 }
 
 /// POST to the token endpoint with client authentication applied.
-async fn token_request(o: &OAuth2Cfg, mut form: Vec<(String, String)>, insecure: bool) -> Result<serde_json::Value, String> {
+async fn token_request(o: &OAuth2Cfg, mut form: Vec<(String, String)>, net: &Net) -> Result<serde_json::Value, String> {
     if o.token_url.trim().is_empty() {
         return Err("OAuth: Token URL is empty".into());
     }
     for kv in o.extra.iter().filter(|kv| kv.enabled && !kv.key.is_empty()) {
         form.push((kv.key.clone(), kv.value.clone()));
     }
-    let client = reqwest::Client::builder()
-        .user_agent(concat!("BalauDeck/", env!("CARGO_PKG_VERSION")))
-        .danger_accept_invalid_certs(insecure)
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| format!("http client: {e}"))?;
+    let client = net.client(Duration::from_secs(30))?;
     let mut rb = client.post(o.token_url.trim()).header("Accept", "application/json");
     match o.client_auth.as_str() {
         "basic" => {
@@ -565,7 +582,7 @@ pub struct Applied {
     pub oauth_cached: bool,
 }
 
-pub async fn apply(auth: &Auth, env_id: &str, force: bool, insecure: bool) -> Result<Applied, String> {
+pub async fn apply(auth: &Auth, env_id: &str, force: bool, net: &Net) -> Result<Applied, String> {
     let mut a = Applied::default();
     match auth {
         Auth::None => {}
@@ -600,7 +617,7 @@ pub async fn apply(auth: &Auth, env_id: &str, force: bool, insecure: bool) -> Re
             a.note = Some("JWT signed".into());
         }
         Auth::Oauth2(o) => {
-            let t = oauth_token(o, env_id, force, insecure).await?;
+            let t = oauth_token(o, env_id, force, net).await?;
             a.headers.push(("Authorization".into(), t.value));
             a.oauth_cached = t.note == "cached token";
             a.note = Some(format!("OAuth: {}", t.note));
@@ -685,20 +702,20 @@ mod tests {
             save_fields: "instance_url, missing".into(),
             ..Default::default()
         };
-        let a = apply(&Auth::Oauth2(cfg.clone()), "env-t", false, false).await.unwrap();
+        let a = apply(&Auth::Oauth2(cfg.clone()), "env-t", false, &Net::default()).await.unwrap();
         assert_eq!(a.headers[0].1, "Bearer tok1");
         assert!(!a.oauth_cached);
         assert_eq!(a.save, vec![("instance_url".to_string(), "https://x.test".to_string())]);
         // No expires_in → reused until forced (what a 401 does).
-        let b = apply(&Auth::Oauth2(cfg.clone()), "env-t", false, false).await.unwrap();
+        let b = apply(&Auth::Oauth2(cfg.clone()), "env-t", false, &Net::default()).await.unwrap();
         assert_eq!(b.headers[0].1, "Bearer tok1");
         assert!(b.oauth_cached);
-        let c = apply(&Auth::Oauth2(cfg.clone()), "env-t", true, false).await.unwrap();
+        let c = apply(&Auth::Oauth2(cfg.clone()), "env-t", true, &Net::default()).await.unwrap();
         assert_eq!(c.headers[0].1, "Bearer tok2");
         assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
         // Wrong secret: clear error with the server's reply.
         let bad = OAuth2Cfg { client_secret: "nope".into(), ..cfg };
-        let e = apply(&Auth::Oauth2(bad), "env-t", false, false).await.err().unwrap();
+        let e = apply(&Auth::Oauth2(bad), "env-t", false, &Net::default()).await.err().unwrap();
         assert!(e.contains("400") && e.contains("invalid_client"), "{e}");
     }
 

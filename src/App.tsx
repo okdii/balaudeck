@@ -1648,6 +1648,7 @@ function App() {
               onTitle={(t) => setPaneTitle(p.id, t)}
               collections={store.api_collections ?? []}
               collectionId={p.apiCollectionId}
+              sshProfiles={store.ssh}
               envs={store.api_envs ?? []}
               onStoreChanged={reload}
             />
@@ -2136,6 +2137,7 @@ function App() {
           initial={editor.profile}
           presetFolder={editor.folderId}
           folders={store.folders}
+          sshProfiles={store.ssh}
           knownTags={allTags(store)}
           onClose={() => setEditor(null)}
           onSaved={async (c, isNew) => {

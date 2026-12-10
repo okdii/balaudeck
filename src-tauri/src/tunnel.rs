@@ -48,6 +48,18 @@ pub struct TunnelState {
     tunnels: Mutex<HashMap<String, Tunnel>>,
 }
 
+impl TunnelState {
+    /// Whether a tunnel started earlier is still registered (not stopped).
+    pub(crate) async fn alive(&self, id: &str) -> bool {
+        // The accept loop outlives a dropped SSH session; a dead link shows up as
+        // a failed request instead, and the caller reconnects then.
+        self.tunnels.lock().await.contains_key(id)
+    }
+    pub(crate) async fn stop(&self, id: &str) {
+        self.tunnels.lock().await.remove(id);
+    }
+}
+
 #[derive(Deserialize)]
 pub struct TunnelStartParams {
     pub host: String,

@@ -251,6 +251,8 @@ export interface ApiResponse {
   truncated: boolean;
   time_ms: number;
   auth_info?: string | null;
+  /** SSH connection the request went through. */
+  via?: string | null;
 }
 
 /** The backend `HttpRequest` (serde snake_case field names). */
@@ -287,10 +289,16 @@ function toWire(d: ApiDraft) {
 }
 
 /** Send `d` with an already-resolved auth (inherit/login handled by the caller). */
-export const httpSend = (id: string, d: ApiDraft, auth?: ApiAuth) => {
+/** `viaSsh`: SSH profile id to route through (the collection's setting). */
+export const httpSend = (id: string, d: ApiDraft, auth?: ApiAuth, viaSsh?: string | null) => {
   const a = auth ?? d.auth;
   const wireAuth = !a || a.type === "inherit" || a.type === "none" || a.type === "login" ? null : a;
-  return invoke<ApiResponse>("http_send", { id, request: { ...toWire(d), auth: wireAuth }, envId: d.envId || null });
+  return invoke<ApiResponse>("http_send", {
+    id,
+    request: { ...toWire(d), auth: wireAuth },
+    envId: d.envId || null,
+    viaSsh: viaSsh || null,
+  });
 };
 export const httpAuthClear = () => invoke<void>("http_auth_clear");
 export const httpCancel = (id: string) => invoke<void>("http_cancel", { id });

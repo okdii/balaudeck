@@ -5,7 +5,7 @@
 import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
-import { cleanTags, folderTree, type ApiCollectionRec, type Folder } from "./types";
+import { cleanTags, folderTree, type ApiCollectionRec, type Folder, type SshProfile } from "./types";
 import { vaultSecrets, type ApiAuth } from "./apiClient";
 import { collData, newId, type ApiNode, type CollectionData } from "./apiStore";
 import {
@@ -101,6 +101,7 @@ export function ApiConnEditor({
   initial,
   presetFolder,
   folders,
+  sshProfiles,
   knownTags,
   onClose,
   onSaved,
@@ -108,6 +109,7 @@ export function ApiConnEditor({
   initial?: ApiCollectionRec;
   presetFolder?: string | null;
   folders: Folder[];
+  sshProfiles: SshProfile[];
   knownTags?: string[];
   onClose: () => void;
   /** Called with the saved collection; `isNew` opens it in a pane. */
@@ -118,6 +120,7 @@ export function ApiConnEditor({
   const [folderId, setFolderId] = useState<string | null>(initial ? initial.folder_id ?? null : presetFolder ?? null);
   const [tagsText, setTagsText] = useState((initial?.tags ?? []).join(", "));
   const tags = cleanTags(tagsText);
+  const [viaSsh, setViaSsh] = useState(initial?.via_ssh_profile_id ?? "");
   const [source, setSource] = useState<Source>("empty");
   const [text, setText] = useState("");
   const [fileName, setFileName] = useState("");
@@ -181,6 +184,7 @@ export function ApiConnEditor({
         data,
         folder_id: folderId,
         tags,
+        via_ssh_profile_id: viaSsh || null,
         updated_at: Date.now(),
       });
       // Collection-level auth secrets are owned by the collection id, known only now.
@@ -222,6 +226,17 @@ export function ApiConnEditor({
             {folderTree(folders).map(({ folder: f, depth }) => (
               <option key={f.id} value={f.id}>
                 {"   ".repeat(depth) + (depth ? "↳ " : "") + f.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          Route via SSH <small>— send requests through this server, e.g. an API on its localhost</small>
+          <select value={viaSsh} onChange={(e) => setViaSsh(e.target.value)}>
+            <option value="">— direct (no tunnel) —</option>
+            {sshProfiles.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name || `${p.user}@${p.host}`}
               </option>
             ))}
           </select>

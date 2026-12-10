@@ -134,7 +134,8 @@ tauri-plugin-process = "2"
 version = "0.12"
 default-features = false
 # `stream` lets the AI assistant read the provider SSE body incrementally.
-features = ["rustls-tls", "json", "stream", "multipart", "gzip", "brotli", "deflate", "http2"]
+# `socks` routes HTTP API requests through an SSH dynamic (-D) tunnel.
+features = ["rustls-tls", "json", "stream", "multipart", "gzip", "brotli", "deflate", "http2", "socks"]
 
 [dependencies.sha2]
 version = "0.10"

@@ -70,6 +70,9 @@ pub struct HttpRequest {
     pub insecure: bool,
     #[serde(default)]
     pub auth: Option<crate::http_auth::Auth>,
+    /// Set Rust-side when routed through an SSH tunnel (`socks5h://…`).
+    #[serde(skip)]
+    pub proxy: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -89,6 +92,8 @@ pub struct HttpResponse {
     pub time_ms: u128,
     /// What the auth step did ("OAuth: cached token", "JWT signed", …).
     pub auth_info: Option<String>,
+    /// Name of the SSH connection the request went through, if any.
+    pub via: Option<String>,
 }
 
 static INFLIGHT: Lazy<Mutex<HashMap<String, oneshot::Sender<()>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -134,6 +139,9 @@ async fn send(req: HttpRequest) -> Result<HttpResponse, String> {
         });
     if req.timeout_secs > 0 {
         cb = cb.timeout(Duration::from_secs(req.timeout_secs));
+    }
+    if let Some(p) = &req.proxy {
+        cb = cb.proxy(reqwest::Proxy::all(p).map_err(|e| format!("proxy: {e}"))?);
     }
     let client = cb.build().map_err(|e| format!("http client: {e}"))?;
 
@@ -231,6 +239,7 @@ async fn send(req: HttpRequest) -> Result<HttpResponse, String> {
         truncated,
         time_ms,
         auth_info: None,
+        via: None,
     })
 }
 
@@ -360,47 +369,142 @@ pub async fn http_send(
     id: String,
     request: HttpRequest,
     env_id: Option<String>,
+    via_ssh: Option<String>,
 ) -> Result<HttpResponse, String> {
     cancellable(id, async move {
         let env = env_id.unwrap_or_default();
-        let (env_name, mut vars) = if env.is_empty() {
-            (String::new(), HashMap::new())
-        } else {
-            crate::profiles::api_env_values(&app, &env)?
+        let via = via_ssh.filter(|s| !s.trim().is_empty());
+        let Some(profile) = via else {
+            let net = crate::http_auth::Net { insecure: request.insecure, proxy: None };
+            return run_once(&app, request, &env, &net).await;
         };
-        let mut auth = request.auth.clone().unwrap_or_default();
-        let mut missing = Vec::new();
-        crate::http_auth::map_strings(&mut auth, &mut |t| subst(t, &vars, &mut missing));
-        if !missing.is_empty() {
-            return Err(missing_err(&missing, &env_name, " (in Auth)"));
-        }
-        let insecure = request.insecure;
-        let save = |applied: &crate::http_auth::Applied, vars: &mut HashMap<String, String>| {
-            for (k, v) in &applied.save {
-                if !env.is_empty() {
-                    let _ = crate::profiles::api_env_set_var(app.clone(), env.clone(), k.clone(), v.clone());
-                }
-                vars.insert(k.clone(), v.clone());
+        // Through SSH: a SOCKS5 (ssh -D) tunnel, so host names — including the
+        // server's own `localhost` — resolve on the far side.
+        let (name, port) = ssh_proxy(&app, &profile, false).await?;
+        let net = crate::http_auth::Net { insecure: request.insecure, proxy: Some(socks_url(port)) };
+        let first = run_once(&app, request.clone(), &env, &net).await;
+        let mut r = match first {
+            // The SSH session may have dropped (sleep, network change): reconnect once.
+            Err(e) if looks_like_link_error(&e) => {
+                let (_, port) = ssh_proxy(&app, &profile, true).await?;
+                let net = crate::http_auth::Net { insecure: request.insecure, proxy: Some(socks_url(port)) };
+                run_once(&app, request, &env, &net)
+                    .await
+                    .map_err(|e| format!("{e}\n(sent through SSH “{name}” — the address is resolved on that server)"))?
             }
+            other => other.map_err(|e| {
+                if looks_like_link_error(&e) {
+                    format!("{e}\n(sent through SSH “{name}” — the address is resolved on that server)")
+                } else {
+                    e
+                }
+            })?,
         };
-        let applied = crate::http_auth::apply(&auth, &env, false, insecure).await?;
-        save(&applied, &mut vars);
-        let (request, missing) = resolve(request, &vars);
-        if !missing.is_empty() {
-            return Err(missing_err(&missing, &env_name, ""));
-        }
-        let mut r = send(with_auth(request.clone(), &applied)).await?;
-        r.auth_info = applied.note.clone();
-        if r.status == 401 && applied.oauth_cached {
-            let again = crate::http_auth::apply(&auth, &env, true, insecure).await?;
-            save(&again, &mut vars);
-            r = send(with_auth(request, &again)).await?;
-            let what = again.note.unwrap_or_default();
-            r.auth_info = Some(format!("401 with cached token → {} and retried", what.trim_start_matches("OAuth: ")));
-        }
+        r.via = Some(name);
         Ok(r)
     })
     .await
+}
+
+fn socks_url(port: u16) -> String {
+    format!("socks5h://127.0.0.1:{port}")
+}
+
+/// A transport failure (vs. an HTTP status), worth one reconnect of the tunnel.
+fn looks_like_link_error(e: &str) -> bool {
+    let l = e.to_lowercase();
+    l.contains("error sending request") || l.contains("socks") || l.contains("connection refused") || l.contains("connection reset")
+}
+
+/// SOCKS tunnels per SSH profile, reused across requests: profile id → (tunnel id, port).
+static SSH_PROXIES: Lazy<tokio::sync::Mutex<HashMap<String, (String, u16)>>> =
+    Lazy::new(|| tokio::sync::Mutex::new(HashMap::new()));
+
+/// The local SOCKS port of a dynamic tunnel through the SSH profile `profile_id`,
+/// starting one if needed (or anew when `fresh`). Returns (profile name, port).
+async fn ssh_proxy(app: &tauri::AppHandle, profile_id: &str, fresh: bool) -> Result<(String, u16), String> {
+    use tauri::Manager;
+    let store = crate::profiles::profile_store(app)?;
+    let p = store
+        .ssh
+        .iter()
+        .find(|p| p.id == profile_id)
+        .ok_or("The SSH connection this API routes through was deleted — pick another in Edit HTTP API.")?;
+    let name = if p.name.trim().is_empty() { format!("{}@{}", p.user, p.host) } else { p.name.clone() };
+    let state = app.state::<crate::tunnel::TunnelState>();
+    let mut map = SSH_PROXIES.lock().await;
+    if let Some((tid, port)) = map.get(profile_id).cloned() {
+        if !fresh && state.alive(&tid).await {
+            return Ok((name, port));
+        }
+        state.stop(&tid).await;
+        map.remove(profile_id);
+    }
+    let jump = crate::profiles::jump_param(&store, p);
+    let params: crate::tunnel::TunnelStartParams = serde_json::from_value(serde_json::json!({
+        "host": p.host,
+        "port": p.port,
+        "user": p.user,
+        "auth": p.auth,
+        "profile_id": p.id,
+        "jump": jump,
+        "mode": "dynamic",
+        "remote_host": "",
+        "remote_port": 0,
+        "local_port": 0,
+    }))
+    .map_err(|e| format!("tunnel params: {e}"))?;
+    let info = crate::tunnel::start_tunnel(app, &state, params)
+        .await
+        .map_err(|e| format!("SSH “{name}”: {e}"))?;
+    map.insert(profile_id.to_string(), (info.id, info.local_port));
+    Ok((name, info.local_port))
+}
+
+/// One attempt: resolve auth + variables, send, and retry once on a 401 with a
+/// cached OAuth token.
+async fn run_once(
+    app: &tauri::AppHandle,
+    mut request: HttpRequest,
+    env: &str,
+    net: &crate::http_auth::Net,
+) -> Result<HttpResponse, String> {
+    request.proxy = net.proxy.clone();
+    let (env_name, mut vars) = if env.is_empty() {
+        (String::new(), HashMap::new())
+    } else {
+        crate::profiles::api_env_values(app, env)?
+    };
+    let mut auth = request.auth.clone().unwrap_or_default();
+    let mut missing = Vec::new();
+    crate::http_auth::map_strings(&mut auth, &mut |t| subst(t, &vars, &mut missing));
+    if !missing.is_empty() {
+        return Err(missing_err(&missing, &env_name, " (in Auth)"));
+    }
+    let save = |applied: &crate::http_auth::Applied, vars: &mut HashMap<String, String>| {
+        for (k, v) in &applied.save {
+            if !env.is_empty() {
+                let _ = crate::profiles::api_env_set_var(app.clone(), env.to_string(), k.clone(), v.clone());
+            }
+            vars.insert(k.clone(), v.clone());
+        }
+    };
+    let applied = crate::http_auth::apply(&auth, env, false, net).await?;
+    save(&applied, &mut vars);
+    let (request, missing) = resolve(request, &vars);
+    if !missing.is_empty() {
+        return Err(missing_err(&missing, &env_name, ""));
+    }
+    let mut r = send(with_auth(request.clone(), &applied)).await?;
+    r.auth_info = applied.note.clone();
+    if r.status == 401 && applied.oauth_cached {
+        let again = crate::http_auth::apply(&auth, env, true, net).await?;
+        save(&again, &mut vars);
+        r = send(with_auth(request, &again)).await?;
+        let what = again.note.unwrap_or_default();
+        r.auth_info = Some(format!("401 with cached token → {} and retried", what.trim_start_matches("OAuth: ")));
+    }
+    Ok(r)
 }
 
 async fn cancellable<F: std::future::Future<Output = Result<HttpResponse, String>>>(
@@ -450,6 +554,7 @@ mod tests {
             follow_redirects: true,
             insecure: false,
             auth: None,
+            proxy: None,
         };
         let (r, missing) = resolve(req, &vars);
         assert_eq!(r.url, "https://x.test/v1/{{ id }}");
@@ -511,6 +616,7 @@ mod tests {
                 follow_redirects: true,
                 insecure: false,
                 auth: None,
+                proxy: None,
             },
         )
         .await
@@ -531,11 +637,78 @@ mod tests {
                 follow_redirects: true,
                 insecure: false,
                 auth: None,
+                proxy: None,
             },
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;
         http_cancel("t2".into());
         let res = tokio::time::timeout(Duration::from_secs(2), slow).await.unwrap().unwrap();
         assert_eq!(res.unwrap_err(), "Request cancelled");
+    }
+
+    /// Through a SOCKS5 proxy (what an SSH -D tunnel is): the host name is
+    /// passed to the proxy unresolved (socks5h), so a name only the far side
+    /// knows still works.
+    #[tokio::test]
+    async fn socks_proxy_resolves_remotely() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // Origin server, reachable only via the proxy's mapping of "api.internal".
+        let origin = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let oaddr = origin.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = origin.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = s.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_string();
+            let host = req.lines().find(|l| l.to_lowercase().starts_with("host:")).unwrap_or("").to_string();
+            let body = host.trim().to_string();
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.len(), body);
+            let _ = s.write_all(resp.as_bytes()).await;
+        });
+        // Minimal SOCKS5: record the requested domain, connect to the origin.
+        let proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let paddr = proxy.local_addr().unwrap();
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel::<String>();
+        tokio::spawn(async move {
+            let (mut c, _) = proxy.accept().await.unwrap();
+            let mut g = [0u8; 2];
+            c.read_exact(&mut g).await.unwrap();
+            let mut m = vec![0u8; g[1] as usize];
+            c.read_exact(&mut m).await.unwrap();
+            c.write_all(&[5, 0]).await.unwrap();
+            let mut h = [0u8; 4];
+            c.read_exact(&mut h).await.unwrap();
+            assert_eq!(h[3], 3, "expected a domain name (socks5h), not a resolved IP");
+            let mut l = [0u8; 1];
+            c.read_exact(&mut l).await.unwrap();
+            let mut name = vec![0u8; l[0] as usize];
+            c.read_exact(&mut name).await.unwrap();
+            let mut port = [0u8; 2];
+            c.read_exact(&mut port).await.unwrap();
+            let _ = seen_tx.send(format!("{}:{}", String::from_utf8_lossy(&name), u16::from_be_bytes(port)));
+            let mut up = tokio::net::TcpStream::connect(oaddr).await.unwrap();
+            c.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
+            let _ = tokio::io::copy_bidirectional(&mut c, &mut up).await;
+        });
+
+        let r = send(HttpRequest {
+            method: "GET".into(),
+            url: "http://api.internal:8000/v1/ping".into(),
+            params: vec![],
+            headers: vec![],
+            body: HttpBody::None,
+            timeout_secs: 5,
+            follow_redirects: true,
+            insecure: false,
+            auth: None,
+            proxy: Some(format!("socks5h://{paddr}")),
+        })
+        .await
+        .expect("send via socks");
+        assert_eq!(r.status, 200);
+        assert_eq!(seen_rx.await.unwrap(), "api.internal:8000");
+        assert!(r.body_text.as_deref().unwrap_or("").contains("api.internal:8000"));
+        assert!(looks_like_link_error("error sending request for url (http://x/): socks connect error"));
+        assert!(!looks_like_link_error("Variable {{x}} is not set"));
     }
 }
