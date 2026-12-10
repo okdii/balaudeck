@@ -11433,3 +11433,25 @@ button.primary.small {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Phones: the whole pane scrolls; the response body grows with its content
+   instead of scrolling inside a small box. */
+@media (max-width: 600px) {
+  .api-layout > .api-pane {
+    overflow-y: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+  .api-pane > * {
+    flex-shrink: 0;
+  }
+  .api-pane > .api-res {
+    flex: none;
+    overflow: visible;
+    min-height: auto;
+  }
+  .api-res-body {
+    flex: none;
+    min-height: 0;
+    overflow: visible;
+  }
+}

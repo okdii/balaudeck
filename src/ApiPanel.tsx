@@ -1366,7 +1366,7 @@ export function ApiPanel({
                         readOnly
                         editable={false}
                         theme={dark ? "dark" : "light"}
-                        height="100%"
+                        height={narrowUrl ? "auto" : "100%"}
                         basicSetup={{ foldGutter: true, highlightActiveLine: false }}
                         extensions={[...resLang, EditorView.lineWrapping, pvExt]}
                       />
