@@ -1,11 +1,16 @@
-BalauDeck is an all-in-one client for the servers you already run — SSH, SFTP, SSH tunnels, and MySQL/MariaDB — in one fast, native app for Android phones and tablets.
+BalauDeck is an all-in-one client for the servers you already run: SSH, SFTP and FTP, SSH tunnels, seven database engines, S3 object storage and HTTP APIs. It's one fast, native app for Android phones and tablets.
 
-• SSH terminal — a real interactive shell (xterm), password or key auth, host-key verification, and an on-screen key bar for the keys phones don't have.
-• SFTP browser — upload, download, rename, delete, mkdir, and change permissions (chmod), with an option to browse elevated.
-• SSH tunnels — forward a local port through a server to reach an internal service.
-• MySQL/MariaDB client — schema browser, SQL editor with highlighting, an editable results grid, a table designer, and SQL import/export.
-• Split panes & full screen — arrange several sessions side by side, or maximize one to fill the display.
-• Resilient connections — keepalive detects drops, with reconnect and optional tmux session persistence so you pick up exactly where you left off.
-• Cross-device sync — export an encrypted, passphrase-protected bundle of your connections and import it on another device. Nothing is stored on our servers.
+• SSH terminal: a real interactive shell with password, key or OpenSSH certificate login, host-key verification and agent forwarding. Fish-style autosuggestions from your history, broadcast typing to several servers, tmux sessions that survive reconnects, and an on-screen key bar for the keys phones don't have.
+• SFTP & FTP/FTPS: browse, upload, download, rename, chmod and delete. Preview text, images and PDFs in the app, edit configs in place, and sync a local folder with a server folder from a plan you review first.
+• SSH tunnels: local, remote and dynamic SOCKS forwarding. Databases and storage can connect through a tunnel.
+• Databases: MySQL, MariaDB, PostgreSQL, SQL Server, SQLite, MongoDB and Redis. A schema browser, an SQL editor with highlighting and autocomplete, an editable results grid, a table designer, and import/export with progress.
+• ER diagrams, schema compare and data transfer: see a schema at a glance, turn the difference between staging and production into an ALTER script, and copy tables between engines.
+• HTTP API client: collections and environments beside your servers. REST, GraphQL, WebSocket and live Server-Sent Events, with OAuth 2.0, JWT, Bearer, API key and Basic auth. Path variables, response tests, a collection runner, cURL and Postman import, and a Request tab that shows exactly what was sent, secrets masked.
+• Object storage: browse S3, MinIO and RustFS buckets, upload, download, move and preview files.
+• AI assistant (optional: your own API key, or a local Ollama model): ask a question about your data and get SQL that runs read-only, describe a shell command in plain words, or have a failed API request explained.
+• Split panes and full screen: arrange several sessions side by side, or maximize one.
+• Privacy mode: one tap blurs hostnames, IPs and other sensitive text, which is ideal for screen sharing.
+• App lock with fingerprint, face or device PIN.
+• Sync across devices: an encrypted, passphrase-protected bundle of your connections, moved by file or synced through your own Google Drive. Only ciphertext leaves your device.
 
-Your connections and credentials stay on your device. On Android, saved passwords and keys are encrypted with a hardware-backed Android Keystore key. BalauDeck has no account, no tracking, and no ads.
+Your connections and credentials stay on your device. On Android, saved passwords and keys are encrypted with a hardware-backed Android Keystore key. BalauDeck has no account, no tracking and no ads.

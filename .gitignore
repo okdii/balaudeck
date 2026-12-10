@@ -26,12 +26,11 @@ dist-ssr
 # Fastlane secrets / run artifacts
 fastlane/.env
 fastlane/report.xml
-fastlane/screenshots/
-# Only the Play screenshots — NOT the whole metadata dir. The listing text and
-# changelogs under it are release-critical (they are what users read in the
-# store) and belong in review, exactly like the tracked fastlane/metadata-mac.
-# Ignoring all of it is why changelogs/3002.txt was never in git.
-fastlane/metadata/**/images/
+# Store screenshots (fastlane/screenshots, fastlane/metadata/**/images) ARE
+# tracked, like fastlane/screenshots-mac: they're generated from sample data by
+# scripts/store-shots and are what users see in the store. Never ignore the
+# whole metadata dir either — ignoring it is why changelogs/3002.txt was never
+# in git.
 
 # Android signing secrets
 src-tauri/gen/android/keystore.properties
