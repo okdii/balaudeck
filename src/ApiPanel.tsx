@@ -62,6 +62,27 @@ import {
 
 const draftKey = (paneId: string) => `balaudeck.api.draft.${paneId}`;
 
+/** Last result per saved request / history entry, kept for this app session
+ *  (memory only — responses can hold secrets, so they never touch disk). */
+interface ResultSnap {
+  res: ApiResponse | null;
+  error: string;
+  tested: TestResult[];
+  extracted: { key: string; ok: boolean; note: string }[];
+  sse: { events: SseEvent[]; live: boolean } | null;
+  authNote: string;
+  resTab: ResTab;
+}
+const RESULTS = new Map<string, ResultSnap>();
+const RESULTS_MAX = 60;
+function keepResult(keys: string[], snap: ResultSnap) {
+  for (const k of keys) {
+    RESULTS.delete(k);
+    RESULTS.set(k, snap);
+  }
+  while (RESULTS.size > RESULTS_MAX) RESULTS.delete(RESULTS.keys().next().value as string);
+}
+
 function loadDraft(paneId: string): ApiDraft {
   try {
     const raw = localStorage.getItem(draftKey(paneId));
@@ -299,6 +320,13 @@ export function ApiPanel({
   // Server-sent events of the last response (text/event-stream), live while sending.
   const [sse, setSse] = useState<{ events: SseEvent[]; live: boolean } | null>(null);
   const isWs = d.method === "WS";
+  // Which saved request / history entry the result on screen belongs to.
+  const [resKeys, setResKeys] = useState<string[]>(() => (d.savedId ? [d.savedId] : []));
+  useEffect(() => {
+    if (!resKeys.length || sending) return;
+    if (!res && !error && !sse) return;
+    keepResult(resKeys, { res, error, tested, extracted, sse, authNote, resTab });
+  }, [resKeys, res, error, tested, extracted, sse, authNote, resTab, sending]);
   // AI: explanation of a failure, and the body generator bar.
   const [explain, setExplain] = useState<{ busy: boolean; text: string; err: string } | null>(null);
   const [gen, setGen] = useState<{ text: string; busy: boolean; err: string; undo: string | null } | null>(null);
@@ -419,12 +447,16 @@ export function ApiPanel({
       const t = runTests(d.tests, r);
       setTested(t);
       if (t.length && t.some((x) => !x.ok)) setResTab("tests");
-      setHistory(pushHistory({ method: d.method, url: d.url, status: r.status, ms: r.time_ms, draft: d }));
+      const hist = pushHistory({ method: d.method, url: d.url, status: r.status, ms: r.time_ms, draft: d });
+      setHistory(hist);
+      setResKeys([...(d.savedId ? [d.savedId] : []), hist[0].id]);
       await runExtracts(r);
     } catch (e) {
       setRes(null);
       setError(String(e));
-      setHistory(pushHistory({ method: d.method, url: d.url, status: null, ms: null, draft: d }));
+      const hist = pushHistory({ method: d.method, url: d.url, status: null, ms: null, draft: d });
+      setHistory(hist);
+      setResKeys([...(d.savedId ? [d.savedId] : []), hist[0].id]);
     } finally {
       setSending(null);
     }
@@ -477,13 +509,22 @@ export function ApiPanel({
   }
 
   /** Open a saved request (or history entry) in this pane. */
-  async function openDraft(next: ApiDraft, savedId?: string) {
+  async function openDraft(next: ApiDraft, savedId?: string, historyId?: string) {
     if (dirty && !(await confirmDiscard())) return;
     setD({ ...emptyDraft(), ...next, envId: d.envId, savedId });
-    setRes(null);
-    setTested([]);
-    setError("");
-    setExtracted([]);
+    // Bring back the last result of this request / history entry, if any.
+    const key = historyId ?? savedId;
+    const snap = key ? RESULTS.get(key) : undefined;
+    setRes(snap?.res ?? null);
+    setTested(snap?.tested ?? []);
+    setError(snap?.error ?? "");
+    setExtracted(snap?.extracted ?? []);
+    setSse(snap?.sse ?? null);
+    setAuthNote(snap?.authNote ?? "");
+    setResTab(snap?.resTab ?? "body");
+    setExplain(null);
+    setDbNote("");
+    setResKeys(key ? [key] : []);
   }
   async function confirmDiscard() {
     const { confirm } = await import("@tauri-apps/plugin-dialog");
@@ -586,7 +627,7 @@ export function ApiPanel({
             if (window.innerWidth <= 760) setSideOpen(false);
           }}
           onOpenHistory={(h) => {
-            void openDraft(h.draft);
+            void openDraft(h.draft, undefined, h.id);
             if (window.innerWidth <= 760) setSideOpen(false);
           }}
           onHistoryCleared={() => setHistory([])}

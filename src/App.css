@@ -10165,6 +10165,11 @@ button.ghost.on {
   border-radius: var(--radius-sm);
   overflow: hidden;
 }
+/* The react-codemirror wrapper div needs a height too, or the editor grows
+   past the box and long responses get clipped instead of scrolling. */
+.api-editor > div {
+  height: 100%;
+}
 .api-editor .cm-editor {
   height: 100%;
   font-size: 12.5px;
@@ -10185,6 +10190,7 @@ button.ghost.on {
 .api-res {
   flex: 1;
   min-height: 0;
+  overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -10213,7 +10219,8 @@ button.ghost.on {
 .api-status.s4 { color: #1f2a33; background: var(--warn); }
 .api-status.s5 { color: #fff; background: var(--err); }
 .api-res-body {
-  min-height: 0;
+  flex: 1 1 0;
+  min-height: 200px;
 }
 .api-htable {
   width: 100%;
