@@ -11371,3 +11371,17 @@ button.primary.small {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* Phones: the URL is a wrapping, auto-growing textarea. */
+.api-layout > :not(.pane-overlay) textarea.api-url {
+  height: auto;
+  min-height: 34px;
+  max-height: 140px;
+  resize: none;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  line-height: 1.4;
+  padding-top: 7px;
+  padding-bottom: 7px;
+}

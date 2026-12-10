@@ -2,7 +2,7 @@
 // it from the Rust side (no CORS, optional self-signed TLS), and inspect the
 // response (pretty body, headers, cookies, timing).
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ChangeEvent, type ClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import CodeMirror, { EditorView } from "@uiw/react-codemirror";
 import { json } from "@codemirror/lang-json";
 import { xml } from "@codemirror/lang-xml";
@@ -313,6 +313,22 @@ export function ApiPanel({
   const [error, setError] = useState("");
   const [sending, setSending] = useState<string | null>(null);
   const sendRef = useRef<() => void>(() => {});
+  // Phones: the URL box wraps and grows so a long endpoint is editable
+  // without scrolling sideways inside a one-line field.
+  const [narrowUrl, setNarrowUrl] = useState(() => window.matchMedia("(max-width: 600px)").matches);
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 600px)");
+    const on = () => setNarrowUrl(mq.matches);
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  const urlArea = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = urlArea.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = el.scrollHeight + 2 + "px";
+  });
   const saveRef = useRef<() => void>(() => {});
   const [sideOpen, setSideOpen] = useState(() => window.innerWidth > 760);
   // Collections sidebar width (drag the divider); remembered across sessions.
@@ -738,6 +754,37 @@ export function ApiPanel({
   const resLang =
     pretty && shown?.lang === "json" ? [json()] : pretty && shown?.lang === "xml" ? [xml()] : pretty && shown?.lang === "html" ? [html()] : [];
 
+  const urlProps = {
+    className: "api-url" + (hasSecret(d.url) || hasEndpoint(d.url) ? " pv-input" : ""),
+    value: d.url,
+    placeholder: isWs ? "wss://echo.example.com/socket" : "https://api.example.com/v1/items",
+    onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => update({ url: e.target.value.replace(/[\r\n]+/g, "") }),
+    onPaste: (e: ClipboardEvent<HTMLElement>) => {
+      // Pasting a whole curl command fills the request from it.
+      const t = e.clipboardData.getData("text");
+      if (!looksLikeCurl(t)) return;
+      e.preventDefault();
+      try {
+        const p = parseCurl(t);
+        update({ ...p, envId: d.envId, savedId: d.savedId, extracts: d.extracts });
+        setCopied("Imported from cURL");
+      } catch (err) {
+        setError(String(err instanceof Error ? err.message : err));
+      }
+    },
+    onBlur: moveQueryToParams,
+    onKeyDown: (e: ReactKeyboardEvent<HTMLElement>) => {
+      if (e.key === "Enter" && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        moveQueryToParams();
+        setTimeout(() => sendRef.current(), 0);
+      }
+    },
+    spellCheck: false,
+    autoCapitalize: "off",
+    autoCorrect: "off",
+    "aria-label": "URL",
+  };
   return (
     <div
       className={"api-layout" + (sideOpen ? " side-open" : "")}
@@ -862,37 +909,11 @@ export function ApiPanel({
           ))}
           <option value="WS">WS</option>
         </select>
-        <input
-          className={"api-url" + (hasSecret(d.url) || hasEndpoint(d.url) ? " pv-input" : "")}
-          value={d.url}
-          placeholder={isWs ? "wss://echo.example.com/socket" : "https://api.example.com/v1/items"}
-          onChange={(e) => update({ url: e.target.value })}
-          onPaste={(e) => {
-            // Pasting a whole curl command fills the request from it.
-            const t = e.clipboardData.getData("text");
-            if (!looksLikeCurl(t)) return;
-            e.preventDefault();
-            try {
-              const p = parseCurl(t);
-              update({ ...p, envId: d.envId, savedId: d.savedId, extracts: d.extracts });
-              setCopied("Imported from cURL");
-            } catch (err) {
-              setError(String(err instanceof Error ? err.message : err));
-            }
-          }}
-          onBlur={moveQueryToParams}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.metaKey && !e.ctrlKey) {
-              e.preventDefault();
-              moveQueryToParams();
-              setTimeout(() => sendRef.current(), 0);
-            }
-          }}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          aria-label="URL"
-        />
+        {narrowUrl ? (
+          <textarea ref={urlArea} rows={1} enterKeyHint="send" {...urlProps} />
+        ) : (
+          <input {...urlProps} />
+        )}
         {isWs ? null : sending ? (
           <button className="ghost" onClick={() => httpCancel(sending)}>
             <Spinner size={13} /> {sse?.live ? "Stop" : "Cancel"}
