@@ -80,6 +80,7 @@ const SIDE_W_KEY = "balaudeck.api.sideWidth";
 const SIDE_W_MIN = 180;
 const SIDE_W_MAX = 560;
 const REQ_H_KEY = "balaudeck.api.reqHeight";
+const REQ_HIDE_KEY = "balaudeck.api.reqHidden";
 const RESULTS_MAX = 60;
 function keepResult(keys: string[], snap: ResultSnap) {
   for (const k of keys) {
@@ -345,6 +346,13 @@ export function ApiPanel({
     return v >= 60 ? v : null;
   });
   const [reqDrag, setReqDrag] = useState(false);
+  // Hide the request editor (Params/Auth/…) to give the response the room.
+  const [reqHidden, setReqHidden] = useState(() => localStorage.getItem(REQ_HIDE_KEY) === "1");
+  const hideReq = (v: boolean) => {
+    setReqHidden(v);
+    if (v) localStorage.setItem(REQ_HIDE_KEY, "1");
+    else localStorage.removeItem(REQ_HIDE_KEY);
+  };
   function startReqResize(e: ReactPointerEvent) {
     e.preventDefault();
     const el = reqRef.current;
@@ -926,6 +934,7 @@ export function ApiPanel({
         )}
       </div>
 
+      <div className="api-req-head">
       <div className="seg api-tabs" role="tablist">
         {(
           [
@@ -938,12 +947,31 @@ export function ApiPanel({
             ["settings", "Settings"],
           ] as [ReqTab, string][]
         ).map(([id, label]) => (
-          <button key={id} className={reqTab === id ? "on" : ""} onClick={() => setReqTab(id)} role="tab">
+          <button
+            key={id}
+            className={reqTab === id && !reqHidden ? "on" : ""}
+            onClick={() => {
+              setReqTab(id);
+              if (reqHidden) hideReq(false);
+            }}
+            role="tab"
+          >
             {label}
           </button>
         ))}
       </div>
+        <button
+          className="icon api-req-toggle"
+          onClick={() => hideReq(!reqHidden)}
+          title={reqHidden ? "Show request details" : "Hide request details (more room for the response)"}
+          aria-expanded={!reqHidden}
+        >
+          <Icon name={reqHidden ? "chevronDown" : "chevronUp"} size={16} />
+        </button>
+      </div>
 
+      {!reqHidden && (
+      <>
       <div
         className="api-req"
         ref={reqRef}
@@ -1186,6 +1214,8 @@ export function ApiPanel({
         }}
         title="Drag to resize · double-click to reset"
       />
+      </>
+      )}
 
       {error && <pre className="error">{maskSecrets(error)}</pre>}
       {error && !explain && (
@@ -1241,13 +1271,6 @@ export function ApiPanel({
                 </span>
               </div>
             )}
-            {(res.auth_info || authNote) && (
-              <div className="api-extracted">
-                <span className="api-chip on" title="Auth">
-                  <Icon name="lock" size={11} /> {authNote || res.auth_info}
-                </span>
-              </div>
-            )}
             {extracted.length > 0 && (
               <div className="api-extracted">
                 {extracted.map((x, i) => (
@@ -1257,6 +1280,7 @@ export function ApiPanel({
                 ))}
               </div>
             )}
+            <div className="api-res-head">
             <div className="api-res-meta">
               <span className={"api-status " + statusClass(res.status)}>
                 {res.status} {res.status_text}
@@ -1267,6 +1291,11 @@ export function ApiPanel({
                 {res.truncated ? " (truncated)" : ""}
               </span>
               <span className="api-res-ver">{res.http_version.replace("HTTP/", "HTTP ")}</span>
+              {(res.auth_info || authNote) && (
+                <span className="api-chip on api-auth-chip" title="Auth">
+                  <Icon name="lock" size={11} /> {authNote || res.auth_info}
+                </span>
+              )}
               {tested.length > 0 && (
                 <button
                   className={"api-test-badge " + (tested.every((t) => t.ok) ? "ok" : "bad")}
@@ -1309,6 +1338,7 @@ export function ApiPanel({
                   {label}
                 </button>
               ))}
+            </div>
             </div>
             {resTab === "body" && (
               <>

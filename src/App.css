@@ -11385,3 +11385,51 @@ button.primary.small {
   padding-top: 7px;
   padding-bottom: 7px;
 }
+
+/* HTTP API: request tabs row + hide/show toggle */
+.api-req-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.api-req-head .api-tabs {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.api-req-head .api-tabs::-webkit-scrollbar {
+  display: none;
+}
+.api-req-toggle {
+  flex: none;
+  margin-left: auto;
+  width: 32px;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* HTTP API: status + auth chip + response tabs share one row (wraps when narrow) */
+.api-res-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+}
+.api-res-head .api-res-meta {
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+}
+.api-res-head .api-tabs {
+  align-self: center;
+}
+.api-auth-chip {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
