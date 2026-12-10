@@ -20,9 +20,23 @@ export interface ApiRequestNode {
 }
 export type ApiNode = ApiFolderNode | ApiRequestNode;
 
+/** A collection's network settings. `keyPem` is a keychain reference
+ *  (`{{$kc:<collection id>:tls_key}}`) once saved. */
+export interface NetCfg {
+  proxy?: string;
+  caPem?: string;
+  certPem?: string;
+  keyPem?: string;
+}
+
 export interface CollectionData {
   items: ApiNode[];
   auth?: ApiAuth;
+  net?: NetCfg;
+  /** DB connection to check results in ("Check in DB"). */
+  dbProfileId?: string | null;
+  /** SQL opened there; {{vars}} and {{res.$.path}} filled from the response. */
+  dbQuery?: string;
 }
 
 export function collData(c: ApiCollectionRec): CollectionData {

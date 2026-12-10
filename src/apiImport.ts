@@ -75,6 +75,25 @@ export const looksLikeCurl = (t: string) => /^\s*curl(\.exe)?\s/i.test(t);
 /** Parse a `curl …` command (as copied from browser devtools or docs). */
 const TRANSPORT_HEADERS = /^(host|connection|keep-alive|proxy-connection|transfer-encoding|upgrade|te|content-length)$/i;
 
+/** Split pasted text holding several curl commands (one after another, each
+ *  possibly spread over `\`-continued lines) into separate commands. */
+export function splitCurls(text: string): string[] {
+  const out: string[] = [];
+  let cur: string[] = [];
+  let continued = false;
+  for (const line of text.split(/\r?\n/)) {
+    const t = line.trim();
+    if (!continued && /^curl(\.exe)?\s/i.test(t) && cur.some((l) => l.trim())) {
+      out.push(cur.join("\n"));
+      cur = [];
+    }
+    cur.push(line);
+    continued = /\\\s*$/.test(line) || /\^\s*$/.test(line);
+  }
+  if (cur.some((l) => l.trim())) out.push(cur.join("\n"));
+  return out.map((c) => c.trim()).filter(Boolean);
+}
+
 export function parseCurl(cmd: string): ApiDraft {
   const w = shellWords(cmd.trim());
   if (!w.length || !/^curl(\.exe)?$/i.test(w[0])) throw new Error("Not a curl command");
@@ -110,8 +129,18 @@ export function parseCurl(cmd: string): ApiDraft {
         const c = h.indexOf(":");
         // Host/Connection & co. are set by the client; copied verbatim they
         // break HTTP/2 (servers answer 400).
-        if (c > 0 && !TRANSPORT_HEADERS.test(h.slice(0, c).trim()))
-          d.headers.push({ key: h.slice(0, c).trim(), value: h.slice(c + 1).trim(), enabled: true });
+        if (c <= 0) break;
+        const name = h.slice(0, c).trim();
+        const value = h.slice(c + 1).trim();
+        if (TRANSPORT_HEADERS.test(name)) break;
+        // Authorization: Bearer … becomes the request's auth, so on save the
+        // token moves to the Keychain instead of sitting in a plain header.
+        const bearer = /^authorization$/i.test(name) ? /^Bearer\s+(\S+)$/i.exec(value) : null;
+        if (bearer && d.auth?.type === "none") {
+          d.auth = { type: "bearer", token: bearer[1], prefix: "" };
+          break;
+        }
+        d.headers.push({ key: name, value, enabled: true });
         break;
       }
       case "-d":

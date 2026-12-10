@@ -23,8 +23,53 @@ use crate::http::KeyValue;
 #[derive(Clone, Default)]
 pub struct Net {
     pub insecure: bool,
-    /// `socks5h://127.0.0.1:<port>` when routed through an SSH tunnel.
+    /// `socks5h://127.0.0.1:<port>` when routed through an SSH tunnel, else
+    /// the collection's own proxy (http://, https://, socks5://, socks5h://).
     pub proxy: Option<String>,
+    /// Extra trusted CAs and the client certificate (mTLS).
+    pub tls: Option<TlsCfg>,
+}
+
+/// A collection's TLS settings, PEM text. `key_pem` arrives resolved (the
+/// saved value is a keychain reference).
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct TlsCfg {
+    pub ca_pem: String,
+    pub cert_pem: String,
+    pub key_pem: String,
+}
+
+impl TlsCfg {
+    /// Add the CAs and client identity to a client builder.
+    pub fn apply(&self, mut cb: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder, String> {
+        if !self.ca_pem.trim().is_empty() {
+            let certs = reqwest::Certificate::from_pem_bundle(self.ca_pem.as_bytes())
+                .map_err(|e| format!("CA certificate: {e}"))?;
+            if certs.is_empty() {
+                return Err("CA certificate: no PEM certificate found".into());
+            }
+            for c in certs {
+                cb = cb.add_root_certificate(c);
+            }
+        }
+        let cert = self.cert_pem.trim();
+        if !cert.is_empty() {
+            let key = self.key_pem.trim();
+            // The key may sit in the same PEM as the certificate.
+            let pem = if key.is_empty() || cert.contains("PRIVATE KEY-----") {
+                format!("{cert}\n")
+            } else {
+                format!("{cert}\n{key}\n")
+            };
+            if !pem.contains("PRIVATE KEY-----") {
+                return Err("Client certificate: the private key is missing (paste it or pick the key file)".into());
+            }
+            let id = reqwest::Identity::from_pem(pem.as_bytes()).map_err(|e| format!("Client certificate: {e}"))?;
+            cb = cb.identity(id);
+        }
+        Ok(cb)
+    }
 }
 
 impl Net {
@@ -35,6 +80,9 @@ impl Net {
             .timeout(timeout);
         if let Some(p) = &self.proxy {
             cb = cb.proxy(reqwest::Proxy::all(p).map_err(|e| format!("proxy: {e}"))?);
+        }
+        if let Some(t) = &self.tls {
+            cb = t.apply(cb)?;
         }
         cb.build().map_err(|e| format!("http client: {e}"))
     }
@@ -725,5 +773,26 @@ mod tests {
         assert_eq!(header_value("", "MAC", "t"), "MAC t");
         assert_eq!(header_value("Token", "Bearer", "t"), "Token t");
         assert_eq!(header_value("-", "Bearer", "t"), "t");
+    }
+}
+
+#[cfg(test)]
+mod tls_tests {
+    use super::TlsCfg;
+
+    #[test]
+    fn tls_cfg_errors_are_clear() {
+        let cb = || reqwest::Client::builder();
+        assert!(TlsCfg::default().apply(cb()).is_ok());
+        let e = TlsCfg { ca_pem: "not a pem".into(), ..Default::default() }.apply(cb()).err().unwrap();
+        assert!(e.starts_with("CA certificate"), "{e}");
+        let e = TlsCfg {
+            cert_pem: "-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----".into(),
+            ..Default::default()
+        }
+        .apply(cb())
+        .err()
+        .unwrap();
+        assert!(e.contains("private key is missing"), "{e}");
     }
 }

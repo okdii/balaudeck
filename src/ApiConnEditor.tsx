@@ -4,15 +4,17 @@
 
 import { useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { invoke } from "@tauri-apps/api/core";
 import { api } from "./api";
-import { cleanTags, folderTree, type ApiCollectionRec, type Folder, type SshProfile } from "./types";
-import { vaultSecrets, type ApiAuth } from "./apiClient";
-import { collData, newId, type ApiNode, type CollectionData } from "./apiStore";
+import { cleanTags, folderTree, type ApiCollectionRec, type DbProfile, type Folder, type SshProfile } from "./types";
+import { isRef, vaultSecrets, type ApiAuth } from "./apiClient";
+import { collData, newId, type ApiNode, type CollectionData, type NetCfg } from "./apiStore";
 import {
   isPostmanCollection,
   isPostmanEnvironment,
   looksLikeCurl,
   parseCurl,
+  splitCurls,
   parsePostmanCollection,
   parsePostmanEnvironment,
 } from "./apiImport";
@@ -36,17 +38,28 @@ function parseSource(text: string): Parsed {
   const t = text.trim();
   if (!t) throw new Error("Nothing to import");
   if (looksLikeCurl(t)) {
-    const draft = parseCurl(t);
-    let name = draft.url;
-    try {
-      name = new URL(draft.url.replace(/\{\{[^}]*\}\}/g, "x")).pathname || draft.url;
-    } catch {
-      /* keep the raw url */
-    }
+    const cmds = splitCurls(t);
+    const warnings: string[] = [];
+    const items: ApiNode[] = [];
+    cmds.forEach((c, i) => {
+      try {
+        const draft = parseCurl(c);
+        let name = draft.url;
+        try {
+          name = new URL(draft.url.replace(/\{\{[^}]*\}\}/g, "x")).pathname || draft.url;
+        } catch {
+          /* keep the raw url */
+        }
+        items.push({ type: "request", id: newId(), name: `${draft.method} ${name}`.slice(0, 80), draft });
+      } catch (e) {
+        warnings.push(`cURL #${i + 1}: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    });
+    if (!items.length) throw new Error(warnings[0] ?? "No curl command found");
     return {
-      items: [{ type: "request", id: newId(), name: `${draft.method} ${name}`.slice(0, 80), draft }],
-      warnings: [],
-      summary: "1 request from cURL",
+      items,
+      warnings,
+      summary: `${items.length} request${items.length === 1 ? "" : "s"} from cURL`,
     };
   }
   let json: unknown;
@@ -102,6 +115,7 @@ export function ApiConnEditor({
   presetFolder,
   folders,
   sshProfiles,
+  dbProfiles,
   knownTags,
   onClose,
   onSaved,
@@ -110,6 +124,7 @@ export function ApiConnEditor({
   presetFolder?: string | null;
   folders: Folder[];
   sshProfiles: SshProfile[];
+  dbProfiles?: DbProfile[];
   knownTags?: string[];
   onClose: () => void;
   /** Called with the saved collection; `isNew` opens it in a pane. */
@@ -121,6 +136,21 @@ export function ApiConnEditor({
   const [tagsText, setTagsText] = useState((initial?.tags ?? []).join(", "));
   const tags = cleanTags(tagsText);
   const [viaSsh, setViaSsh] = useState(initial?.via_ssh_profile_id ?? "");
+  const initData = initial ? collData(initial) : null;
+  const [net, setNet] = useState<NetCfg>(initData?.net ?? {});
+  const [dbId, setDbId] = useState(initData?.dbProfileId ?? "");
+  const [dbQuery, setDbQuery] = useState(initData?.dbQuery ?? "");
+  const keyStored = !!net.keyPem && isRef(net.keyPem);
+  const setNetField = (k: keyof NetCfg, v: string) => setNet((n) => ({ ...n, [k]: v }));
+  async function loadPem(k: keyof NetCfg) {
+    const p = await open({ multiple: false, filters: [{ name: "PEM", extensions: ["pem", "crt", "cer", "key"] }] });
+    if (typeof p !== "string") return;
+    try {
+      setNetField(k, await api.readTextFile(p));
+    } catch (e) {
+      setError(String(e));
+    }
+  }
   const [source, setSource] = useState<Source>("empty");
   const [text, setText] = useState("");
   const [fileName, setFileName] = useState("");
@@ -172,10 +202,15 @@ export function ApiConnEditor({
       let rec: ApiCollectionRec;
       const base: CollectionData = initial ? collData(initial) : { items: [] };
       const items = imp ? await vaultTree(imp.items) : [];
+      const cleanNet: NetCfg = {};
+      for (const k of ["proxy", "caPem", "certPem", "keyPem"] as const) if (net[k]?.trim()) cleanNet[k] = net[k]!.trim();
       const data: CollectionData = {
         ...base,
         items: [...base.items, ...items],
         auth: base.auth ?? (imp?.auth && imp.auth.type !== "none" ? imp.auth : base.auth),
+        net: Object.keys(cleanNet).length ? cleanNet : undefined,
+        dbProfileId: dbId || null,
+        dbQuery: dbQuery.trim() || undefined,
       };
       const finalName = name.trim() || imp?.name || "HTTP API";
       rec = await api.apiCollectionSave({
@@ -190,7 +225,16 @@ export function ApiConnEditor({
       // Collection-level auth secrets are owned by the collection id, known only now.
       if (data.auth) {
         const vaulted = await vaultSecrets(data.auth, rec.id);
-        if (vaulted !== data.auth) rec = await api.apiCollectionSave({ ...rec, data: { ...data, auth: vaulted } });
+        if (vaulted !== data.auth) {
+          data.auth = vaulted;
+          rec = await api.apiCollectionSave({ ...rec, data });
+        }
+      }
+      // The client certificate's private key goes to the Keychain too.
+      if (data.net?.keyPem && !isRef(data.net.keyPem)) {
+        const ref = await invoke<string>("api_secret_set", { owner: rec.id, field: "tls_key", value: data.net.keyPem });
+        data.net = { ...data.net, keyPem: ref };
+        rec = await api.apiCollectionSave({ ...rec, data });
       }
       if (imp?.env) await saveEnv(imp.env.name, imp.env.vars);
       if (imp?.vars?.length && makeEnv) await saveEnv(finalName, imp.vars);
@@ -217,7 +261,7 @@ export function ApiConnEditor({
         <h3>{editing ? "Edit" : "New"} HTTP API</h3>
         <label>
           Name
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Salesforce" autoFocus={!editing} />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="My API" autoFocus={!editing} />
         </label>
         <label>
           Folder
@@ -241,6 +285,100 @@ export function ApiConnEditor({
             ))}
           </select>
         </label>
+        <details className="api-conn-more" open={!!(initData?.net || initData?.dbProfileId)}>
+          <summary>Network &amp; TLS</summary>
+          <label>
+            Proxy <small>— http://, https:// or socks5://; ignored when routed via SSH</small>
+            <input
+              value={net.proxy ?? ""}
+              onChange={(e) => setNetField("proxy", e.target.value)}
+              placeholder="http://proxy.local:3128"
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+            />
+          </label>
+          <label>
+            Extra CA certificate <small>— PEM, to trust a private CA</small>
+            <textarea
+              className="api-conn-pem"
+              value={net.caPem ?? ""}
+              onChange={(e) => setNetField("caPem", e.target.value)}
+              placeholder="-----BEGIN CERTIFICATE-----"
+              spellCheck={false}
+            />
+          </label>
+          <button type="button" className="ghost small" onClick={() => loadPem("caPem")}>
+            Load CA file…
+          </button>
+          <label>
+            Client certificate <small>— PEM, for mutual TLS</small>
+            <textarea
+              className="api-conn-pem"
+              value={net.certPem ?? ""}
+              onChange={(e) => setNetField("certPem", e.target.value)}
+              placeholder="-----BEGIN CERTIFICATE-----"
+              spellCheck={false}
+            />
+          </label>
+          <button type="button" className="ghost small" onClick={() => loadPem("certPem")}>
+            Load certificate file…
+          </button>
+          <label>
+            Client private key <small>— PEM; kept in the Keychain</small>
+            {keyStored ? (
+              <div className="api-conn-file">
+                <span className="muted">✓ Stored in the Keychain</span>
+                <button type="button" className="ghost small" onClick={() => setNetField("keyPem", "")}>
+                  Replace / remove
+                </button>
+              </div>
+            ) : (
+              <textarea
+                className="api-conn-pem pv-input"
+                value={net.keyPem ?? ""}
+                onChange={(e) => setNetField("keyPem", e.target.value)}
+                placeholder="-----BEGIN PRIVATE KEY----- (leave empty if it's in the certificate PEM)"
+                spellCheck={false}
+              />
+            )}
+          </label>
+          {!keyStored && (
+            <button type="button" className="ghost small" onClick={() => loadPem("keyPem")}>
+              Load key file…
+            </button>
+          )}
+        </details>
+
+        {dbProfiles && dbProfiles.length > 0 && (
+          <details className="api-conn-more" open={!!initData?.dbProfileId}>
+            <summary>Database link</summary>
+            <label>
+              Check results in <small>— adds “Check in DB” to responses</small>
+              <select value={dbId} onChange={(e) => setDbId(e.target.value)}>
+                <option value="">— none —</option>
+                {dbProfiles.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name || `${p.user}@${p.host}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {dbId && (
+              <label>
+                Query <small>— {"{{res.$.id}}"} = a value from the response, {"{{name}}"} = environment variable</small>
+                <textarea
+                  className="api-conn-pem"
+                  value={dbQuery}
+                  onChange={(e) => setDbQuery(e.target.value)}
+                  placeholder={"SELECT * FROM invoices WHERE id = '{{res.$.id}}';"}
+                  spellCheck={false}
+                />
+              </label>
+            )}
+          </details>
+        )}
+
         <label>
           Tags <small>— comma-separated, e.g. prod, client-a</small>
           <input

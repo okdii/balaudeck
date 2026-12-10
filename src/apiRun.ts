@@ -2,8 +2,8 @@
 // from login request", extract rules — shared by the pane and the runner.
 
 import { api } from "./api";
-import { extractValue, findRequest, inheritedAuth } from "./apiStore";
-import { emptyDraft, httpSend, type ApiAuth, type ApiDraft, type ApiResponse } from "./apiClient";
+import { collData, extractValue, findRequest, inheritedAuth } from "./apiStore";
+import { emptyDraft, httpSend, type ApiAuth, type ApiDraft, type ApiResponse, type Route } from "./apiClient";
 import type { ApiCollectionRec } from "./types";
 
 /** Tokens from "Bearer from login request" auth, per login request + env.
@@ -17,6 +17,37 @@ export function effectiveAuth(colls: ApiCollectionRec[], draft: ApiDraft, savedI
   return inheritedAuth(colls, savedId)?.auth ?? { type: "none" };
 }
 
+/** Fill a "Check in DB" SQL template from a response:
+ *  `{{res.$.id}}` / `{{res.header:Location}}` (extract syntax) and plain
+ *  environment `{{vars}}`. Values are SQL-quoted-safe (' doubled); the
+ *  template supplies the quotes. Unknown placeholders are left in place and
+ *  listed in `missing`. */
+export function fillDbTemplate(
+  tpl: string,
+  res: ApiResponse,
+  vars: Record<string, string>,
+): { sql: string; missing: string[] } {
+  const missing: string[] = [];
+  const sql = tpl.replace(/\{\{\s*([^{}]+?)\s*\}\}/g, (all, name: string) => {
+    let v: string | null | undefined;
+    if (name.startsWith("res.")) v = extractValue(name.slice(4), res.body_text, res.headers);
+    else v = vars[name];
+    if (v == null || v === "") {
+      if (!missing.includes(name)) missing.push(name);
+      return all;
+    }
+    return String(v).replace(/'/g, "''");
+  });
+  return { sql, missing };
+}
+
+/** A collection's route: SSH tunnel, proxy and TLS settings. */
+export function routeOf(c: ApiCollectionRec | undefined | null): Route | null {
+  if (!c) return null;
+  const net = collData(c).net ?? {};
+  return { viaSsh: c.via_ssh_profile_id || null, ...net };
+}
+
 /** Send, handling "Bearer from login request": run the login request for a
  *  token (cached in memory), and on a 401 log in again and retry once.
  *  `note` describes what happened with login auth ("" otherwise). */
@@ -24,10 +55,10 @@ export async function sendDraft(
   id: string,
   d: ApiDraft,
   colls: ApiCollectionRec[],
-  viaSsh: string | null,
+  route: Route | null,
 ): Promise<{ res: ApiResponse; note: string }> {
   const a = effectiveAuth(colls, d, d.savedId);
-  if (a.type !== "login") return { res: await httpSend(id, d, a, viaSsh), note: "" };
+  if (a.type !== "login") return { res: await httpSend(id, d, a, route), note: "" };
   const key = `${a.request_id}|${d.envId ?? ""}`;
   const login = async (): Promise<string> => {
     const hit = findRequest(colls, a.request_id);
@@ -35,7 +66,7 @@ export async function sendDraft(
     const ld: ApiDraft = { ...emptyDraft(), ...hit.node.draft, envId: d.envId };
     let la = effectiveAuth(colls, ld, hit.node.id);
     if (la.type === "login") la = { type: "none" };
-    const r = await httpSend(id, ld, la, hit.coll.via_ssh_profile_id);
+    const r = await httpSend(id, ld, la, routeOf(hit.coll));
     if (r.status >= 400) throw new Error(`Login request "${hit.node.name}" failed: ${r.status} ${r.status_text}`);
     const v = extractValue(a.path || "$.token", r.body_text, r.headers);
     if (!v) throw new Error(`Login response has no ${a.path || "$.token"}`);
@@ -46,10 +77,10 @@ export async function sendDraft(
   let token = LOGIN_TOKENS.get(key);
   const cached = !!token;
   if (!token) token = await login();
-  let res = await httpSend(id, d, bearer(token), viaSsh);
+  let res = await httpSend(id, d, bearer(token), route);
   if (res.status === 401 && cached) {
     token = await login();
-    res = await httpSend(id, d, bearer(token), viaSsh);
+    res = await httpSend(id, d, bearer(token), route);
     return { res, note: "401 with cached token → logged in again and retried" };
   }
   return { res, note: cached ? "Login: cached token" : "Login: new token" };

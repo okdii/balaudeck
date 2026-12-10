@@ -13,7 +13,7 @@ import { api } from "./api";
 import { ApiSidebar } from "./ApiSidebar";
 import { ApiEnvModal } from "./ApiEnvModal";
 import { AuthEditor, JwtInspector } from "./ApiAuth";
-import type { ApiCollectionRec, ApiEnv, SshProfile } from "./types";
+import type { ApiCollectionRec, ApiEnv, DbProfile, SshProfile } from "./types";
 import {
   collData,
   findRequest,
@@ -35,7 +35,7 @@ import { privacyExtension } from "./cmPrivacy";
 import { explainFailure, generateBody } from "./apiAi";
 import { renderMarkdown } from "./ai/markdown";
 import { getSettings, subscribeSettings } from "./settings";
-import { LOGIN_TOKENS, applyExtracts, effectiveAuth as effAuth, sendDraft } from "./apiRun";
+import { LOGIN_TOKENS, applyExtracts, effectiveAuth as effAuth, fillDbTemplate, routeOf, sendDraft } from "./apiRun";
 import { TEST_OPS, newTest, runTests, type TestOp, type TestResult, type TestRule } from "./apiTests";
 import { ApiRunner, TestResults } from "./ApiRunner";
 import {
@@ -252,6 +252,8 @@ export function ApiPanel({
   sshProfiles,
   envs,
   onStoreChanged,
+  dbProfiles,
+  onOpenDb,
 }: {
   paneId: string;
   onTitle?: (t: string) => void;
@@ -263,6 +265,9 @@ export function ApiPanel({
   envs: ApiEnv[];
   /** Reload the profile store after a collection/environment change. */
   onStoreChanged: () => Promise<void> | void;
+  /** "Check in DB": the collection's linked DB connection, opened with SQL. */
+  dbProfiles?: DbProfile[];
+  onOpenDb?: (profileId: string, sql: string) => void;
 }) {
   const [d, setD] = useState<ApiDraft>(() => loadDraft(paneId));
   const [copied, setCopiedRaw] = useState<string | null>(null);
@@ -305,6 +310,18 @@ export function ApiPanel({
   const viaSsh = routeColl?.via_ssh_profile_id || null;
   const viaProfile = viaSsh ? sshProfiles?.find((p) => p.id === viaSsh) : undefined;
   const viaName = viaSsh ? viaProfile?.name || (viaProfile ? `${viaProfile.user}@${viaProfile.host}` : "missing SSH") : null;
+  const dbLinkId = routeColl ? collData(routeColl).dbProfileId ?? null : null;
+  const dbLink = dbLinkId ? dbProfiles?.find((p) => p.id === dbLinkId) : undefined;
+  const [dbNote, setDbNote] = useState("");
+  function checkInDb() {
+    if (!res || !dbLink || !onOpenDb || !routeColl) return;
+    const tpl = collData(routeColl).dbQuery?.trim() || "SELECT 1;";
+    const vars: Record<string, string> = {};
+    for (const v of env?.vars ?? []) if (v.enabled && !v.secret) vars[v.key] = v.value;
+    const { sql, missing } = fillDbTemplate(tpl, res, vars);
+    setDbNote(missing.length ? `Not filled: ${missing.map((m) => `{{${m}}}`).join(", ")}` : "");
+    onOpenDb(dbLink.id, sql);
+  }
   const dirty = !!saved && JSON.stringify(requestPart(saved.node.draft)) !== JSON.stringify(requestPart(d));
   const env = envs.find((e) => e.id === d.envId) ?? null;
 
@@ -373,6 +390,7 @@ export function ApiPanel({
     setExtracted([]);
     setTested([]);
     setExplain(null);
+    setDbNote("");
     setAuthNote("");
     try {
       const r = await sendWithAuth(id);
@@ -395,7 +413,7 @@ export function ApiPanel({
   const effectiveAuth = (draft: ApiDraft, savedId?: string) => effAuth(collections, draft, savedId);
 
   async function sendWithAuth(id: string): Promise<ApiResponse> {
-    const { res: r, note } = await sendDraft(id, d, collections, viaSsh);
+    const { res: r, note } = await sendDraft(id, d, collections, routeOf(routeColl));
     if (note) setAuthNote(note);
     return r;
   }
@@ -923,6 +941,13 @@ export function ApiPanel({
                 </span>
               </div>
             )}
+            {dbNote && (
+              <div className="api-extracted">
+                <span className="api-chip" title="Check in DB: placeholders the response / environment didn't have">
+                  <Icon name="database" size={11} /> {dbNote}
+                </span>
+              </div>
+            )}
             {(res.auth_info || authNote) && (
               <div className="api-extracted">
                 <span className="api-chip on" title="Auth">
@@ -959,6 +984,15 @@ export function ApiPanel({
                 </button>
               )}
               {sending && <Spinner size={13} />}
+              {dbLink && onOpenDb && (
+                <button
+                  className="ghost small"
+                  onClick={checkInDb}
+                  title={`Open ${dbLink.name || dbLink.host} with the collection's query, filled from this response`}
+                >
+                  <Icon name="database" size={12} /> Check in DB
+                </button>
+              )}
               {res.status >= 400 && !explain && (
                 <button className="ghost small" onClick={runExplain} title="Ask the AI why this failed">
                   <Icon name="sparkles" size={12} /> Explain

@@ -246,7 +246,7 @@ function OAuthFields({ o, onChange }: { o: ApiAuth & OAuth2Cfg; onChange: (a: Ap
       )}
       <Field
         label="Save from token response"
-        hint="Comma-separated fields copied into the environment, e.g. instance_url (Salesforce) — then use {{instance_url}} in the URL."
+        hint="Comma-separated fields copied into the environment, e.g. instance_url — then use {{instance_url}} in the URL."
       >
         <input value={o.save_fields} onChange={(e) => set({ save_fields: e.target.value })} placeholder="instance_url" {...noAuto} />
       </Field>

@@ -292,16 +292,29 @@ function toWire(d: ApiDraft) {
   };
 }
 
+/** How a collection's requests reach the network. */
+export interface Route {
+  /** SSH profile id to tunnel through. */
+  viaSsh: string | null;
+  proxy?: string;
+  caPem?: string;
+  certPem?: string;
+  keyPem?: string;
+}
+
 /** Send `d` with an already-resolved auth (inherit/login handled by the caller). */
-/** `viaSsh`: SSH profile id to route through (the collection's setting). */
-export const httpSend = (id: string, d: ApiDraft, auth?: ApiAuth, viaSsh?: string | null) => {
+export const httpSend = (id: string, d: ApiDraft, auth?: ApiAuth, route?: Route | null) => {
   const a = auth ?? d.auth;
   const wireAuth = !a || a.type === "inherit" || a.type === "none" || a.type === "login" ? null : a;
+  const tls =
+    route && (route.caPem?.trim() || route.certPem?.trim())
+      ? { ca_pem: route.caPem ?? "", cert_pem: route.certPem ?? "", key_pem: route.keyPem ?? "" }
+      : null;
   return invoke<ApiResponse>("http_send", {
     id,
-    request: { ...toWire(d), auth: wireAuth },
+    request: { ...toWire(d), auth: wireAuth, proxy_url: route?.proxy?.trim() || null, tls },
     envId: d.envId || null,
-    viaSsh: viaSsh || null,
+    viaSsh: route?.viaSsh || null,
   });
 };
 export const httpAuthClear = () => invoke<void>("http_auth_clear");

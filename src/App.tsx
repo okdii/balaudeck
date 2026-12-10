@@ -87,6 +87,9 @@ interface Pane {
   erdDb?: string;
   /** HTTP API pane opened from a sidebar connection: the collection it shows. */
   apiCollectionId?: string;
+  /** DB pane opened by "Check in DB" from an HTTP API response: SQL to load
+   *  and connect with. Not persisted across launches (see persistTabs). */
+  dbSql?: string;
 }
 
 // The layout of a tab is a recursive split tree: a leaf holds one pane; a split
@@ -169,7 +172,11 @@ function loadWorkspace(): PersistedWorkspace {
  *  can't be, so they're left out of the saved workspace. */
 function persistable(tabs: Tab[]): Tab[] {
   const strip = (n: LayoutNode): LayoutNode | null => {
-    if (n.type === "pane") return n.pane.kind === "erd" && !(n.pane.erdProfileId && n.pane.erdDb) ? null : n;
+    if (n.type === "pane") {
+      if (n.pane.kind === "erd" && !(n.pane.erdProfileId && n.pane.erdDb)) return null;
+      // "Check in DB" SQL is one-shot (and may hold response values).
+      return n.pane.dbSql ? { ...n, pane: { ...n.pane, dbSql: undefined } } : n;
+    }
     const kids: LayoutNode[] = [];
     const sizes: number[] = [];
     n.children.forEach((c, i) => {
@@ -1625,6 +1632,8 @@ function App() {
               }
               return (
                 <DbPanel
+                  key={p.dbSql ? `sql-${p.id}` : undefined}
+                  initialSql={p.dbSql}
                   prefill={prefill}
                   initialEngine={initialEngine}
                   onEngine={onEngine}
@@ -1651,6 +1660,11 @@ function App() {
               sshProfiles={store.ssh}
               envs={store.api_envs ?? []}
               onStoreChanged={reload}
+              dbProfiles={store.db}
+              onOpenDb={(profileId, sql) => {
+                const prof = store.db.find((x) => x.id === profileId);
+                if (prof) openTab({ kind: "db", title: dbTitle(prof), dbProfile: prof, dbSql: sql });
+              }}
             />
           )}
           {p.kind === "erd" &&
@@ -2138,6 +2152,7 @@ function App() {
           presetFolder={editor.folderId}
           folders={store.folders}
           sshProfiles={store.ssh}
+          dbProfiles={store.db}
           knownTags={allTags(store)}
           onClose={() => setEditor(null)}
           onSaved={async (c, isNew) => {

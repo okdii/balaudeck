@@ -579,6 +579,7 @@ async function listDatabasesFor(p: DbParams): Promise<string[]> {
 }
 
 export function DbPanel({
+  initialSql,
   prefill,
   initialEngine,
   onEngine,
@@ -593,6 +594,8 @@ export function DbPanel({
   onAiOpen,
   onOpenErd,
 }: {
+  /** Load this SQL and connect to `prefill` on open ("Check in DB"). */
+  initialSql?: string;
   prefill?: DbProfile | null;
   initialEngine?: DbEngine;
   onEngine?: (engine: DbEngine) => void;
@@ -1651,6 +1654,17 @@ export function DbPanel({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefill]);
+
+  // "Check in DB" from the HTTP API pane: after the prefill reset above, put the
+  // SQL in the editor and connect (the user still presses Run).
+  const initialSqlDone = useRef(false);
+  useEffect(() => {
+    if (!initialSql || initialSqlDone.current) return;
+    initialSqlDone.current = true;
+    setSql(initialSql);
+    if (prefill) void connect(prefill).then(() => setSql(initialSql));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   function openErd(db: string) {
     if (!onOpenErd) return setErDb(db);

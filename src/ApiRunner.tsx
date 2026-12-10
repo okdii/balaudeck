@@ -6,7 +6,7 @@ import { useMemo, useRef, useState } from "react";
 import { Icon, Spinner } from "./Icon";
 import { collData, type ApiNode, type ApiRequestNode } from "./apiStore";
 import { emptyDraft, httpCancel, statusClass, type ApiDraft } from "./apiClient";
-import { applyExtracts, sendDraft } from "./apiRun";
+import { applyExtracts, routeOf, sendDraft } from "./apiRun";
 import { runTests, type TestResult } from "./apiTests";
 import { maskSecrets, maskText } from "./privacy";
 import type { ApiCollectionRec, ApiEnv } from "./types";
@@ -121,7 +121,7 @@ export function ApiRunner({
         reqIdRef.current = id;
         let o: Outcome;
         try {
-          const { res } = await sendDraft(id, d, collections, coll.via_ssh_profile_id || null);
+          const { res } = await sendDraft(id, d, collections, routeOf(coll));
           const tests = runTests(d.tests, res);
           const ex = await applyExtracts(d, res);
           if (ex.some((x) => x.ok)) changed = true;

@@ -70,9 +70,16 @@ pub struct HttpRequest {
     pub insecure: bool,
     #[serde(default)]
     pub auth: Option<crate::http_auth::Auth>,
-    /// Set Rust-side when routed through an SSH tunnel (`socks5h://…`).
+    /// Set Rust-side: the SSH tunnel (`socks5h://…`) or the collection proxy.
     #[serde(skip)]
     pub proxy: Option<String>,
+    /// The collection's proxy URL (`http://user:pass@host:3128`, `socks5://…`).
+    /// Ignored when the collection routes through SSH.
+    #[serde(default)]
+    pub proxy_url: Option<String>,
+    /// Extra CAs / client certificate (mTLS) from the collection.
+    #[serde(default)]
+    pub tls: Option<crate::http_auth::TlsCfg>,
 }
 
 #[derive(Serialize, Debug)]
@@ -164,6 +171,9 @@ async fn send(req: HttpRequest) -> Result<HttpResponse, String> {
     }
     if let Some(p) = &req.proxy {
         cb = cb.proxy(reqwest::Proxy::all(p).map_err(|e| format!("proxy: {e}"))?);
+    }
+    if let Some(t) = &req.tls {
+        cb = t.apply(cb)?;
     }
     let keep_host = host_override(&req.headers, &url).is_some();
     if keep_host {
@@ -405,19 +415,19 @@ pub async fn http_send(
         let env = env_id.unwrap_or_default();
         let via = via_ssh.filter(|s| !s.trim().is_empty());
         let Some(profile) = via else {
-            let net = crate::http_auth::Net { insecure: request.insecure, proxy: None };
+            let net = crate::http_auth::Net { insecure: request.insecure, proxy: None, tls: None };
             return run_once(&app, request, &env, &net).await;
         };
         // Through SSH: a SOCKS5 (ssh -D) tunnel, so host names — including the
         // server's own `localhost` — resolve on the far side.
         let (name, port) = ssh_proxy(&app, &profile, false).await?;
-        let net = crate::http_auth::Net { insecure: request.insecure, proxy: Some(socks_url(port)) };
+        let net = crate::http_auth::Net { insecure: request.insecure, proxy: Some(socks_url(port)), tls: None };
         let first = run_once(&app, request.clone(), &env, &net).await;
         let mut r = match first {
             // The SSH session may have dropped (sleep, network change): reconnect once.
             Err(e) if looks_like_link_error(&e) => {
                 let (_, port) = ssh_proxy(&app, &profile, true).await?;
-                let net = crate::http_auth::Net { insecure: request.insecure, proxy: Some(socks_url(port)) };
+                let net = crate::http_auth::Net { insecure: request.insecure, proxy: Some(socks_url(port)), tls: None };
                 run_once(&app, request, &env, &net)
                     .await
                     .map_err(|e| format!("{e}\n(sent through SSH “{name}” — the address is resolved on that server)"))?
@@ -499,12 +509,35 @@ async fn run_once(
     env: &str,
     net: &crate::http_auth::Net,
 ) -> Result<HttpResponse, String> {
-    request.proxy = net.proxy.clone();
     let (env_name, mut vars) = if env.is_empty() {
         (String::new(), HashMap::new())
     } else {
         crate::profiles::api_env_values(app, env)?
     };
+    // Collection network settings: its own proxy (unless routed through SSH)
+    // and TLS material; `{{vars}}` / keychain refs resolved here.
+    let mut net = net.clone();
+    {
+        let mut missing = Vec::new();
+        if net.proxy.is_none() {
+            net.proxy = request
+                .proxy_url
+                .as_deref()
+                .map(|p| subst(p.trim(), &vars, &mut missing))
+                .filter(|p| !p.is_empty());
+        }
+        if let Some(t) = &request.tls {
+            let mut t = t.clone();
+            t.key_pem = subst(&t.key_pem, &vars, &mut missing);
+            net.tls = Some(t);
+        }
+        if !missing.is_empty() {
+            return Err(missing_err(&missing, &env_name, " (in the collection's network settings)"));
+        }
+    }
+    let net = &net;
+    request.proxy = net.proxy.clone();
+    request.tls = net.tls.clone();
     let mut auth = request.auth.clone().unwrap_or_default();
     let mut missing = Vec::new();
     crate::http_auth::map_strings(&mut auth, &mut |t| subst(t, &vars, &mut missing));
@@ -585,6 +618,8 @@ mod tests {
             insecure: false,
             auth: None,
             proxy: None,
+            proxy_url: None,
+            tls: None,
         };
         let (r, missing) = resolve(req, &vars);
         assert_eq!(r.url, "https://x.test/v1/{{ id }}");
@@ -660,6 +695,8 @@ mod tests {
                 insecure: false,
                 auth: None,
                 proxy: None,
+                proxy_url: None,
+                tls: None,
             },
         )
         .await
@@ -681,6 +718,8 @@ mod tests {
                 insecure: false,
                 auth: None,
                 proxy: None,
+                proxy_url: None,
+                tls: None,
             },
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -745,6 +784,8 @@ mod tests {
             insecure: false,
             auth: None,
             proxy: Some(format!("socks5h://{paddr}")),
+            proxy_url: None,
+            tls: None,
         })
         .await
         .expect("send via socks");
@@ -753,5 +794,38 @@ mod tests {
         assert!(r.body_text.as_deref().unwrap_or("").contains("api.internal:8000"));
         assert!(looks_like_link_error("error sending request for url (http://x/): socks connect error"));
         assert!(!looks_like_link_error("Variable {{x}} is not set"));
+    }
+
+    /// mTLS against a local server (needs one running; see the test body):
+    /// BD_MTLS_DIR=<dir with ca.pem client.pem client.key> cargo test --lib mtls -- --ignored
+    #[tokio::test]
+    #[ignore]
+    async fn mtls_local_server() {
+        let dir = std::env::var("BD_MTLS_DIR").expect("BD_MTLS_DIR");
+        let rd = |f: &str| std::fs::read_to_string(format!("{dir}/{f}")).unwrap();
+        let req = |tls: Option<crate::http_auth::TlsCfg>| HttpRequest {
+            method: "GET".into(),
+            url: "https://localhost:8443/".into(),
+            params: vec![],
+            headers: vec![],
+            body: HttpBody::None,
+            timeout_secs: 5,
+            follow_redirects: true,
+            insecure: false,
+            auth: None,
+            proxy: None,
+            proxy_url: None,
+            tls,
+        };
+        // Unknown CA, no client cert: refused.
+        assert!(send(req(None)).await.is_err());
+        // CA only: the server still wants a client certificate.
+        let ca_only = crate::http_auth::TlsCfg { ca_pem: rd("ca.pem"), ..Default::default() };
+        assert!(send(req(Some(ca_only))).await.is_err());
+        // CA + client cert + separate key: accepted, server sees our CN.
+        let full = crate::http_auth::TlsCfg { ca_pem: rd("ca.pem"), cert_pem: rd("client.pem"), key_pem: rd("client.key") };
+        let r = send(req(Some(full))).await.unwrap();
+        assert_eq!(r.status, 200);
+        assert!(r.body_text.unwrap().contains("balaudeck-test-client"));
     }
 }

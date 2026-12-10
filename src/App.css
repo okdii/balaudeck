@@ -10948,3 +10948,36 @@ button.ghost.on {
   background: transparent;
   box-shadow: none;
 }
+
+/* HTTP API connection editor: Network & TLS / Database link sections */
+.api-conn-more {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  margin: 4px 0 10px;
+}
+.api-conn-more > summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 12.5px;
+  color: var(--muted);
+  padding: 2px 0;
+}
+.api-conn-more[open] > summary {
+  margin-bottom: 8px;
+}
+.api-conn-more > button.small {
+  margin: -4px 0 10px;
+}
+.modal textarea.api-conn-pem {
+  width: 100%;
+  min-height: 64px;
+  height: 64px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--text);
+}
