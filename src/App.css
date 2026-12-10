@@ -10859,3 +10859,48 @@ button.ghost.on {
   filter: blur(var(--pv-blur-sm));
   user-select: none;
 }
+
+/* HTTP API pane: themed fields (the native look was a bright white box in
+   dark mode). Matches .form-row / .modal fields. */
+.api-layout > :not(.pane-overlay) :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--text);
+  outline: none;
+  transition: border-color 0.12s, box-shadow 0.12s;
+}
+.api-layout > :not(.pane-overlay) textarea {
+  height: auto;
+  padding: 7px 9px;
+}
+.api-layout > :not(.pane-overlay) select {
+  cursor: pointer;
+}
+.api-layout > :not(.pane-overlay) :is(input, select, textarea)::placeholder {
+  color: var(--muted);
+  opacity: 0.8;
+}
+.api-layout > :not(.pane-overlay) :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):focus {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--teal-soft);
+}
+.api-layout > :not(.pane-overlay) :is(input, select, textarea):disabled {
+  opacity: 0.5;
+}
+.api-layout > :not(.pane-overlay) .api-url {
+  height: 34px;
+}
+.api-layout > :not(.pane-overlay) select.api-method {
+  height: 34px;
+}
+.api-layout > :not(.pane-overlay) select.api-method.m-get { color: #16a34a; }
+.api-layout > :not(.pane-overlay) select.api-method.m-post { color: #ea8a2b; }
+.api-layout > :not(.pane-overlay) select.api-method.m-put { color: #2f6fed; }
+.api-layout > :not(.pane-overlay) select.api-method.m-patch { color: #9333ea; }
+.api-layout > :not(.pane-overlay) select.api-method.m-delete { color: var(--err); }
+.api-layout input[type="checkbox"] {
+  accent-color: var(--teal);
+}

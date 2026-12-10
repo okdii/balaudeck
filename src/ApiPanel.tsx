@@ -628,7 +628,7 @@ export function ApiPanel({
             <Spinner size={13} /> Cancel
           </button>
         ) : (
-          <button className="api-send" onClick={send} title="Send (⌘↵)">
+          <button className="primary api-send" onClick={send} title="Send (⌘↵)">
             <Icon name="play" size={13} /> Send
           </button>
         )}
