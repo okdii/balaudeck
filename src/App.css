@@ -11329,3 +11329,45 @@ button.primary.small {
   .api-act-label { display: none; }
   .api-actions > button.save .api-act-label { display: inline; }
 }
+
+/* HTTP API sidebar: drag & drop */
+.api-tree-row {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.api-tree.dragging,
+.api-tree.dragging * {
+  cursor: grabbing !important;
+}
+.api-tree.dragging .api-tree-acts {
+  display: none !important;
+}
+.api-tree-row.drop-into {
+  background: color-mix(in srgb, var(--teal) 18%, transparent);
+  box-shadow: inset 0 0 0 1px var(--teal);
+}
+.api-tree-row.drop-before {
+  box-shadow: inset 0 2px 0 var(--teal);
+}
+.api-tree-row.drop-after {
+  box-shadow: inset 0 -2px 0 var(--teal);
+}
+.api-drag-ghost {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--panel, #1f2328);
+  border: 1px solid var(--teal);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

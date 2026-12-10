@@ -832,16 +832,16 @@ export function ApiPanel({
             <Icon name={copied ? "check" : "terminal"} size={13} />
             <span className="api-act-label">{copied ?? "cURL"}</span>
           </button>
-          <button className={"save" + (dirty || !saved ? " hot" : "")} onClick={save} title="Save (⌘S)">
-            <Icon name="save" size={13} />
-            <span className="api-act-label">{saved ? "Save" : "Save…"}</span>
-          </button>
           {saved && (
             <button onClick={() => void useAsCollectionAuth()} title="Use this token request as the collection's auth (other requests inherit it)">
               <Icon name="layers" size={13} />
               <span className="api-act-label">Use as auth</span>
             </button>
           )}
+          <button className={"save" + (dirty || !saved ? " hot" : "")} onClick={save} title="Save (⌘S)">
+            <Icon name="save" size={13} />
+            <span className="api-act-label">{saved ? "Save" : "Save…"}</span>
+          </button>
           {saved && (
             <button onClick={openSaveAs} title="Save a copy">
               <Icon name="copy" size={13} />

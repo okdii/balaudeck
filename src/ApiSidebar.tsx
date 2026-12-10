@@ -1,7 +1,7 @@
 // Left rail of the HTTP API pane: saved collections (folders + requests) and
 // the recent-request history.
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { Icon } from "./Icon";
 import { api } from "./api";
@@ -34,6 +34,7 @@ function RenameInput({ value, onDone }: { value: string; onDone: (v: string | nu
       className="api-rename"
       autoFocus
       value={v}
+      onFocus={(e) => e.currentTarget.select()}
       onChange={(e) => setV(e.target.value)}
       onBlur={() => onDone(v.trim() || null)}
       onKeyDown={(e) => {
@@ -149,6 +150,143 @@ export function ApiSidebar({
     await saveColl(c, items);
   }
 
+  // ---- Drag & drop (pointer-based so it also works with touch: long-press
+  // on phones/iPad, plain drag with a mouse). Drop on a folder/collection to
+  // move into it; on the upper/lower edge of a row to place before/after.
+  type DropPos = "into" | "before" | "after";
+  type Over = { collId: string; id: string; pos: DropPos };
+  const [dnd, setDnd] = useState<{ label: string; method?: string; x: number; y: number; over: Over | null } | null>(null);
+  const treeRef = useRef<HTMLDivElement>(null);
+  const suppressClickUntil = useRef(0);
+  const dragCleanup = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanup.current?.(), []);
+
+  function subtreeIds(n: ApiNode, out = new Set<string>()): Set<string> {
+    out.add(n.id);
+    if (n.type === "folder") n.items.forEach((x) => subtreeIds(x, out));
+    return out;
+  }
+
+  function hitTest(x: number, y: number, src: ApiCollectionRec, node: ApiNode, blocked: Set<string>): Over | null {
+    const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-dnd-id]");
+    if (!el) return null;
+    const collId = el.dataset.dndColl!;
+    const id = el.dataset.dndId!;
+    const kind = el.dataset.dndKind;
+    if (collId === src.id && blocked.has(id)) return null;
+    const r = el.getBoundingClientRect();
+    const f = (y - r.top) / r.height;
+    let pos: DropPos;
+    if (kind === "coll") pos = "into";
+    else if (kind === "folder") pos = f < 0.25 ? "before" : f > 0.75 ? "after" : "into";
+    else pos = f < 0.5 ? "before" : "after";
+    if (pos === "into" && collId === src.id && (kind === "coll" ? false : id === node.id)) return null;
+    return { collId, id, pos };
+  }
+
+  function startDrag(e: React.PointerEvent, c: ApiCollectionRec, n: ApiNode) {
+    if (e.button !== 0 || renaming) return;
+    if ((e.target as HTMLElement).closest("button, input, select")) return;
+    dragCleanup.current?.();
+    const touch = e.pointerType !== "mouse";
+    const sx = e.clientX;
+    const sy = e.clientY;
+    const blocked = subtreeIds(n);
+    const label = n.name;
+    const method = n.type === "request" ? n.draft.method : undefined;
+    let active = false;
+    let over: Over | null = null;
+    let timer = 0;
+    const show = (x: number, y: number) => setDnd({ label, method, x, y, over });
+    const activate = () => {
+      active = true;
+      navigator.vibrate?.(10);
+      show(sx, sy);
+    };
+    if (touch) timer = window.setTimeout(activate, 350);
+    const autoScroll = (y: number) => {
+      const t = treeRef.current;
+      if (!t) return;
+      const r = t.getBoundingClientRect();
+      if (y < r.top + 28) t.scrollTop -= 10;
+      else if (y > r.bottom - 28) t.scrollTop += 10;
+    };
+    const onMove = (ev: PointerEvent) => {
+      if (!active) {
+        const dist = Math.hypot(ev.clientX - sx, ev.clientY - sy);
+        if (touch) {
+          if (dist > 8) cleanup(); // the finger is scrolling, not dragging
+          return;
+        }
+        if (dist < 5) return;
+        activate();
+      }
+      ev.preventDefault();
+      autoScroll(ev.clientY);
+      over = hitTest(ev.clientX, ev.clientY, c, n, blocked);
+      show(ev.clientX, ev.clientY);
+    };
+    // While dragging by touch, stop the list from scrolling under the finger.
+    const onTouchMove = (ev: TouchEvent) => {
+      if (active) ev.preventDefault();
+    };
+    const onUp = () => {
+      const target = active ? over : null;
+      if (active) suppressClickUntil.current = Date.now() + 400;
+      cleanup();
+      if (target) void moveNode(c, n, target);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") cleanup();
+    };
+    function cleanup() {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", cleanup);
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("keydown", onKey);
+      dragCleanup.current = null;
+      setDnd(null);
+    }
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", cleanup);
+    window.addEventListener("touchmove", onTouchMove, { passive: false });
+    window.addEventListener("keydown", onKey);
+    dragCleanup.current = cleanup;
+  }
+
+  async function moveNode(src: ApiCollectionRec, node: ApiNode, to: Over) {
+    const place = (items: ApiNode[]): ApiNode[] => {
+      if (to.pos === "into") return to.id === to.collId ? [...items, node] : insertNode(items, to.id, node);
+      const walk = (list: ApiNode[]): ApiNode[] =>
+        list.flatMap((x) =>
+          x.id === to.id ? (to.pos === "before" ? [node, x] : [x, node]) : x.type === "folder" ? [{ ...x, items: walk(x.items) }] : [x],
+        );
+      return walk(items);
+    };
+    const removed = mapTree(collData(src).items, (x) => (x.id === node.id ? null : x));
+    if (to.collId === src.id) {
+      await saveColl(src, place(removed));
+    } else {
+      const dst = collections.find((x) => x.id === to.collId);
+      if (!dst) return;
+      await api.apiCollectionSave({ ...dst, data: { ...collData(dst), items: place(collData(dst).items) }, updated_at: Date.now() });
+      await saveColl(src, removed);
+    }
+    if (to.pos === "into") setOpen((o) => ({ ...o, [to.id]: true }));
+  }
+
+  const dropCls = (collId: string, id: string) =>
+    dnd?.over && dnd.over.collId === collId && dnd.over.id === id ? " drop-" + dnd.over.pos : "";
+  const dndProps = (c: ApiCollectionRec, n: ApiNode | null) => ({
+    "data-dnd-coll": c.id,
+    "data-dnd-id": n ? n.id : c.id,
+    "data-dnd-kind": n ? n.type : "coll",
+    ...(n ? { onPointerDown: (e: React.PointerEvent) => startDrag(e, c, n) } : {}),
+  });
+
   const q = filter.trim().toLowerCase();
   const matches = (n: ApiNode): boolean =>
     !q ||
@@ -163,7 +301,7 @@ export function ApiSidebar({
         const isOpen = !!open[n.id] || !!q;
         return (
           <div key={n.id}>
-            <div className="api-tree-row" style={pad} onClick={() => toggle(n.id)}>
+            <div className={"api-tree-row" + dropCls(c.id, n.id)} style={pad} onClick={() => toggle(n.id)} {...dndProps(c, n)}>
               <Icon name={isOpen ? "chevronDown" : "chevronRight"} size={12} />
               <Icon name="folder" size={13} />
               {renaming === n.id ? (
@@ -211,8 +349,9 @@ export function ApiSidebar({
       return (
         <div
           key={n.id}
-          className={"api-tree-row req" + (activeId === n.id ? " on" : "")}
+          className={"api-tree-row req" + (activeId === n.id ? " on" : "") + dropCls(c.id, n.id)}
           style={pad}
+          {...dndProps(c, n)}
           onClick={() => onOpen(n)}
           title={redactEndpoint(n.draft.url)}
         >
@@ -294,7 +433,19 @@ export function ApiSidebar({
               </button>
             )}
           </div>
-          <div className="api-tree">
+          <div
+            className={"api-tree" + (dnd ? " dragging" : "")}
+            ref={treeRef}
+            onClickCapture={(e) => {
+              if (Date.now() < suppressClickUntil.current) e.stopPropagation();
+            }}
+          >
+            {dnd && (
+              <div className="api-drag-ghost" style={{ left: dnd.x + 12, top: dnd.y + 8 }}>
+                {dnd.method ? <MethodTag m={dnd.method} /> : <Icon name="folder" size={12} />}
+                <span>{maskText(dnd.label)}</span>
+              </div>
+            )}
             {collections.length === 0 && (
               <p className="empty">No collections yet. Create one with +, or save the current request (⌘S).</p>
             )}
@@ -303,7 +454,8 @@ export function ApiSidebar({
               return (
                 <div key={c.id}>
                   <div
-                    className="api-tree-row coll"
+                    className={"api-tree-row coll" + dropCls(c.id, c.id)}
+                    {...dndProps(c, null)}
                     onClick={() => (scoped ? setOpen((o) => ({ ...o, [c.id]: !isOpen })) : toggle(c.id))}
                   >
                     <Icon name={isOpen ? "chevronDown" : "chevronRight"} size={12} />
