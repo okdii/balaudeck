@@ -236,7 +236,6 @@ const NEW_PANE_ITEMS: NewPaneItem[] = [
   { key: "tunnel", label: "Tunnel", icon: KIND_META.tunnel.icon, color: connColor("tunnel"), kind: "tunnel" },
   { key: "db", label: "Database", icon: KIND_META.db.icon, color: connColor("db"), kind: "db", dbEngine: "mysql" },
   { key: "s3", label: "Object storage", icon: "bucket", color: DB_ENGINES.s3.color, kind: "db", dbEngine: "s3" },
-  { key: "api", label: "HTTP API", icon: KIND_META.api.icon, color: "#db2777", kind: "api" },
 ];
 
 /** A short tab/pane title for a note: its title, else its first line, capped. */
