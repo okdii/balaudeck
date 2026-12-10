@@ -10241,3 +10241,240 @@ button.ghost.on {
   gap: 4px;
   white-space: nowrap;
 }
+/* ---- HTTP API: collections sidebar, environments, extract ---- */
+.api-layout {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  gap: 10px;
+}
+.api-layout > .api-pane {
+  flex: 1;
+  min-width: 0;
+}
+.api-side {
+  width: 250px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-right: 1px solid var(--border);
+  padding-right: 8px;
+  min-height: 0;
+}
+.api-side-tabs {
+  align-self: stretch;
+}
+.api-side-tabs button {
+  flex: 1;
+}
+.api-side-tools {
+  display: flex;
+  gap: 4px;
+}
+.api-side-tools input {
+  flex: 1;
+  min-width: 0;
+}
+.api-tree {
+  flex: 1;
+  overflow: auto;
+  min-height: 0;
+  font-size: 12.5px;
+}
+.api-tree .empty {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 8px;
+}
+.api-tree-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  cursor: pointer;
+  color: var(--text);
+  min-height: 26px;
+}
+.api-tree-row:hover {
+  background: var(--hover, rgba(127, 127, 127, 0.1));
+}
+.api-tree-row.on {
+  background: var(--teal-soft);
+}
+.api-tree-row.coll {
+  font-weight: 600;
+}
+.api-tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.api-tree-acts {
+  display: none;
+  gap: 1px;
+}
+.api-tree-row:hover .api-tree-acts {
+  display: inline-flex;
+}
+.api-tree-acts .icon {
+  padding: 2px;
+}
+.api-rename {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  padding: 1px 4px;
+}
+.api-mtag {
+  font-size: 9.5px;
+  font-weight: 700;
+  width: 34px;
+  flex-shrink: 0;
+  font-family: var(--mono, monospace);
+}
+.api-mtag.m-get { color: #16a34a; }
+.api-mtag.m-post { color: #d97706; }
+.api-mtag.m-put { color: #2563eb; }
+.api-mtag.m-patch { color: #7c3aed; }
+.api-mtag.m-delete { color: #dc2626; }
+.api-mtag.m-head,
+.api-mtag.m-options { color: var(--muted); }
+.api-hstatus {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-family: var(--mono, monospace);
+}
+.api-hstatus.s2 { color: #16a34a; }
+.api-hstatus.s3 { color: #2563eb; }
+.api-hstatus.s4 { color: #d97706; }
+.api-hstatus.s5,
+.api-hstatus.err { color: #dc2626; }
+.api-hclear {
+  margin: 8px auto;
+  display: block;
+}
+.api-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+.api-crumbs .icon.on {
+  color: var(--teal-dark);
+}
+.api-crumb-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.api-crumb-dim {
+  color: var(--muted);
+}
+.api-dirty {
+  color: var(--teal-dark);
+  font-weight: 700;
+}
+.api-env {
+  max-width: 180px;
+  font-size: 12px;
+}
+.api-crumbs button.small {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.api-extracted {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.api-chip.bad {
+  border-color: #dc2626;
+  color: #dc2626;
+}
+.api-env-modal {
+  width: min(680px, 94vw);
+}
+.api-env-pick {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.api-env-pick > * {
+  flex: 1;
+  min-width: 0;
+}
+.api-env-vars {
+  max-height: 50vh;
+  overflow: auto;
+}
+.api-env-row {
+  grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1.6fr) auto auto;
+}
+.api-env-row.off input:not([type="checkbox"]) {
+  opacity: 0.5;
+}
+.api-secret {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.api-form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+}
+@media (max-width: 760px) {
+  .api-layout.side-open > .api-side {
+    position: absolute;
+    z-index: 5;
+    background: var(--bg);
+    height: 100%;
+    width: min(280px, 80vw);
+    box-shadow: 4px 0 16px rgba(0, 0, 0, 0.2);
+  }
+  .api-layout {
+    position: relative;
+  }
+  .api-tree-acts {
+    display: inline-flex;
+  }
+  .api-env {
+    max-width: 120px;
+  }
+}
+.modal label.api-secret {
+  flex-direction: row;
+  align-items: center;
+  gap: 3px;
+}
+.modal .api-kv-row input[type="checkbox"] {
+  width: auto;
+  height: auto;
+  flex: none;
+  margin: 0;
+}
+.modal .api-kv-row input:not([type="checkbox"]) {
+  min-width: 0;
+}
+.settings-hint svg {
+  display: inline;
+  vertical-align: -2px;
+}
+@media (max-width: 760px) {
+  .api-env-pick {
+    flex-direction: column;
+  }
+}

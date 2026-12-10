@@ -249,6 +249,50 @@ pub struct ProfileStore {
     pub queries: Vec<SavedQuery>,
     #[serde(default)]
     pub notes: Vec<Note>,
+    /// HTTP API pane: saved request collections (folder/request tree in `data`).
+    #[serde(default)]
+    pub api_collections: Vec<ApiCollection>,
+    /// HTTP API pane: environments of `{{variables}}`. Secret values live in
+    /// the keychain (`apienv:<env id>:<key>`), never in this file.
+    #[serde(default)]
+    pub api_envs: Vec<ApiEnv>,
+}
+
+/// A saved HTTP request collection. The tree of folders/requests is owned by
+/// the frontend (`data`), so its shape can grow without a backend change.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ApiCollection {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub data: serde_json::Value,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ApiVar {
+    pub key: String,
+    /// Plain value; always empty for a secret var (that's in the keychain).
+    #[serde(default)]
+    pub value: String,
+    #[serde(default)]
+    pub secret: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct ApiEnv {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub vars: Vec<ApiVar>,
 }
 
 /// A saved SQL snippet, scoped to a DB profile + database.
@@ -1073,6 +1117,123 @@ pub fn note_save(app: AppHandle, mut note: Note) -> Result<Note, String> {
 }
 
 #[tauri::command]
+pub fn api_collection_save(app: AppHandle, mut collection: ApiCollection) -> Result<ApiCollection, String> {
+    if collection.id.is_empty() {
+        collection.id = uuid::Uuid::new_v4().to_string();
+    }
+    let mut store = read_store(&app)?;
+    if let Some(existing) = store.api_collections.iter_mut().find(|c| c.id == collection.id) {
+        *existing = collection.clone();
+    } else {
+        store.api_collections.push(collection.clone());
+    }
+    write_store(&app, &store)?;
+    Ok(collection)
+}
+
+#[tauri::command]
+pub fn api_collection_delete(app: AppHandle, id: String) -> Result<(), String> {
+    let mut store = read_store(&app)?;
+    store.api_collections.retain(|c| c.id != id);
+    write_store(&app, &store)
+}
+
+/// Upsert an environment. `secrets` maps a secret var's key to its new value
+/// (`""` clears it); secret vars missing from the map keep their stored value.
+/// Values of vars that are no longer secret (or were removed) leave the keychain.
+#[tauri::command]
+pub fn api_env_save(
+    app: AppHandle,
+    mut env: ApiEnv,
+    secrets: std::collections::HashMap<String, String>,
+) -> Result<ApiEnv, String> {
+    if env.id.is_empty() {
+        env.id = uuid::Uuid::new_v4().to_string();
+    }
+    let mut store = read_store(&app)?;
+    let old_secret_keys: Vec<String> = store
+        .api_envs
+        .iter()
+        .find(|e| e.id == env.id)
+        .map(|e| e.vars.iter().filter(|v| v.secret).map(|v| v.key.clone()).collect())
+        .unwrap_or_default();
+    for v in env.vars.iter_mut() {
+        if v.secret {
+            if let Some(val) = secrets.get(&v.key) {
+                set_secret("apienv", &env.id, &v.key, Some(val))?;
+            } else if !v.value.is_empty() {
+                // Was plain, now marked secret: move the value into the keychain.
+                set_secret("apienv", &env.id, &v.key, Some(&v.value))?;
+            }
+            v.value.clear();
+        }
+    }
+    for k in old_secret_keys {
+        if !env.vars.iter().any(|v| v.secret && v.key == k) {
+            let _ = set_secret("apienv", &env.id, &k, None);
+        }
+    }
+    if let Some(existing) = store.api_envs.iter_mut().find(|e| e.id == env.id) {
+        *existing = env.clone();
+    } else {
+        store.api_envs.push(env.clone());
+    }
+    write_store(&app, &store)?;
+    Ok(env)
+}
+
+#[tauri::command]
+pub fn api_env_delete(app: AppHandle, id: String) -> Result<(), String> {
+    let mut store = read_store(&app)?;
+    if let Some(env) = store.api_envs.iter().find(|e| e.id == id) {
+        for v in env.vars.iter().filter(|v| v.secret) {
+            let _ = set_secret("apienv", &id, &v.key, None);
+        }
+    }
+    store.api_envs.retain(|e| e.id != id);
+    write_store(&app, &store)
+}
+
+/// Set one variable (e.g. a value extracted from a response). Creates the var
+/// if missing; a secret var's value goes to the keychain.
+#[tauri::command]
+pub fn api_env_set_var(app: AppHandle, env_id: String, key: String, value: String) -> Result<(), String> {
+    let mut store = read_store(&app)?;
+    let env = store
+        .api_envs
+        .iter_mut()
+        .find(|e| e.id == env_id)
+        .ok_or("environment not found")?;
+    match env.vars.iter_mut().find(|v| v.key == key) {
+        Some(v) if v.secret => set_secret("apienv", &env_id, &key, Some(&value))?,
+        Some(v) => v.value = value,
+        None => env.vars.push(ApiVar { key, value, secret: false, enabled: true }),
+    }
+    write_store(&app, &store)
+}
+
+/// Resolved variables of an environment (secrets read from the keychain), for
+/// the Rust-side `{{var}}` substitution in `http_send`.
+pub fn api_env_values(app: &AppHandle, env_id: &str) -> Result<(String, std::collections::HashMap<String, String>), String> {
+    let store = read_store(app)?;
+    let env = store
+        .api_envs
+        .iter()
+        .find(|e| e.id == env_id)
+        .ok_or("environment not found")?;
+    let mut out = std::collections::HashMap::new();
+    for v in env.vars.iter().filter(|v| v.enabled && !v.key.is_empty()) {
+        let val = if v.secret {
+            get_secret("apienv", env_id, &v.key)?.unwrap_or_default()
+        } else {
+            v.value.clone()
+        };
+        out.insert(v.key.clone(), val);
+    }
+    Ok((env.name.clone(), out))
+}
+
+#[tauri::command]
 pub fn note_delete(app: AppHandle, id: String) -> Result<(), String> {
     let mut store = read_store(&app)?;
     store.notes.retain(|n| n.id != id);
@@ -1195,6 +1356,11 @@ fn secret_accounts(store: &ProfileStore) -> Vec<String> {
             a.push(keychain_account("ssh", &jump_owner(&p.id), s));
         }
     }
+    for e in &store.api_envs {
+        for v in e.vars.iter().filter(|v| v.secret) {
+            a.push(keychain_account("apienv", &e.id, &v.key));
+        }
+    }
     a.sort();
     a.dedup();
     a
@@ -1217,6 +1383,8 @@ pub struct ImportSummary {
     pub folders: usize,
     pub queries: usize,
     pub notes: usize,
+    /// API collections + environments.
+    pub api: usize,
     pub secrets: usize,
 }
 
@@ -1359,6 +1527,8 @@ pub fn connections_import(
     sum.folders = upsert(&mut store.folders, incoming.store.folders, |f| &f.id);
     sum.queries = upsert(&mut store.queries, incoming.store.queries, |q| &q.id);
     sum.notes = upsert(&mut store.notes, incoming.store.notes, |n| &n.id);
+    sum.api = upsert(&mut store.api_collections, incoming.store.api_collections, |c| &c.id)
+        + upsert(&mut store.api_envs, incoming.store.api_envs, |e| &e.id);
     prune_dangling(&mut store);
     write_store(&app, &store)?;
     // Count only the secrets that actually landed, so a keychain failure shows

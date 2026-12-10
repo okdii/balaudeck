@@ -1632,7 +1632,15 @@ function App() {
               );
             })()}
           {p.kind === "note" && <NotePane note={noteForPane ?? undefined} onSave={saveNote} />}
-          {p.kind === "api" && <ApiPanel paneId={p.id} onTitle={(t) => setPaneTitle(p.id, t)} />}
+          {p.kind === "api" && (
+            <ApiPanel
+              paneId={p.id}
+              onTitle={(t) => setPaneTitle(p.id, t)}
+              collections={store.api_collections ?? []}
+              envs={store.api_envs ?? []}
+              onStoreChanged={reload}
+            />
+          )}
           {p.kind === "erd" &&
             (() => {
               const r = erdReqs.current.get(p.erdKey ?? "");

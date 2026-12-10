@@ -245,9 +245,103 @@ fn describe_error(e: reqwest::Error) -> String {
     msg
 }
 
-/// Send one request. `id` lets `http_cancel` abort it mid-flight.
+/// Replace `{{name}}` with its value. Built-ins: `{{$timestamp}}` (unix secs),
+/// `{{$timestampMs}}`, `{{$guid}}`, `{{$randomInt}}` (0–999). Unknown names
+/// are collected into `missing` and left as-is.
+fn subst(text: &str, vars: &HashMap<String, String>, missing: &mut Vec<String>) -> String {
+    if !text.contains("{{") {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let name = after[..end].trim();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let val = match name {
+            "$timestamp" => Some(now.as_secs().to_string()),
+            "$timestampMs" => Some(now.as_millis().to_string()),
+            "$guid" => Some(uuid::Uuid::new_v4().to_string()),
+            "$randomInt" => Some((now.subsec_nanos() % 1000).to_string()),
+            _ => vars.get(name).cloned(),
+        };
+        match val {
+            Some(v) => out.push_str(&v),
+            None => {
+                if !missing.iter().any(|m| m == name) {
+                    missing.push(name.to_string());
+                }
+                out.push_str(&rest[start..start + 2 + end + 2]);
+            }
+        }
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Apply `subst` to every user-editable part of the request.
+fn resolve(mut r: HttpRequest, vars: &HashMap<String, String>) -> (HttpRequest, Vec<String>) {
+    let mut m = Vec::new();
+    r.url = subst(&r.url, vars, &mut m);
+    for kv in r.params.iter_mut().chain(r.headers.iter_mut()).filter(|kv| kv.enabled) {
+        kv.key = subst(&kv.key, vars, &mut m);
+        kv.value = subst(&kv.value, vars, &mut m);
+    }
+    r.body = match r.body {
+        HttpBody::Raw { text, content_type } => HttpBody::Raw { text: subst(&text, vars, &mut m), content_type },
+        HttpBody::Form { mut fields } => {
+            for f in fields.iter_mut().filter(|f| f.enabled) {
+                f.key = subst(&f.key, vars, &mut m);
+                f.value = subst(&f.value, vars, &mut m);
+            }
+            HttpBody::Form { fields }
+        }
+        HttpBody::Multipart { mut fields } => {
+            for f in fields.iter_mut().filter(|f| f.enabled) {
+                f.key = subst(&f.key, vars, &mut m);
+                f.value = subst(&f.value, vars, &mut m);
+            }
+            HttpBody::Multipart { fields }
+        }
+        HttpBody::Binary { path } => HttpBody::Binary { path: subst(&path, vars, &mut m) },
+        b => b,
+    };
+    (r, m)
+}
+
+/// Send one request. `id` lets `http_cancel` abort it mid-flight. With
+/// `env_id`, `{{variables}}` are filled from that environment here in Rust, so
+/// secret values (read from the keychain) never reach the webview.
 #[tauri::command]
-pub async fn http_send(id: String, request: HttpRequest) -> Result<HttpResponse, String> {
+pub async fn http_send(
+    app: tauri::AppHandle,
+    id: String,
+    request: HttpRequest,
+    env_id: Option<String>,
+) -> Result<HttpResponse, String> {
+    let (env_name, vars) = match env_id.as_deref().filter(|e| !e.is_empty()) {
+        Some(e) => crate::profiles::api_env_values(&app, e)?,
+        None => (String::new(), HashMap::new()),
+    };
+    let (request, missing) = resolve(request, &vars);
+    if !missing.is_empty() {
+        let names = missing.iter().map(|n| format!("{{{{{n}}}}}")).collect::<Vec<_>>().join(", ");
+        return Err(if env_name.is_empty() {
+            format!("Undefined variable {names} — pick an environment that defines it")
+        } else {
+            format!("Undefined variable {names} in environment \"{env_name}\"")
+        });
+    }
+    send_cancellable(id, request).await
+}
+
+async fn send_cancellable(id: String, request: HttpRequest) -> Result<HttpResponse, String> {
     let (tx, rx) = oneshot::channel();
     INFLIGHT.lock().unwrap().insert(id.clone(), tx);
     let _guard = Inflight(id);
@@ -270,6 +364,32 @@ mod tests {
 
     fn kv(k: &str, v: &str, on: bool) -> KeyValue {
         KeyValue { key: k.into(), value: v.into(), enabled: on }
+    }
+
+    #[test]
+    fn variables() {
+        let vars: HashMap<String, String> =
+            [("base".to_string(), "https://x.test".to_string()), ("tok".to_string(), "abc".to_string())].into();
+        let req = HttpRequest {
+            method: "GET".into(),
+            url: "{{base}}/v1/{{ id }}".into(),
+            params: vec![kv("t", "{{$timestamp}}", true), kv("off", "{{nope_disabled}}", false)],
+            headers: vec![kv("Authorization", "Bearer {{tok}}", true)],
+            body: HttpBody::Raw { text: "{\"a\":\"{{tok}}\"} {{".into(), content_type: String::new() },
+            timeout_secs: 0,
+            follow_redirects: true,
+            insecure: false,
+        };
+        let (r, missing) = resolve(req, &vars);
+        assert_eq!(r.url, "https://x.test/v1/{{ id }}");
+        assert_eq!(missing, vec!["id".to_string()]);
+        assert_eq!(r.headers[0].value, "Bearer abc");
+        assert!(r.params[0].value.chars().all(|c| c.is_ascii_digit()));
+        assert_eq!(r.params[1].value, "{{nope_disabled}}", "disabled rows untouched");
+        match r.body {
+            HttpBody::Raw { text, .. } => assert_eq!(text, "{\"a\":\"abc\"} {{"),
+            _ => panic!(),
+        }
     }
 
     #[test]
@@ -308,7 +428,7 @@ mod tests {
             }
         });
 
-        let r = http_send(
+        let r = send_cancellable(
             "t1".into(),
             HttpRequest {
                 method: "post".into(),
@@ -327,7 +447,7 @@ mod tests {
         assert!(r.body_text.as_deref().unwrap().contains("POST /items?q=1 HTTP/1.1"));
         assert!(r.headers.iter().any(|(k, v)| k == "x-seen-auth" && v == "true"));
 
-        let slow = tokio::spawn(http_send(
+        let slow = tokio::spawn(send_cancellable(
             "t2".into(),
             HttpRequest {
                 method: "GET".into(),

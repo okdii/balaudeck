@@ -33,6 +33,15 @@ const RAW_TYPES: Partial<Record<BodyMode, string>> = {
   xml: "application/xml",
 };
 
+/** After a response: store a value from it into an environment variable. */
+export interface ExtractRule {
+  enabled: boolean;
+  /** Variable to set. */
+  key: string;
+  /** JSONPath into the JSON body (`$.access_token`) or `header:Name`. */
+  value: string;
+}
+
 export interface ApiDraft {
   method: string;
   url: string;
@@ -46,6 +55,11 @@ export interface ApiDraft {
   timeoutSecs: number;
   followRedirects: boolean;
   insecure: boolean;
+  extracts: ExtractRule[];
+  /** Environment whose `{{variables}}` fill this request (pane-level choice). */
+  envId?: string;
+  /** The saved collection request this draft was opened from. */
+  savedId?: string;
 }
 
 export function emptyDraft(): ApiDraft {
@@ -62,7 +76,15 @@ export function emptyDraft(): ApiDraft {
     timeoutSecs: 30,
     followRedirects: true,
     insecure: false,
+    extracts: [],
   };
+}
+
+/** The request itself, without pane-level state — what a collection stores
+ *  and what "unsaved changes" compares. */
+export function requestPart(d: ApiDraft): ApiDraft {
+  const { envId: _e, savedId: _s, ...rest } = d;
+  return { ...emptyDraft(), ...rest };
 }
 
 export interface ApiResponse {
@@ -111,7 +133,8 @@ function toWire(d: ApiDraft) {
   };
 }
 
-export const httpSend = (id: string, d: ApiDraft) => invoke<ApiResponse>("http_send", { id, request: toWire(d) });
+export const httpSend = (id: string, d: ApiDraft) =>
+  invoke<ApiResponse>("http_send", { id, request: toWire(d), envId: d.envId || null });
 export const httpCancel = (id: string) => invoke<void>("http_cancel", { id });
 
 /** Split a pasted URL's query string out into param rows (decoded, `+` = space),

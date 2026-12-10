@@ -9,6 +9,23 @@ import { xml } from "@codemirror/lang-xml";
 import { html } from "@codemirror/lang-html";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Icon, Spinner } from "./Icon";
+import { api } from "./api";
+import { ApiSidebar } from "./ApiSidebar";
+import { ApiEnvModal } from "./ApiEnvModal";
+import type { ApiCollectionRec, ApiEnv } from "./types";
+import {
+  collData,
+  extractValue,
+  findRequest,
+  folderList,
+  insertNode,
+  loadHistory,
+  mapTree,
+  newId,
+  pushHistory,
+  type ApiRequestNode,
+  type HistoryEntry,
+} from "./apiStore";
 import { isDark } from "./settings";
 import { maskText } from "./privacy";
 import {
@@ -19,6 +36,7 @@ import {
   httpCancel,
   httpSend,
   parseSetCookies,
+  requestPart,
   splitQuery,
   statusClass,
   stripSecrets,
@@ -41,7 +59,7 @@ function loadDraft(paneId: string): ApiDraft {
   return emptyDraft();
 }
 
-type ReqTab = "params" | "headers" | "body" | "settings";
+type ReqTab = "params" | "headers" | "body" | "extract" | "settings";
 type ResTab = "body" | "headers" | "cookies";
 
 /** Editable key/value rows with an always-present blank row at the end. */
@@ -143,7 +161,20 @@ function prettyBody(res: ApiResponse, contentType: string): { text: string; lang
   return { text, lang: null };
 }
 
-export function ApiPanel({ paneId, onTitle }: { paneId: string; onTitle?: (t: string) => void }) {
+export function ApiPanel({
+  paneId,
+  onTitle,
+  collections,
+  envs,
+  onStoreChanged,
+}: {
+  paneId: string;
+  onTitle?: (t: string) => void;
+  collections: ApiCollectionRec[];
+  envs: ApiEnv[];
+  /** Reload the profile store after a collection/environment change. */
+  onStoreChanged: () => Promise<void> | void;
+}) {
   const [d, setD] = useState<ApiDraft>(() => loadDraft(paneId));
   const [reqTab, setReqTab] = useState<ReqTab>("params");
   const [resTab, setResTab] = useState<ResTab>("body");
@@ -152,6 +183,16 @@ export function ApiPanel({ paneId, onTitle }: { paneId: string; onTitle?: (t: st
   const [error, setError] = useState("");
   const [sending, setSending] = useState<string | null>(null);
   const sendRef = useRef<() => void>(() => {});
+  const saveRef = useRef<() => void>(() => {});
+  const [sideOpen, setSideOpen] = useState(() => window.innerWidth > 760);
+  const [history, setHistory] = useState<HistoryEntry[]>(loadHistory);
+  const [envModal, setEnvModal] = useState(false);
+  const [saveAs, setSaveAs] = useState<{ name: string; collId: string; folderId: string } | null>(null);
+  const [extracted, setExtracted] = useState<{ key: string; ok: boolean; note: string }[]>([]);
+
+  const saved = d.savedId ? findRequest(collections, d.savedId) : null;
+  const dirty = !!saved && JSON.stringify(requestPart(saved.node.draft)) !== JSON.stringify(requestPart(d));
+  const env = envs.find((e) => e.id === d.envId) ?? null;
 
   const update = (patch: Partial<ApiDraft>) => setD((p) => ({ ...p, ...patch }));
 
@@ -191,17 +232,96 @@ export function ApiPanel({ paneId, onTitle }: { paneId: string; onTitle?: (t: st
     const id = crypto.randomUUID();
     setSending(id);
     setError("");
+    setExtracted([]);
     try {
       const r = await httpSend(id, d);
       setRes(r);
+      setHistory(pushHistory({ method: d.method, url: d.url, status: r.status, ms: r.time_ms, draft: d }));
+      await runExtracts(r);
     } catch (e) {
       setRes(null);
       setError(String(e));
+      setHistory(pushHistory({ method: d.method, url: d.url, status: null, ms: null, draft: d }));
     } finally {
       setSending(null);
     }
   }
   sendRef.current = send;
+
+  async function runExtracts(r: ApiResponse) {
+    const rules = d.extracts.filter((x) => x.enabled && x.key.trim() && x.value.trim());
+    if (!rules.length) return;
+    if (!d.envId) {
+      setExtracted(rules.map((x) => ({ key: x.key, ok: false, note: "pick an environment to store it" })));
+      return;
+    }
+    const out: { key: string; ok: boolean; note: string }[] = [];
+    for (const x of rules) {
+      const v = extractValue(x.value, r.body_text, r.headers);
+      if (v === undefined) {
+        out.push({ key: x.key, ok: false, note: `${x.value} not found` });
+        continue;
+      }
+      try {
+        await api.apiEnvSetVar(d.envId, x.key.trim(), v);
+        out.push({ key: x.key, ok: true, note: v.length > 40 ? `${v.slice(0, 40)}…` : v });
+      } catch (e) {
+        out.push({ key: x.key, ok: false, note: String(e) });
+      }
+    }
+    setExtracted(out);
+    await onStoreChanged();
+  }
+
+  /** Open a saved request (or history entry) in this pane. */
+  async function openDraft(next: ApiDraft, savedId?: string) {
+    if (dirty && !(await confirmDiscard())) return;
+    setD({ ...emptyDraft(), ...next, envId: d.envId, savedId });
+    setRes(null);
+    setError("");
+    setExtracted([]);
+  }
+  async function confirmDiscard() {
+    const { confirm } = await import("@tauri-apps/plugin-dialog");
+    return confirm("Discard unsaved changes to this request?", { kind: "warning" });
+  }
+
+  async function save() {
+    if (saved) {
+      const items = mapTree(collData(saved.coll).items, (n) =>
+        n.id === saved.node.id && n.type === "request" ? { ...n, draft: requestPart(d) } : n,
+      );
+      await api.apiCollectionSave({ ...saved.coll, data: { ...collData(saved.coll), items }, updated_at: Date.now() });
+      await onStoreChanged();
+      return;
+    }
+    openSaveAs();
+  }
+  saveRef.current = save;
+
+  function openSaveAs() {
+    let name = "New request";
+    try {
+      const u = new URL(d.url.includes("://") ? d.url : `http://${d.url}`);
+      name = `${d.method} ${u.pathname.split("/").filter(Boolean).pop() ?? u.host}`;
+    } catch {
+      /* keep default */
+    }
+    setSaveAs({ name, collId: collections[0]?.id ?? "__new", folderId: "" });
+  }
+
+  async function doSaveAs() {
+    if (!saveAs) return;
+    let coll = collections.find((c) => c.id === saveAs.collId);
+    if (!coll) coll = await api.apiCollectionSave({ id: "", name: "My collection", data: { items: [] }, updated_at: Date.now() });
+    const node: ApiRequestNode = { type: "request", id: newId(), name: saveAs.name.trim() || "Untitled", draft: requestPart(d) };
+    const items = insertNode(collData(coll).items, saveAs.folderId || null, node);
+    await api.apiCollectionSave({ ...coll, data: { ...collData(coll), items }, updated_at: Date.now() });
+    update({ savedId: node.id });
+    setSaveAs(null);
+    setSideOpen(true);
+    await onStoreChanged();
+  }
 
   // ⌘/Ctrl+Enter sends from anywhere in the pane.
   const rootRef = useRef<HTMLDivElement>(null);
@@ -212,6 +332,10 @@ export function ApiPanel({ paneId, onTitle }: { paneId: string; onTitle?: (t: st
       if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
         e.preventDefault();
         sendRef.current();
+      }
+      if (e.key.toLowerCase() === "s" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        saveRef.current();
       }
     };
     el.addEventListener("keydown", onKey);
@@ -240,7 +364,68 @@ export function ApiPanel({ paneId, onTitle }: { paneId: string; onTitle?: (t: st
     pretty && shown?.lang === "json" ? [json()] : pretty && shown?.lang === "xml" ? [xml()] : pretty && shown?.lang === "html" ? [html()] : [];
 
   return (
-    <div className="api-pane" ref={rootRef}>
+    <div className={"api-layout" + (sideOpen ? " side-open" : "")} ref={rootRef}>
+      {sideOpen && (
+        <ApiSidebar
+          collections={collections}
+          history={history}
+          activeId={d.savedId}
+          onOpen={(n) => {
+            void openDraft(n.draft, n.id);
+            if (window.innerWidth <= 760) setSideOpen(false);
+          }}
+          onOpenHistory={(h) => {
+            void openDraft(h.draft);
+            if (window.innerWidth <= 760) setSideOpen(false);
+          }}
+          onHistoryCleared={() => setHistory([])}
+          onChanged={onStoreChanged}
+        />
+      )}
+    <div className="api-pane">
+      <div className="api-crumbs">
+        <button className={"icon" + (sideOpen ? " on" : "")} title="Collections & history" onClick={() => setSideOpen(!sideOpen)}>
+          <Icon name="menu" size={14} />
+        </button>
+        <span className="api-crumb-path">
+          {saved ? (
+            <>
+              {[saved.coll.name, ...saved.path].map((p, i) => (
+                <span key={i} className="api-crumb-dim">
+                  {maskText(p)} /{" "}
+                </span>
+              ))}
+              {maskText(saved.node.name)}
+              {dirty && <span className="api-dirty" title="Unsaved changes"> •</span>}
+            </>
+          ) : (
+            <span className="api-crumb-dim">Unsaved request</span>
+          )}
+        </span>
+        <select
+          className="api-env"
+          value={d.envId ?? ""}
+          onChange={(e) => (e.target.value === "__manage" ? setEnvModal(true) : update({ envId: e.target.value || undefined }))}
+          aria-label="Environment"
+          title="Environment for {{variables}}"
+        >
+          <option value="">No environment</option>
+          {envs.map((e) => (
+            <option key={e.id} value={e.id}>
+              {e.name}
+            </option>
+          ))}
+          <option value="__manage">Manage environments…</option>
+        </select>
+        <button className="ghost small" onClick={save} title="Save (⌘S)">
+          <Icon name="save" size={13} /> {saved ? "Save" : "Save…"}
+        </button>
+        {saved && (
+          <button className="ghost small" onClick={openSaveAs} title="Save a copy">
+            Save as…
+          </button>
+        )}
+      </div>
       <div className="api-urlbar">
         <select
           className={"api-method m-" + d.method.toLowerCase()}
@@ -287,6 +472,7 @@ export function ApiPanel({ paneId, onTitle }: { paneId: string; onTitle?: (t: st
             ["params", `Params${count(d.params) ? ` ${count(d.params)}` : ""}`],
             ["headers", `Headers${count(d.headers) ? ` ${count(d.headers)}` : ""}`],
             ["body", `Body${d.bodyMode !== "none" ? " •" : ""}`],
+            ["extract", `Extract${d.extracts.filter((x) => x.enabled && x.key).length ? ` ${d.extracts.filter((x) => x.enabled && x.key).length}` : ""}`],
             ["settings", "Settings"],
           ] as [ReqTab, string][]
         ).map(([id, label]) => (
@@ -370,6 +556,28 @@ export function ApiPanel({ paneId, onTitle }: { paneId: string; onTitle?: (t: st
             {d.bodyMode === "none" && <p className="settings-hint">This request has no body.</p>}
           </>
         )}
+        {reqTab === "extract" && (
+          <>
+            <KvTable
+              rows={d.extracts}
+              onChange={(extracts) => update({ extracts })}
+              keyHint="variable"
+              valueHint="$.access_token  or  header:X-Request-Id"
+            />
+            <p className="settings-hint">
+              After each response, store a value into the selected environment
+              {env ? (
+                <>
+                  {" "}(<b>{maskText(env.name)}</b>)
+                </>
+              ) : (
+                " (pick one above)"
+              )}
+              , then use it as <code>{"{{variable}}"}</code> in other requests. JSONPath like{" "}
+              <code>$.data.items[0].id</code>, or <code>header:Name</code> for a response header.
+            </p>
+          </>
+        )}
         {reqTab === "settings" && (
           <div className="api-settings">
             <label>
@@ -408,6 +616,15 @@ export function ApiPanel({ paneId, onTitle }: { paneId: string; onTitle?: (t: st
         )}
         {res && (
           <>
+            {extracted.length > 0 && (
+              <div className="api-extracted">
+                {extracted.map((x, i) => (
+                  <span key={i} className={"api-chip" + (x.ok ? " on" : " bad")} title={x.note}>
+                    {x.ok ? "✓" : "✗"} {x.key} {x.ok ? "set" : `— ${x.note}`}
+                  </span>
+                ))}
+              </div>
+            )}
             <div className="api-res-meta">
               <span className={"api-status " + statusClass(res.status)}>
                 {res.status} {res.status_text}
@@ -505,6 +722,70 @@ export function ApiPanel({ paneId, onTitle }: { paneId: string; onTitle?: (t: st
           </>
         )}
       </div>
+    </div>
+      {envModal && (
+        <ApiEnvModal
+          envs={envs}
+          initialId={d.envId}
+          onClose={() => setEnvModal(false)}
+          onChanged={async (selectId) => {
+            await onStoreChanged();
+            if (selectId) update({ envId: selectId });
+          }}
+        />
+      )}
+      {saveAs && (
+        <div className="pane-overlay" onClick={() => setSaveAs(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>Save request</h3>
+            <label className="api-form-row">
+              Name
+              <input autoFocus value={saveAs.name} onChange={(e) => setSaveAs({ ...saveAs, name: e.target.value })} />
+            </label>
+            <label className="api-form-row">
+              Collection
+              <select value={saveAs.collId} onChange={(e) => setSaveAs({ ...saveAs, collId: e.target.value, folderId: "" })}>
+                {collections.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+                <option value="__new">+ New collection</option>
+              </select>
+            </label>
+            {(() => {
+              const c = collections.find((x) => x.id === saveAs.collId);
+              const folders = c ? folderList(collData(c).items) : [];
+              return folders.length ? (
+                <label className="api-form-row">
+                  Folder
+                  <select value={saveAs.folderId} onChange={(e) => setSaveAs({ ...saveAs, folderId: e.target.value })}>
+                    <option value="">(top level)</option>
+                    {folders.map((f) => (
+                      <option key={f.id} value={f.id}>
+                        {"\u00a0\u00a0".repeat(f.depth)}
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null;
+            })()}
+            <p className="settings-hint">
+              Saved requests are stored with your connections (and in encrypted backups). Put tokens and passwords in
+              an environment's <Icon name="lock" size={11} /> secret variables instead of typing them here.
+            </p>
+            <div className="form-row end">
+              <button className="ghost" onClick={() => setSaveAs(null)}>
+                Cancel
+              </button>
+              <button onClick={doSaveAs}>
+                <Icon name="save" size={13} /> Save
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -474,7 +474,7 @@ export function SyncModal({
               <p className="sync-ok">
                 Imported: {summary.ssh} SSH · {summary.db} DB · {summary.sftp}{" "}
                 SFTP · {summary.tunnel} tunnel · {summary.folders} folders ·{" "}
-                {summary.queries} queries · {summary.notes} notes ·{" "}
+                {summary.queries} queries · {summary.notes} notes ·{summary.api ? ` ${summary.api} API collections/environments ·` : ""}{" "}
                 {summary.secrets} secrets.
               </p>
             )}

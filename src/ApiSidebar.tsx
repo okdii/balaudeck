@@ -1,0 +1,317 @@
+// Left rail of the HTTP API pane: saved collections (folders + requests) and
+// the recent-request history.
+
+import { useState } from "react";
+import { confirm } from "@tauri-apps/plugin-dialog";
+import { Icon } from "./Icon";
+import { api } from "./api";
+import { maskText } from "./privacy";
+import type { ApiCollectionRec } from "./types";
+import { emptyDraft, statusClass } from "./apiClient";
+import {
+  collData,
+  clearHistory,
+  insertNode,
+  mapTree,
+  newId,
+  type ApiNode,
+  type ApiRequestNode,
+  type HistoryEntry,
+} from "./apiStore";
+
+function MethodTag({ m }: { m: string }) {
+  return <span className={"api-mtag m-" + m.toLowerCase()}>{m === "DELETE" ? "DEL" : m}</span>;
+}
+
+/** Inline rename field: Enter/blur commits, Escape cancels. */
+function RenameInput({ value, onDone }: { value: string; onDone: (v: string | null) => void }) {
+  const [v, setV] = useState(value);
+  return (
+    <input
+      className="api-rename"
+      autoFocus
+      value={v}
+      onChange={(e) => setV(e.target.value)}
+      onBlur={() => onDone(v.trim() || null)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") onDone(v.trim() || null);
+        if (e.key === "Escape") onDone(null);
+      }}
+      onClick={(e) => e.stopPropagation()}
+    />
+  );
+}
+
+export function ApiSidebar({
+  collections,
+  history,
+  activeId,
+  onOpen,
+  onOpenHistory,
+  onHistoryCleared,
+  onChanged,
+  onRunCollection,
+}: {
+  collections: ApiCollectionRec[];
+  history: HistoryEntry[];
+  activeId?: string;
+  onOpen: (node: ApiRequestNode) => void;
+  onOpenHistory: (h: HistoryEntry) => void;
+  onHistoryCleared: () => void;
+  onChanged: () => Promise<void> | void;
+  /** Run every request in a collection/folder (collection runner). */
+  onRunCollection?: (coll: ApiCollectionRec, folderId: string | null) => void;
+}) {
+  const [tab, setTab] = useState<"collections" | "history">("collections");
+  const [open, setOpen] = useState<Record<string, boolean>>({});
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [filter, setFilter] = useState("");
+
+  const toggle = (id: string) => setOpen((o) => ({ ...o, [id]: !o[id] }));
+
+  async function saveColl(c: ApiCollectionRec, items: ApiNode[]) {
+    await api.apiCollectionSave({ ...c, data: { ...collData(c), items }, updated_at: Date.now() });
+    await onChanged();
+  }
+
+  async function newCollection() {
+    const c = await api.apiCollectionSave({ id: "", name: "New collection", data: { items: [] }, updated_at: Date.now() });
+    setOpen((o) => ({ ...o, [c.id]: true }));
+    setRenaming(c.id);
+    await onChanged();
+  }
+
+  async function addRequest(c: ApiCollectionRec, folderId: string | null) {
+    const node: ApiRequestNode = { type: "request", id: newId(), name: "New request", draft: emptyDraft() };
+    await saveColl(c, insertNode(collData(c).items, folderId, node));
+    setOpen((o) => ({ ...o, [c.id]: true, ...(folderId ? { [folderId]: true } : {}) }));
+    onOpen(node);
+    setRenaming(node.id);
+  }
+
+  async function addFolder(c: ApiCollectionRec, folderId: string | null) {
+    const id = newId();
+    await saveColl(c, insertNode(collData(c).items, folderId, { type: "folder", id, name: "New folder", items: [] }));
+    setOpen((o) => ({ ...o, [c.id]: true, [id]: true, ...(folderId ? { [folderId]: true } : {}) }));
+    setRenaming(id);
+  }
+
+  async function renameNode(c: ApiCollectionRec, id: string, name: string) {
+    await saveColl(c, mapTree(collData(c).items, (n) => (n.id === id ? { ...n, name } : n)));
+  }
+
+  async function deleteNode(c: ApiCollectionRec, n: ApiNode) {
+    const what = n.type === "folder" ? `folder "${n.name}" and everything in it` : `request "${n.name}"`;
+    if (!(await confirm(`Delete ${what}?`, { kind: "warning" }))) return;
+    await saveColl(c, mapTree(collData(c).items, (x) => (x.id === n.id ? null : x)));
+  }
+
+  async function duplicate(c: ApiCollectionRec, n: ApiRequestNode) {
+    const copy: ApiRequestNode = { ...n, id: newId(), name: `${n.name} copy` };
+    const items: ApiNode[] = [];
+    const place = (list: ApiNode[]): ApiNode[] =>
+      list.flatMap((x) => (x.id === n.id ? [x, copy] : x.type === "folder" ? [{ ...x, items: place(x.items) }] : [x]));
+    items.push(...place(collData(c).items));
+    await saveColl(c, items);
+  }
+
+  const q = filter.trim().toLowerCase();
+  const matches = (n: ApiNode): boolean =>
+    !q ||
+    n.name.toLowerCase().includes(q) ||
+    (n.type === "request" && n.draft.url.toLowerCase().includes(q)) ||
+    (n.type === "folder" && n.items.some(matches));
+
+  function renderNodes(c: ApiCollectionRec, items: ApiNode[], depth: number) {
+    return items.filter(matches).map((n) => {
+      const pad = { paddingLeft: 8 + depth * 14 };
+      if (n.type === "folder") {
+        const isOpen = !!open[n.id] || !!q;
+        return (
+          <div key={n.id}>
+            <div className="api-tree-row" style={pad} onClick={() => toggle(n.id)}>
+              <Icon name={isOpen ? "chevronDown" : "chevronRight"} size={12} />
+              <Icon name="folder" size={13} />
+              {renaming === n.id ? (
+                <RenameInput
+                  value={n.name}
+                  onDone={(v) => {
+                    setRenaming(null);
+                    if (v && v !== n.name) void renameNode(c, n.id, v);
+                  }}
+                />
+              ) : (
+                <span className="api-tree-name">{maskText(n.name)}</span>
+              )}
+              <span className="api-tree-acts" onClick={(e) => e.stopPropagation()}>
+                <button className="icon" title="New request here" onClick={() => addRequest(c, n.id)}>
+                  <Icon name="plus" size={12} />
+                </button>
+                <button className="icon" title="New folder here" onClick={() => addFolder(c, n.id)}>
+                  <Icon name="folder" size={12} />
+                </button>
+                {onRunCollection && (
+                  <button className="icon" title="Run folder" onClick={() => onRunCollection(c, n.id)}>
+                    <Icon name="play" size={12} />
+                  </button>
+                )}
+                <button className="icon" title="Rename" onClick={() => setRenaming(n.id)}>
+                  <Icon name="edit" size={12} />
+                </button>
+                <button className="icon" title="Delete" onClick={() => deleteNode(c, n)}>
+                  <Icon name="trash" size={12} />
+                </button>
+              </span>
+            </div>
+            {isOpen && renderNodes(c, n.items, depth + 1)}
+          </div>
+        );
+      }
+      return (
+        <div
+          key={n.id}
+          className={"api-tree-row req" + (activeId === n.id ? " on" : "")}
+          style={pad}
+          onClick={() => onOpen(n)}
+          title={n.draft.url}
+        >
+          <MethodTag m={n.draft.method} />
+          {renaming === n.id ? (
+            <RenameInput
+              value={n.name}
+              onDone={(v) => {
+                setRenaming(null);
+                if (v && v !== n.name) void renameNode(c, n.id, v);
+              }}
+            />
+          ) : (
+            <span className="api-tree-name">{maskText(n.name)}</span>
+          )}
+          <span className="api-tree-acts" onClick={(e) => e.stopPropagation()}>
+            <button className="icon" title="Rename" onClick={() => setRenaming(n.id)}>
+              <Icon name="edit" size={12} />
+            </button>
+            <button className="icon" title="Duplicate" onClick={() => duplicate(c, n)}>
+              <Icon name="copy" size={12} />
+            </button>
+            <button className="icon" title="Delete" onClick={() => deleteNode(c, n)}>
+              <Icon name="trash" size={12} />
+            </button>
+          </span>
+        </div>
+      );
+    });
+  }
+
+  return (
+    <div className="api-side">
+      <div className="seg api-side-tabs">
+        <button className={tab === "collections" ? "on" : ""} onClick={() => setTab("collections")}>
+          Collections
+        </button>
+        <button className={tab === "history" ? "on" : ""} onClick={() => setTab("history")}>
+          History
+        </button>
+      </div>
+      {tab === "collections" ? (
+        <>
+          <div className="api-side-tools">
+            <input
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Filter…"
+              spellCheck={false}
+              autoCapitalize="off"
+            />
+            <button className="icon" title="New collection" onClick={newCollection}>
+              <Icon name="plus" size={14} />
+            </button>
+          </div>
+          <div className="api-tree">
+            {collections.length === 0 && (
+              <p className="empty">No collections yet. Create one with +, or save the current request (⌘S).</p>
+            )}
+            {collections.map((c) => {
+              const isOpen = !!open[c.id] || !!q;
+              return (
+                <div key={c.id}>
+                  <div className="api-tree-row coll" onClick={() => toggle(c.id)}>
+                    <Icon name={isOpen ? "chevronDown" : "chevronRight"} size={12} />
+                    <Icon name="layers" size={13} />
+                    {renaming === c.id ? (
+                      <RenameInput
+                        value={c.name}
+                        onDone={(v) => {
+                          setRenaming(null);
+                          if (v && v !== c.name)
+                            void api.apiCollectionSave({ ...c, name: v, updated_at: Date.now() }).then(onChanged);
+                        }}
+                      />
+                    ) : (
+                      <span className="api-tree-name">{maskText(c.name)}</span>
+                    )}
+                    <span className="api-tree-acts" onClick={(e) => e.stopPropagation()}>
+                      <button className="icon" title="New request" onClick={() => addRequest(c, null)}>
+                        <Icon name="plus" size={12} />
+                      </button>
+                      <button className="icon" title="New folder" onClick={() => addFolder(c, null)}>
+                        <Icon name="folder" size={12} />
+                      </button>
+                      {onRunCollection && (
+                        <button className="icon" title="Run collection" onClick={() => onRunCollection(c, null)}>
+                          <Icon name="play" size={12} />
+                        </button>
+                      )}
+                      <button className="icon" title="Rename" onClick={() => setRenaming(c.id)}>
+                        <Icon name="edit" size={12} />
+                      </button>
+                      <button
+                        className="icon"
+                        title="Delete collection"
+                        onClick={async () => {
+                          if (await confirm(`Delete collection "${c.name}" and all its requests?`, { kind: "warning" })) {
+                            await api.apiCollectionDelete(c.id);
+                            await onChanged();
+                          }
+                        }}
+                      >
+                        <Icon name="trash" size={12} />
+                      </button>
+                    </span>
+                  </div>
+                  {isOpen && renderNodes(c, collData(c).items, 1)}
+                </div>
+              );
+            })}
+          </div>
+        </>
+      ) : (
+        <div className="api-tree">
+          {history.length === 0 && <p className="empty">Requests you send appear here.</p>}
+          {history.map((h) => (
+            <div key={h.id} className="api-tree-row req hist" onClick={() => onOpenHistory(h)} title={h.url}>
+              <MethodTag m={h.method} />
+              <span className="api-tree-name">{maskText(h.url.replace(/^https?:\/\//, ""))}</span>
+              {h.status !== null ? (
+                <span className={"api-hstatus " + statusClass(h.status)}>{h.status}</span>
+              ) : (
+                <span className="api-hstatus err">ERR</span>
+              )}
+            </div>
+          ))}
+          {history.length > 0 && (
+            <button
+              className="ghost small api-hclear"
+              onClick={() => {
+                clearHistory();
+                onHistoryCleared();
+              }}
+            >
+              Clear history
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

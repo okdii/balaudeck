@@ -355,6 +355,28 @@ export interface ProfileStore {
   folders: Folder[];
   queries: SavedQuery[];
   notes: Note[];
+  api_collections?: ApiCollectionRec[];
+  api_envs?: ApiEnv[];
+}
+
+/** HTTP API collection as stored; `data` holds the folder/request tree. */
+export interface ApiCollectionRec {
+  id: string;
+  name: string;
+  data: unknown;
+  updated_at?: number;
+}
+export interface ApiVar {
+  key: string;
+  /** Empty for secret vars — their value lives in the keychain. */
+  value: string;
+  secret: boolean;
+  enabled: boolean;
+}
+export interface ApiEnv {
+  id: string;
+  name: string;
+  vars: ApiVar[];
 }
 
 export interface ImportSummary {
@@ -365,6 +387,7 @@ export interface ImportSummary {
   folders: number;
   queries: number;
   notes: number;
+  api?: number;
   secrets: number;
 }
 

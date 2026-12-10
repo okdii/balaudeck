@@ -520,6 +520,15 @@ export const api = {
 
   noteSave: (note: Note) => invoke<Note>("note_save", { note }),
   noteDelete: (id: string) => invoke<void>("note_delete", { id }),
+  apiCollectionSave: (collection: import("./types").ApiCollectionRec) =>
+    invoke<import("./types").ApiCollectionRec>("api_collection_save", { collection }),
+  apiCollectionDelete: (id: string) => invoke<void>("api_collection_delete", { id }),
+  /** `secrets`: new values for secret vars (key → value, "" clears); omitted keys keep theirs. */
+  apiEnvSave: (env: import("./types").ApiEnv, secrets: Record<string, string>) =>
+    invoke<import("./types").ApiEnv>("api_env_save", { env, secrets }),
+  apiEnvDelete: (id: string) => invoke<void>("api_env_delete", { id }),
+  apiEnvSetVar: (envId: string, key: string, value: string) =>
+    invoke<void>("api_env_set_var", { envId, key, value }),
 
   dbImportFile: (
     params: {
