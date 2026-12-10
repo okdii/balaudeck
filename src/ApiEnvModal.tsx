@@ -1,6 +1,7 @@
 // Manage HTTP API environments: named sets of {{variables}}. Secret values are
 // written to the keychain and never shown again (only replaced or cleared).
 
+import { hasSecret } from "./privacy";
 import { useEffect, useState } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { Icon } from "./Icon";
@@ -140,6 +141,7 @@ export function ApiEnvModal({
                   />
                 ) : (
                   <input
+                    className={hasSecret(r.value, r.key) ? "pv-input" : undefined}
                     value={r.value}
                     placeholder="value"
                     onChange={(e) => set(i, { value: e.target.value })}

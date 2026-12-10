@@ -85,3 +85,96 @@ export function maskText(text: string): ReactNode {
   if (last < text.length) out.push(text.slice(last));
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// Secret detection (HTTP API pane). With privacy on, credential-looking tokens
+// blur wherever they're shown — URL, bodies, headers, responses — on top of
+// the user's own patterns. Only the token blurs; the rest stays readable.
+
+const KEY = String.raw`[\w.-]*(?:token|secret|passw(?:or)?d|pwd|api[_-]?key|apikey|signature|sig|session|cookie|credential|private[_-]?key|client_assertion|refresh|auth(?:orization)?|code_verifier)[\w.-]*`;
+// Keys about a secret rather than holding one: token_type, auth_url, expires_in…
+const NOT_KEY = String.raw`(?![\w.-]*(?:_type|_url|_uri|_endpoint|expires|_in|_at)["=:])`;
+const SECRET_SOURCES = [
+  // JWT / JWS
+  String.raw`\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]*`,
+  // Authorization schemes
+  String.raw`(?<=\b(?:Bearer|Basic|Token|Digest|OAuth)\s+)[A-Za-z0-9._~+/=!:-]{8,}`,
+  // JSON: "client_secret": "…"
+  String.raw`(?<="${NOT_KEY}${KEY}"\s*:\s*")[^"\n]+`,
+  // query / form / env style: access_token=…  password: …
+  String.raw`(?<=(?:^|[?&\s;,"'])${NOT_KEY}${KEY}=)[^&#\s"';,]+`,
+  // long random strings (40+ chars mixing letters and digits)
+  String.raw`(?<![A-Za-z0-9_/-])(?=[A-Za-z0-9_=+/-]*\d)(?=[A-Za-z0-9_=+/-]*[A-Za-z])[A-Za-z0-9_=+/-]{40,}`,
+];
+
+let secretKey = "";
+let secretRe: RegExp | null = null;
+
+/** Secrets + user patterns, case-insensitive, global. Null when privacy is off. */
+export function secretRegex(): RegExp | null {
+  const s = getSettings();
+  if (!s.privacyOn) return null;
+  const user = privacyRegex();
+  const key = user?.source ?? "";
+  if (secretRe && key === secretKey) return secretRe;
+  secretKey = key;
+  const parts = [...SECRET_SOURCES, ...(user ? [user.source] : [])];
+  try {
+    secretRe = new RegExp(parts.join("|"), "gi");
+  } catch {
+    secretRe = new RegExp(SECRET_SOURCES.join("|"), "gi");
+  }
+  return secretRe;
+}
+
+/** String variant of {@link maskSecrets} for attributes (`title`). */
+export function redactSecrets(text: string): string {
+  const re = secretRegex();
+  if (!re || !text) return text;
+  re.lastIndex = 0;
+  return text.replace(re, (m) => "•".repeat(Math.min(8, Math.max(1, m.length))));
+}
+
+/** Header/param/field names whose whole value is a secret. */
+export const SECRET_NAME = /authorization|token|secret|passw|pwd|api[-_]?key|cookie|session|signature|credential|private/i;
+
+/** True when privacy is on and `text` holds a secret (or a user-pattern match).
+ *  `name`: the field's key — a secret-looking name makes any value secret. */
+export function hasSecret(text: string, name?: string): boolean {
+  if (!getSettings().privacyOn || !text) return false;
+  if (name && SECRET_NAME.test(name)) return true;
+  const re = secretRegex();
+  if (!re) return false;
+  re.lastIndex = 0;
+  return re.test(text);
+}
+
+/** Like {@link maskText}, but also blurs detected secrets. With `name` set to a
+ *  secret-looking key (e.g. a header name), the whole value blurs. */
+export function maskSecrets(text: string, name?: string): ReactNode {
+  if (!getSettings().privacyOn || !text) return text;
+  if (name && SECRET_NAME.test(name)) return <span className="pv-pattern">{text}</span>;
+  const re = secretRegex();
+  if (!re) return text;
+  re.lastIndex = 0;
+  const out: ReactNode[] = [];
+  let last = 0;
+  let key = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    if (m[0].length === 0) {
+      re.lastIndex++;
+      continue;
+    }
+    if (m.index > last) out.push(text.slice(last, m.index));
+    out.push(
+      <span className="pv-pattern" key={key++}>
+        {m[0]}
+      </span>,
+    );
+    last = m.index + m[0].length;
+  }
+  if (!out.length) return text;
+  if (last < text.length) out.push(text.slice(last));
+  return out;
+}

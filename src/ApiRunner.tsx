@@ -8,7 +8,7 @@ import { collData, type ApiNode, type ApiRequestNode } from "./apiStore";
 import { emptyDraft, httpCancel, statusClass, type ApiDraft } from "./apiClient";
 import { applyExtracts, sendDraft } from "./apiRun";
 import { runTests, type TestResult } from "./apiTests";
-import { maskText } from "./privacy";
+import { maskSecrets, maskText } from "./privacy";
 import type { ApiCollectionRec, ApiEnv } from "./types";
 
 interface Row {
@@ -59,8 +59,8 @@ export function TestResults({ results }: { results: TestResult[] }) {
       {results.map((t, i) => (
         <li key={i} className={t.ok ? "ok" : "bad"}>
           <span className="mark">{t.ok ? "✓" : "✗"}</span>
-          <span className="lbl">{maskText(t.label)}</span>
-          {!t.ok && <span className="act">got {maskText(t.actual)}</span>}
+          <span className="lbl">{maskSecrets(t.label)}</span>
+          {!t.ok && <span className="act">got {maskSecrets(t.actual)}</span>}
         </li>
       ))}
     </ul>
@@ -255,14 +255,14 @@ export function ApiRunner({
                   </div>
                   {o && (open === node.id || (!o.pass && open === null)) && (
                     <div className="api-runner-detail">
-                      {o.error && <pre className="error">{o.error}</pre>}
+                      {o.error && <pre className="error">{maskSecrets(o.error)}</pre>}
                       {o.tests.length > 0 && <TestResults results={o.tests} />}
                       {!o.error && !o.tests.length && !o.pass && (
                         <p className="settings-hint">No tests — failed because of the {o.status} status.</p>
                       )}
                       {o.extractFails.map((x, i) => (
                         <p key={i} className="settings-hint">
-                          Extract {maskText(x)}
+                          Extract {maskSecrets(x)}
                         </p>
                       ))}
                     </div>

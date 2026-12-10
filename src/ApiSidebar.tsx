@@ -5,7 +5,7 @@ import { useState } from "react";
 import { confirm } from "@tauri-apps/plugin-dialog";
 import { Icon } from "./Icon";
 import { api } from "./api";
-import { maskText } from "./privacy";
+import { maskText, maskSecrets, redactSecrets } from "./privacy";
 import type { ApiCollectionRec } from "./types";
 import { emptyDraft, statusClass, vaultSecrets, type ApiAuth } from "./apiClient";
 import { AuthModal } from "./ApiAuth";
@@ -339,9 +339,9 @@ export function ApiSidebar({
         <div className="api-tree">
           {history.length === 0 && <p className="empty">Requests you send appear here.</p>}
           {history.map((h) => (
-            <div key={h.id} className="api-tree-row req hist" onClick={() => onOpenHistory(h)} title={h.url}>
+            <div key={h.id} className="api-tree-row req hist" onClick={() => onOpenHistory(h)} title={redactSecrets(h.url)}>
               <MethodTag m={h.method} />
-              <span className="api-tree-name">{maskText(h.url.replace(/^https?:\/\//, ""))}</span>
+              <span className="api-tree-name">{maskSecrets(h.url.replace(/^https?:\/\//, ""))}</span>
               {h.status !== null ? (
                 <span className={"api-hstatus " + statusClass(h.status)}>{h.status}</span>
               ) : (

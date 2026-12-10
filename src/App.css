@@ -10854,3 +10854,8 @@ button.ghost.on {
   flex: 1 1 0;
   min-width: 0;
 }
+/* HTTP API: a field holding a secret blurs until focused. */
+[data-privacy="on"] .pv-input:not(:focus) {
+  filter: blur(var(--pv-blur-sm));
+  user-select: none;
+}

@@ -30,7 +30,9 @@ import {
 } from "./apiStore";
 import { isDark } from "./settings";
 import { looksLikeCurl, parseCurl, toCurl } from "./apiImport";
-import { maskText } from "./privacy";
+import { hasSecret, maskSecrets, maskText, redactSecrets } from "./privacy";
+import { privacyExtension } from "./cmPrivacy";
+import { subscribeSettings } from "./settings";
 import { LOGIN_TOKENS, applyExtracts, effectiveAuth as effAuth, sendDraft } from "./apiRun";
 import { TEST_OPS, newTest, runTests, type TestOp, type TestResult, type TestRule } from "./apiTests";
 import { ApiRunner, TestResults } from "./ApiRunner";
@@ -126,6 +128,7 @@ function KvTable<T extends KV>({
               </button>
             ) : (
               <input
+                className={hasSecret(r.value, r.key) ? "pv-input" : undefined}
                 value={r.value}
                 placeholder={valueHint}
                 onChange={(e) => set(i, { value: e.target.value } as Partial<T>)}
@@ -284,6 +287,10 @@ export function ApiPanel({
   const [jwtOpen, setJwtOpen] = useState<string | null>(null);
   const [authNote, setAuthNote] = useState("");
   const [tested, setTested] = useState<TestResult[]>([]);
+  // Privacy mode blurs secrets in the editors; rebuild when settings change.
+  const [pvRev, setPvRev] = useState(0);
+  useEffect(() => subscribeSettings(() => setPvRev((n) => n + 1)), []);
+  const pvExt = useMemo(() => privacyExtension(), [pvRev]);
   const [runner, setRunner] = useState<{ collId: string; folderId: string | null } | null>(null);
 
   const saved = d.savedId ? findRequest(collections, d.savedId) : null;
@@ -586,7 +593,7 @@ export function ApiPanel({
           ))}
         </select>
         <input
-          className="api-url"
+          className={"api-url" + (hasSecret(d.url) ? " pv-input" : "")}
           value={d.url}
           placeholder="https://api.example.com/v1/items"
           onChange={(e) => update({ url: e.target.value })}
@@ -689,7 +696,7 @@ export function ApiPanel({
                   theme={dark ? "dark" : "light"}
                   height="100%"
                   basicSetup={{ foldGutter: true, highlightActiveLine: true }}
-                  extensions={[...bodyLang, EditorView.lineWrapping]}
+                  extensions={[...bodyLang, EditorView.lineWrapping, pvExt]}
                 />
               </div>
             )}
@@ -795,7 +802,7 @@ export function ApiPanel({
         )}
       </div>
 
-      {error && <pre className="error">{error}</pre>}
+      {error && <pre className="error">{maskSecrets(error)}</pre>}
 
       <div className="api-res">
         {!res && !sending && <p className="empty">Send a request to see the response here. ⌘↵ sends.</p>}
@@ -823,7 +830,7 @@ export function ApiPanel({
             {extracted.length > 0 && (
               <div className="api-extracted">
                 {extracted.map((x, i) => (
-                  <span key={i} className={"api-chip" + (x.ok ? " on" : " bad")} title={x.note}>
+                  <span key={i} className={"api-chip" + (x.ok ? " on" : " bad")} title={redactSecrets(x.note)}>
                     {x.ok ? "✓" : "✗"} {x.key} {x.ok ? "set" : `— ${x.note}`}
                   </span>
                 ))}
@@ -894,7 +901,7 @@ export function ApiPanel({
                         theme={dark ? "dark" : "light"}
                         height="100%"
                         basicSetup={{ foldGutter: true, highlightActiveLine: false }}
-                        extensions={[...resLang, EditorView.lineWrapping]}
+                        extensions={[...resLang, EditorView.lineWrapping, pvExt]}
                       />
                     </div>
                   </>
@@ -911,7 +918,7 @@ export function ApiPanel({
                   {res.headers.map(([k, v], i) => (
                     <tr key={i}>
                       <td>{k}</td>
-                      <td>{maskText(v)}</td>
+                      <td>{maskSecrets(v, k)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -928,7 +935,7 @@ export function ApiPanel({
                       <tr key={i}>
                         <td>{c.name}</td>
                         <td>
-                          {maskText(c.value)}
+                          {maskSecrets(c.value, "cookie")}
                           {c.attrs && <div className="api-cookie-attrs">{c.attrs}</div>}
                         </td>
                       </tr>
