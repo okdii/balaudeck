@@ -401,6 +401,26 @@ button .spinner {
 .sidebar .item:hover .item-actions {
   opacity: 1;
 }
+/* With a pointer, a connection row's edit/delete buttons float over the
+   row's right end on hover instead of reserving (invisible) width, so names
+   and user@host use the full sidebar width. Touch keeps them in the row. */
+@media (hover: hover) {
+  .sidebar .item {
+    position: relative;
+  }
+  .sidebar .item > .item-actions {
+    position: absolute;
+    right: 4px;
+    top: 50%;
+    transform: translateY(-50%);
+    padding-left: 18px;
+    background: linear-gradient(to right, transparent, var(--teal-soft) 16px);
+    pointer-events: none;
+  }
+  .sidebar .item:hover > .item-actions {
+    pointer-events: auto;
+  }
+}
 
 /* ---- Icon buttons ---- */
 button.icon {
@@ -11176,4 +11196,70 @@ button.primary.small {
   .api-gql { display: flex; flex-direction: column; flex: none; }
   .api-gql-col { flex: none; }
   .api-gql .api-editor { flex: none; height: 150px; min-height: 0; }
+}
+
+/* HTTP API: JWT / cURL / Save actions as one segmented group, same height as
+   the environment select. Labels collapse to icons on narrow screens. */
+.api-crumbs .api-env {
+  height: 32px;
+  box-sizing: border-box;
+}
+.api-actions {
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: stretch;
+  height: 32px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  overflow: hidden;
+  flex: none;
+}
+.api-actions > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  min-height: 0;
+  padding: 0 11px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: none;
+  cursor: pointer;
+}
+.api-actions > button + button {
+  border-left: 1px solid var(--border);
+}
+.api-actions > button:hover {
+  background: var(--hover-wash);
+  color: var(--text);
+}
+.api-actions > button:active {
+  background: var(--teal-soft);
+}
+.api-actions > button.done {
+  color: var(--ok);
+}
+.api-actions > button.save.hot {
+  color: var(--teal-dark);
+  font-weight: 600;
+}
+.api-actions svg {
+  flex: none;
+}
+@media (max-width: 600px) {
+  /* Phone: breadcrumb gets its own row; env select + icon actions below. */
+  .api-crumbs { row-gap: 8px; }
+  .api-crumb-path { flex: 1 1 calc(100% - 44px); }
+  .api-crumbs .api-env { flex: 1 1 0; max-width: none; height: 36px; }
+  .api-actions { height: 36px; }
+  .api-actions > button { padding: 0 12px; }
+  .api-act-label { display: none; }
+  .api-actions > button.save .api-act-label { display: inline; }
 }

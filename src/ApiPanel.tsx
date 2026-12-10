@@ -765,26 +765,32 @@ export function ApiPanel({
             <Icon name="tunnel" size={12} /> {maskText(viaName)}
           </span>
         )}
-        <button className="ghost small" onClick={() => setJwtOpen("")} title="Decode a JWT">
-          JWT
-        </button>
-        <button
-          className="ghost small"
-          title="Copy as cURL (paste a curl command into the URL box to import one)"
-          onClick={() => {
-            void navigator.clipboard.writeText(toCurl(d, effectiveAuth(d, d.savedId))).then(() => setCopied("cURL copied"));
-          }}
-        >
-          {copied ?? "cURL"}
-        </button>
-        <button className="ghost small" onClick={save} title="Save (⌘S)">
-          <Icon name="save" size={13} /> {saved ? "Save" : "Save…"}
-        </button>
-        {saved && (
-          <button className="ghost small" onClick={openSaveAs} title="Save a copy">
-            Save as…
+        <div className="api-actions" role="group" aria-label="Request actions">
+          <button onClick={() => setJwtOpen("")} title="Decode a JWT">
+            <Icon name="lock" size={13} />
+            <span className="api-act-label">JWT</span>
           </button>
-        )}
+          <button
+            className={copied ? "done" : undefined}
+            title="Copy as cURL (paste a curl command into the URL box to import one)"
+            onClick={() => {
+              void navigator.clipboard.writeText(toCurl(d, effectiveAuth(d, d.savedId))).then(() => setCopied("Copied"));
+            }}
+          >
+            <Icon name={copied ? "check" : "terminal"} size={13} />
+            <span className="api-act-label">{copied ?? "cURL"}</span>
+          </button>
+          <button className={"save" + (dirty || !saved ? " hot" : "")} onClick={save} title="Save (⌘S)">
+            <Icon name="save" size={13} />
+            <span className="api-act-label">{saved ? "Save" : "Save…"}</span>
+          </button>
+          {saved && (
+            <button onClick={openSaveAs} title="Save a copy">
+              <Icon name="copy" size={13} />
+              <span className="api-act-label">Save as…</span>
+            </button>
+          )}
+        </div>
       </div>
       <div className="api-urlbar">
         <select
