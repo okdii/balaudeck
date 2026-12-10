@@ -6,6 +6,7 @@ mod db;
 mod engines;
 mod ext_import;
 mod gdrive;
+mod http;
 mod local;
 mod localfs;
 mod mongo;
@@ -207,6 +208,8 @@ pub fn run() {
             profiles::local_listdir,
             profiles::current_platform,
             storeupdate::store_latest_version,
+            http::http_send,
+            http::http_cancel,
             sftp::sftp_connect,
             sftp::sftp_home,
             sftp::sftp_list,

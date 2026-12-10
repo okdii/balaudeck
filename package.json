@@ -38,7 +38,10 @@
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-reverse-portal": "^2.3.0",
-    "sql-formatter": "^15.8.1"
+    "sql-formatter": "^15.8.1",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/lang-xml": "^6.1.0",
+    "@codemirror/lang-html": "^6.4.12"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12",

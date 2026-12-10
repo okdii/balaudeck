@@ -10042,3 +10042,202 @@ button.ghost.on {
 .pre-sql .pre-sql-note {
   color: var(--warn);
 }
+
+/* ---- HTTP API pane ---- */
+.api-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+}
+.api-urlbar {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.api-method {
+  width: 104px;
+  font-weight: 700;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.api-method.m-get { color: #16a34a; }
+.api-method.m-post { color: #ea8a2b; }
+.api-method.m-put { color: #2f6fed; }
+.api-method.m-patch { color: #9333ea; }
+.api-method.m-delete { color: var(--err); }
+.api-url {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+.api-send {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.api-tabs {
+  flex: 0 0 auto;
+  align-self: flex-start;
+}
+.api-tabs button {
+  flex: 0 0 auto;
+}
+.api-req {
+  flex: 0 1 auto;
+  max-height: 42%;
+  min-height: 90px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.api-kv {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.api-kv-row {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr) minmax(0, 2fr) auto auto;
+  gap: 6px;
+  align-items: center;
+}
+.api-kv-row input:not([type="checkbox"]) {
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+.api-kv-row.off input:not([type="checkbox"]) {
+  opacity: 0.5;
+}
+.api-kv-type {
+  width: 70px;
+}
+.api-file {
+  justify-self: start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.api-body-modes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.api-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.api-chip input {
+  display: none;
+}
+.api-chip.on {
+  border-color: var(--teal);
+  color: var(--teal-dark);
+  background: var(--teal-soft);
+}
+.api-editor {
+  flex: 1;
+  min-height: 140px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+.api-editor .cm-editor {
+  height: 100%;
+  font-size: 12.5px;
+}
+.api-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-width: 420px;
+}
+.api-settings label:not(.check-row) {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.api-res {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.api-res .empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.api-res-meta {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.api-status {
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+.api-status.s2 { color: #fff; background: var(--ok); }
+.api-status.s3 { color: #fff; background: #2f6fed; }
+.api-status.s4 { color: #1f2a33; background: var(--warn); }
+.api-status.s5 { color: #fff; background: var(--err); }
+.api-res-body {
+  min-height: 0;
+}
+.api-htable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.api-htable td {
+  border-bottom: 1px solid var(--border);
+  padding: 5px 8px;
+  vertical-align: top;
+  word-break: break-all;
+}
+.api-htable td:first-child {
+  width: 32%;
+  color: var(--muted);
+  font-weight: 600;
+}
+.api-cookie-attrs {
+  color: var(--faint);
+  font-size: 11.5px;
+}
+.api-img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  align-self: flex-start;
+}
+@media (max-width: 600px) {
+  .api-urlbar { flex-wrap: wrap; }
+  .api-url { flex-basis: 100%; order: 3; }
+  .api-kv-row { grid-template-columns: 22px minmax(0, 1fr) minmax(0, 1.3fr) auto auto; }
+}
+.api-body-modes button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}

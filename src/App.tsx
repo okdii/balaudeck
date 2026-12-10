@@ -9,6 +9,7 @@ import { MongoPanel } from "./MongoPanel";
 import { RedisPanel } from "./RedisPanel";
 import { S3Panel } from "./S3Panel";
 import { NotePane } from "./NotePane";
+import { ApiPanel } from "./ApiPanel";
 import { Sidebar } from "./Sidebar";
 import { ProfileEditor } from "./ProfileEditor";
 import { SyncModal } from "./SyncModal";
@@ -59,7 +60,7 @@ import type {
 import { ErDiagram, type ErdRequest } from "./ErDiagram";
 import "./App.css";
 
-type PaneKind = "local" | "ssh" | "sftp" | "tunnel" | "db" | "note" | "erd";
+type PaneKind = "local" | "ssh" | "sftp" | "tunnel" | "db" | "note" | "erd" | "api";
 
 interface Pane {
   id: string;
@@ -207,6 +208,7 @@ const KIND_META: Record<PaneKind, { icon: IconName; label: string }> = {
   db: { icon: "database", label: "Database" },
   note: { icon: "note", label: "Note" },
   erd: { icon: "layers", label: "ER diagram" },
+  api: { icon: "api", label: "HTTP API" },
 };
 
 // Entries the user can spawn from the +/split menus. Note panes aren't here —
@@ -229,6 +231,7 @@ const NEW_PANE_ITEMS: NewPaneItem[] = [
   { key: "tunnel", label: "Tunnel", icon: KIND_META.tunnel.icon, color: connColor("tunnel"), kind: "tunnel" },
   { key: "db", label: "Database", icon: KIND_META.db.icon, color: connColor("db"), kind: "db", dbEngine: "mysql" },
   { key: "s3", label: "Object storage", icon: "bucket", color: DB_ENGINES.s3.color, kind: "db", dbEngine: "s3" },
+  { key: "api", label: "HTTP API", icon: KIND_META.api.icon, color: "#db2777", kind: "api" },
 ];
 
 /** A short tab/pane title for a note: its title, else its first line, capped. */
@@ -505,6 +508,27 @@ function App() {
   const [paneDc, setPaneDc] = useState<Record<string, number>>({});
   // Per-pane AI chat open state — the toggle lives in the pane toolbar.
   const [paneAiOpen, setPaneAiOpen] = useState<Record<string, boolean>>({});
+  // HTTP API panes name themselves after their request ("GET host/path").
+  const setPaneTitle = (paneId: string, title: string) => {
+    const mapNode = (node: LayoutNode): LayoutNode =>
+      node.type === "pane"
+        ? node.pane.id === paneId && node.pane.title !== title
+          ? { type: "pane", pane: { ...node.pane, title } }
+          : node
+        : (() => {
+            const children = node.children.map(mapNode);
+            return children.every((c, i) => c === node.children[i]) ? node : { ...node, children };
+          })();
+    setTabs((prev) => {
+      let changed = false;
+      const next = prev.map((t) => {
+        const root = mapNode(t.root);
+        if (root !== t.root) changed = true;
+        return root === t.root ? t : { ...t, root };
+      });
+      return changed ? next : prev;
+    });
+  };
   const setSession = (id: string, label: string) =>
     setPaneSession((m) => (m[id] === label ? m : { ...m, [id]: label }));
   const requestDisconnect = (id: string) => setPaneDc((m) => ({ ...m, [id]: (m[id] || 0) + 1 }));
@@ -1608,6 +1632,7 @@ function App() {
               );
             })()}
           {p.kind === "note" && <NotePane note={noteForPane ?? undefined} onSave={saveNote} />}
+          {p.kind === "api" && <ApiPanel paneId={p.id} onTitle={(t) => setPaneTitle(p.id, t)} />}
           {p.kind === "erd" &&
             (() => {
               const r = erdReqs.current.get(p.erdKey ?? "");
