@@ -107,6 +107,15 @@ const SECRET_SOURCES = [
   String.raw`(?<![A-Za-z0-9_/-])(?=[A-Za-z0-9_=+/-]*\d)(?=[A-Za-z0-9_=+/-]*[A-Za-z])[A-Za-z0-9_=+/-]{40,}`,
 ];
 
+let alwaysRe: RegExp | null = null;
+/** The built-in secret detector regardless of privacy mode — used to redact
+ *  what's sent to the AI. */
+export function builtinSecretRegex(): RegExp {
+  if (!alwaysRe) alwaysRe = new RegExp(SECRET_SOURCES.join("|"), "gi");
+  alwaysRe.lastIndex = 0;
+  return alwaysRe;
+}
+
 let secretKey = "";
 let secretRe: RegExp | null = null;
 

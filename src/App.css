@@ -10904,3 +10904,47 @@ button.ghost.on {
 .api-layout input[type="checkbox"] {
   accent-color: var(--teal);
 }
+
+/* HTTP API: AI explain panel + body generator */
+.api-ai-explain {
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  padding: 8px 12px;
+  font-size: 13px;
+  max-height: 40vh;
+  overflow: auto;
+  flex-shrink: 0;
+}
+.api-ai-explain-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.api-ai-explain-head .icon {
+  margin-left: auto;
+}
+.api-ai-explain-body p,
+.api-ai-explain-body ul {
+  margin: 6px 0;
+}
+.api-ai-note {
+  flex-basis: 100%;
+  margin: 4px 0 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.api-ai-bar {
+  margin: 6px 0;
+}
+.api-layout > :not(.pane-overlay) .api-ai-bar input {
+  flex: 1;
+  min-width: 160px;
+  height: auto;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}

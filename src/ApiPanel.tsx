@@ -32,7 +32,9 @@ import { isDark } from "./settings";
 import { looksLikeCurl, parseCurl, toCurl } from "./apiImport";
 import { hasSecret, maskSecrets, maskText, redactSecrets } from "./privacy";
 import { privacyExtension } from "./cmPrivacy";
-import { subscribeSettings } from "./settings";
+import { explainFailure, generateBody } from "./apiAi";
+import { renderMarkdown } from "./ai/markdown";
+import { getSettings, subscribeSettings } from "./settings";
 import { LOGIN_TOKENS, applyExtracts, effectiveAuth as effAuth, sendDraft } from "./apiRun";
 import { TEST_OPS, newTest, runTests, type TestOp, type TestResult, type TestRule } from "./apiTests";
 import { ApiRunner, TestResults } from "./ApiRunner";
@@ -287,6 +289,10 @@ export function ApiPanel({
   const [jwtOpen, setJwtOpen] = useState<string | null>(null);
   const [authNote, setAuthNote] = useState("");
   const [tested, setTested] = useState<TestResult[]>([]);
+  // AI: explanation of a failure, and the body generator bar.
+  const [explain, setExplain] = useState<{ busy: boolean; text: string; err: string } | null>(null);
+  const [gen, setGen] = useState<{ text: string; busy: boolean; err: string; undo: string | null } | null>(null);
+  const aiOn = getSettings().ai.enabled;
   // Privacy mode blurs secrets in the editors; rebuild when settings change.
   const [pvRev, setPvRev] = useState(0);
   useEffect(() => subscribeSettings(() => setPvRev((n) => n + 1)), []);
@@ -366,6 +372,7 @@ export function ApiPanel({
     setError("");
     setExtracted([]);
     setTested([]);
+    setExplain(null);
     setAuthNote("");
     try {
       const r = await sendWithAuth(id);
@@ -397,6 +404,37 @@ export function ApiPanel({
     const out = await applyExtracts(d, r);
     setExtracted(out);
     if (out.some((x) => x.ok)) await onStoreChanged();
+  }
+
+  async function runExplain() {
+    if (!aiOn) {
+      setExplain({ busy: false, text: "", err: "Turn on the AI assistant in Settings → AI first." });
+      return;
+    }
+    setExplain({ busy: true, text: "", err: "" });
+    try {
+      const text = await explainFailure(d, res, error);
+      setExplain({ busy: false, text, err: "" });
+    } catch (e) {
+      setExplain({ busy: false, text: "", err: String(e) });
+    }
+  }
+
+  async function runGenerate() {
+    if (!gen || !gen.text.trim() || gen.busy) return;
+    if (!aiOn) {
+      setGen({ ...gen, err: "Turn on the AI assistant in Settings → AI first." });
+      return;
+    }
+    setGen({ ...gen, busy: true, err: "" });
+    try {
+      const body = await generateBody(d, gen.text, res);
+      const before = d.bodyText;
+      update({ bodyText: body, bodyMode: d.bodyMode === "text" || d.bodyMode === "xml" ? d.bodyMode : "json" });
+      setGen({ text: "", busy: false, err: "", undo: gen.undo ?? before });
+    } catch (e) {
+      setGen({ ...gen, busy: false, err: String(e) });
+    }
   }
 
   /** Open a saved request (or history entry) in this pane. */
@@ -687,7 +725,49 @@ export function ApiPanel({
                   Beautify
                 </button>
               )}
+              {(d.bodyMode === "json" || d.bodyMode === "text" || d.bodyMode === "xml" || d.bodyMode === "none") && !gen && (
+                <button className="ghost small" onClick={() => setGen({ text: "", busy: false, err: "", undo: null })} title="Write the body with AI">
+                  <Icon name="sparkles" size={12} /> Generate
+                </button>
+              )}
             </div>
+            {gen && (
+              <div className="sql-ai-bar api-ai-bar">
+                <Icon name="sparkles" size={13} />
+                <input
+                  autoFocus
+                  value={gen.text}
+                  disabled={gen.busy}
+                  placeholder={d.bodyText.trim() ? "Change it, e.g. “add an address object”…" : "Describe the body, e.g. “create a customer with 2 orders”…"}
+                  onChange={(e) => setGen({ ...gen, text: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void runGenerate();
+                    } else if (e.key === "Escape") setGen(null);
+                  }}
+                  spellCheck={false}
+                />
+                {gen.busy && <Spinner size={13} />}
+                {gen.undo !== null && !gen.busy && (
+                  <button
+                    className="ghost small"
+                    title="Put the previous body back"
+                    onClick={() => {
+                      update({ bodyText: gen.undo ?? "" });
+                      setGen({ ...gen, undo: null });
+                    }}
+                  >
+                    Undo
+                  </button>
+                )}
+                <button className="icon" onClick={() => setGen(null)} title="Close (Esc)">
+                  <Icon name="x" size={13} />
+                </button>
+                {gen.err && <span className="sql-ai-err">{gen.err}</span>}
+                <span className="api-ai-note">Secrets and tokens are replaced with &lt;redacted&gt; before anything is sent to the AI.</span>
+              </div>
+            )}
             {(d.bodyMode === "json" || d.bodyMode === "text" || d.bodyMode === "xml") && (
               <div className="api-editor">
                 <CodeMirror
@@ -803,6 +883,29 @@ export function ApiPanel({
       </div>
 
       {error && <pre className="error">{maskSecrets(error)}</pre>}
+      {error && !explain && (
+        <div className="form-row">
+          <button className="ghost small" onClick={runExplain}>
+            <Icon name="sparkles" size={12} /> Explain this error
+          </button>
+        </div>
+      )}
+      {explain && (
+        <div className="api-ai-explain">
+          <div className="api-ai-explain-head">
+            <Icon name="sparkles" size={13} /> AI explanation
+            {explain.busy && <Spinner size={12} />}
+            <button className="icon" onClick={() => setExplain(null)} title="Close">
+              <Icon name="x" size={12} />
+            </button>
+          </div>
+          {explain.err && <p className="sql-ai-err">{explain.err}</p>}
+          {explain.text && <div className="api-ai-explain-body">{renderMarkdown(explain.text)}</div>}
+          {!explain.busy && !explain.err && (
+            <p className="api-ai-note">Sent with secrets and tokens replaced by &lt;redacted&gt;.</p>
+          )}
+        </div>
+      )}
 
       <div className="api-res">
         {!res && !sending && <p className="empty">Send a request to see the response here. ⌘↵ sends.</p>}
@@ -856,6 +959,11 @@ export function ApiPanel({
                 </button>
               )}
               {sending && <Spinner size={13} />}
+              {res.status >= 400 && !explain && (
+                <button className="ghost small" onClick={runExplain} title="Ask the AI why this failed">
+                  <Icon name="sparkles" size={12} /> Explain
+                </button>
+              )}
             </div>
             <div className="seg api-tabs">
               {(
