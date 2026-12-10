@@ -1,1 +1,1 @@
-ssh,sftp,terminal,mysql,mariadb,database,tunnel,port forward,client,server,devops,console
+ssh,sftp,ftp,terminal,mysql,postgres,mongodb,redis,sql,database,s3,api,http,rest,graphql,tunnel

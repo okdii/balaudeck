@@ -1,1 +1,1 @@
-One app for SSH, SFTP, tunnels and MySQL/MariaDB — now on your Mac.
+SSH, SFTP/FTP, tunnels, 7 databases, S3 and now an HTTP API client — REST, GraphQL, WebSocket, OAuth — in one app for your servers.
