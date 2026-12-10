@@ -43,6 +43,32 @@
       { id: "q1", name: "Top customers this month", sql: "SELECT ...", db_profile_id: "d-shop", database: "shop" },
       { id: "q2", name: "Low stock alert", sql: "SELECT ...", db_profile_id: "d-shop", database: "shop" },
     ],
+    api_collections: [
+      {
+        id: "a-shop", name: "Shop API", folder_id: "f-prod", updated_at: now - 7200e3,
+        data: {
+          auth: { type: "bearer", token: "{{token}}", prefix: "Bearer" },
+          items: [
+            { type: "folder", id: "af-auth", name: "Auth", items: [
+              { type: "request", id: "ar-login", name: "Login", draft: { method: "POST", url: "{{baseUrl}}/v1/auth/login", params: [], headers: [], bodyMode: "json", bodyText: "{\n  \"email\": \"ops@example.com\",\n  \"password\": \"{{password}}\"\n}", form: [], multipart: [], binaryPath: "", timeoutSecs: 30, followRedirects: true, insecure: false, extracts: [], tests: [], auth: { type: "none" } } },
+            ] },
+            { type: "folder", id: "af-orders", name: "Orders", items: [
+              { type: "request", id: "ar-order", name: "Get order", draft: { method: "GET", url: "{{baseUrl}}/v1/orders/{{orderId}}", params: [{ key: "orderId", value: "100482", enabled: true }, { key: "expand", value: "items,customer", enabled: true }], headers: [{ key: "Accept", value: "application/json", enabled: true }], bodyMode: "none", bodyText: "", form: [], multipart: [], binaryPath: "", timeoutSecs: 30, followRedirects: true, insecure: false, extracts: [], tests: [{ enabled: true, source: "status", op: "eq", expected: "200" }], auth: { type: "inherit" } } },
+              { type: "request", id: "ar-orders", name: "List orders", draft: { method: "GET", url: "{{baseUrl}}/v1/orders", params: [{ key: "status", value: "paid", enabled: true }], headers: [], bodyMode: "none", bodyText: "", form: [], multipart: [], binaryPath: "", timeoutSecs: 30, followRedirects: true, insecure: false, extracts: [], tests: [], auth: { type: "inherit" } } },
+              { type: "request", id: "ar-refund", name: "Refund order", draft: { method: "POST", url: "{{baseUrl}}/v1/orders/{{orderId}}/refund", params: [{ key: "orderId", value: "100482", enabled: true }], headers: [], bodyMode: "json", bodyText: "{ \"amount\": 129.90 }", form: [], multipart: [], binaryPath: "", timeoutSecs: 30, followRedirects: true, insecure: false, extracts: [], tests: [], auth: { type: "inherit" } } },
+            ] },
+            { type: "folder", id: "af-cat", name: "Catalog", items: [
+              { type: "request", id: "ar-prod", name: "Search products", draft: { method: "GET", url: "{{baseUrl}}/v1/products", params: [{ key: "q", value: "kopi", enabled: true }], headers: [], bodyMode: "none", bodyText: "", form: [], multipart: [], binaryPath: "", timeoutSecs: 30, followRedirects: true, insecure: false, extracts: [], tests: [], auth: { type: "inherit" } } },
+              { type: "request", id: "ar-stock", name: "Update stock", draft: { method: "PATCH", url: "{{baseUrl}}/v1/inventory/:sku", params: [{ key: "sku", value: "KOP-250", enabled: true }], headers: [], bodyMode: "json", bodyText: "{ \"qty\": 48 }", form: [], multipart: [], binaryPath: "", timeoutSecs: 30, followRedirects: true, insecure: false, extracts: [], tests: [], auth: { type: "inherit" } } },
+            ] },
+          ],
+        },
+      },
+    ],
+    api_envs: [
+      { id: "e-prod", name: "Production", vars: [{ key: "baseUrl", value: "https://api.shop.example.com", secret: false, enabled: true }, { key: "token", value: "", secret: true, enabled: true }] },
+      { id: "e-stg", name: "Staging", vars: [{ key: "baseUrl", value: "https://api.staging.shop.example.com", secret: false, enabled: true }] },
+    ],
     notes: [
       { id: "n1", title: "Deploy checklist", body: "# Deploy checklist\n\n- [x] Run migrations on **staging**\n- [x] Smoke-test checkout\n- [ ] Tag release `v2.4.0`\n- [ ] Purge CDN cache\n\n```bash\nphp artisan migrate --force\n```", updated_at: now - 3600e3 },
       { id: "n2", title: "On-call runbook", body: "# On-call\n\nRestart queue: `sudo systemctl restart shop-worker`", updated_at: now - 86400e3 },
@@ -247,6 +273,17 @@
         return { content: [{ type: "text", text: "Revenue over the last 7 days was **RM 184,320** from **1,912 paid orders**.\n\n- Best day: **Sat 14 Nov** — RM 36,410 (Black Friday preview)\n- Average order: **RM 96.40**, up 8% on the week before\n- Slowest day: Tue 10 Nov — RM 19,880\n\nWant me to break it down by category or save this as a query?" }], stopReason: "end_turn", usage: { inputTokens: 1600, outputTokens: 120 } };
       }
       case "store_latest_version": return null;
+      case "http_send":
+      case "http_stream": {
+        const body = JSON.stringify({ id: 100482, status: "paid", currency: "MYR", total: 129.9, placed_at: "2026-11-16T14:30:11Z",
+          customer: { id: 1004, name: "Marcus Lee", tier: "Platinum" },
+          items: [ { sku: "KOP-250", name: "Kopi Arabica 250g", qty: 2, price: 38.5 }, { sku: "MUG-01", name: "Enamel mug", qty: 1, price: 52.9 } ],
+          shipping: { method: "express", tracking: "MY1234567890" } }, null, 2);
+        return { status: 200, status_text: "OK", http_version: "HTTP/2", url: "https://api.shop.example.com/v1/orders/100482?expand=items%2Ccustomer",
+          headers: [["content-type", "application/json; charset=utf-8"], ["x-request-id", "req_7f3a9c21"], ["cache-control", "no-store"], ["ratelimit-remaining", "998"]],
+          body_text: body, body_base64: null, size: body.length, truncated: false, time_ms: 142, auth_info: null, via: null,
+          request: { method: "GET", url: "https://api.shop.example.com/v1/orders/100482?expand=items%2Ccustomer", headers: [["accept", "application/json"], ["authorization", "Bearer ••••••"], ["user-agent", "BalauDeck/0.8.5"]], body_text: null, body_note: null } };
+      }
       default:
         return null;
     }

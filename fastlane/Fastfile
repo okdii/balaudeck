@@ -138,7 +138,7 @@ platform :ios do
   end
 
   MAC_PKG = File.expand_path("../src-tauri/target/release/bundle/macos/BalauDeck.pkg", __dir__)
-  MAC_VERSION = "0.8.4"
+  MAC_VERSION = "0.8.5"
 
   desc "Upload the signed MAS .pkg to App Store Connect"
   lane :masupload do
@@ -250,7 +250,7 @@ platform :ios do
   desc "Align the editable App Store version string (default 0.3.4, to match the build)"
   lane :setversion do |options|
     asc_token
-    ver = options[:v] || "0.8.4"
+    ver = options[:v] || "0.8.5"
     app = Spaceship::ConnectAPI::App.find(APP_ID)
     v = app.get_edit_app_store_version(platform: Spaceship::ConnectAPI::Platform::IOS)
     UI.message("current editable version: #{v&.version_string}")
@@ -427,11 +427,15 @@ platform :ios do
   desc "Create the App Store version, set What's New, attach the build, and submit"
   lane :submit_now do |options|
     asc_token
-    ver = options[:v] || "0.8.4"
+    ver = options[:v] || "0.8.5"
     notes = options[:notes] || <<~NOTES.strip
-      • File panel (SFTP / FTP): new Created and Modified columns
-      • Tap any column header to sort — name, size, created, modified or permissions
-      • Filter the file list by name
+      • New HTTP API client on iPhone and iPad: collections, environments, REST, GraphQL, WebSocket and live events, right beside your servers
+      • OAuth 2.0, JWT, Bearer, API key and Basic auth, plus "Use as auth" for token requests
+      • Path variables: {{id}} or :id in the URL is filled from Params
+      • Request tab: see the final URL, headers and payload as sent, with secrets masked
+      • Built for touch: long-press to drag requests into folders, the URL wraps as you type, and you can hide the request editor to give the response more room
+      • SFTP / FTP: local files pane and folder sync
+      • SSH agent forwarding and certificate login
     NOTES
     app = Spaceship::ConnectAPI::App.find(APP_ID)
 

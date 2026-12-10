@@ -1,6 +1,10 @@
-• FTP and FTPS in the file panel: passive (PASV) or active (PORT) mode, explicit TLS (FTPES) or implicit TLS, browse, upload/download with resume, preview, edit, rename, chmod and delete
-• File panel: new Created and Modified columns, click any column header to sort, and filter the list by name
-• Pointing an SFTP connection at an FTP server now says so straight away instead of hanging
-• Single Packet Authorization (fwknop SPA) before SSH/SFTP connects — built in, no fwknop binary needed
-• "Before connecting" steps (port knock, SPA) in the quick-connect form too
-• SFTP folder download skips unreadable files and lists them, instead of failing the whole folder
+• New HTTP API client: collections, folders and environments next to your servers and databases. Send REST and GraphQL requests, or open WebSocket and Server-Sent Events streams
+• Auth built in: OAuth 2.0, JWT, Bearer, API key, Basic, or a login request. "Use as auth" turns a token call into the collection's auth
+• Path variables: {{id}} or :id in the URL is filled from Params
+• The Request tab shows the final URL, headers and payload as they were sent, with secrets masked
+• Import cURL or Postman, export as cURL, drag requests between folders, add response tests and run a whole collection
+• Proxy, mTLS and routing through an SSH connection, plus AI that explains failed requests
+• SFTP / FTP: a local files pane beside the server, plus folder sync (upload, download or both ways) with a reviewable plan
+• SSH agent forwarding and OpenSSH certificate login
+• Terminal: choose the font family
+• SQL import: optional pre-script; Cancel now stops an export stalled on the network

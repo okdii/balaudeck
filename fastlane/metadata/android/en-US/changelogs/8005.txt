@@ -1,0 +1,7 @@
+• New HTTP API client: collections, environments, REST, GraphQL, WebSocket and SSE
+• OAuth 2.0, JWT, Bearer, API key and Basic auth
+• Path variables ({{id}} or :id) and a Request tab showing exactly what was sent
+• Import cURL or Postman; drag requests into folders
+• SFTP / FTP local files pane and folder sync
+• SSH agent forwarding and certificate login
+• Terminal font choice

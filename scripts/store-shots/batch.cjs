@@ -2,7 +2,7 @@
 const { execFileSync } = require("child_process");
 const DEV = { mac: [1440, 900, 2], ipad: [940, 1150, 2], iphone: [390, 820, 3], android: [390, 844, 3], q: [390, 820, 1], qi: [940, 1150, 1], tab: [800, 1180, 2] };
 const SC = {
-  db: ["s_db.cjs", {}], ai: ["s_ai.cjs", {}], ssh: ["s_ssh.cjs", {}], conn: ["s_conn.cjs", {}],
+  db: ["s_db.cjs", {}], api: ["s_api.cjs", {}], apireq: ["s_api.cjs", { API_TAB: "Request" }], ai: ["s_ai.cjs", {}], ssh: ["s_ssh.cjs", {}], conn: ["s_conn.cjs", {}],
   sftp: ["s_open.cjs", { ITEM: "web-01 files", STEPS: 'await page.locator("tr,.row,div", {hasText:"nginx.conf"}).last().locator("button").first().click(); await page.waitForTimeout(800);' }],
   tunnel: ["s_open.cjs", { ITEM: "analytics → localhost", STEPS: 'await page.getByRole("button",{name:"Start tunnel"}).click(); await page.waitForTimeout(700); for (const n of ["grafana","SOCKS"]) { await page.getByRole("button",{name:"New tunnel"}).click(); await page.waitForTimeout(500); const sel = page.locator("select").first(); await sel.selectOption({label: (await sel.locator("option",{hasText:n}).textContent())}); await page.waitForTimeout(300); await page.getByRole("button",{name:"Start tunnel"}).click(); await page.waitForTimeout(700); }' }],
   s3: ["s_open.cjs", { ITEM: "assets", STEPS: 'await page.getByText("shop-media").click(); await page.waitForTimeout(800);' }],

@@ -11,16 +11,17 @@
   <a href="https://github.com/sponsors/okdii"><img alt="Sponsor" src="https://img.shields.io/badge/Sponsor-%E2%9D%A4-db61a2?logo=githubsponsors&logoColor=white"></a>
 </p>
 
-All-in-one SSH + database + object-storage client (Tauri 2). SSH terminal, SFTP,
-SSH tunneling, a multi-engine SQL/NoSQL database client, and an S3-compatible
-object-storage browser — one codebase for **iPad/iOS, macOS, Windows, and
-Android**.
+All-in-one SSH + database + object-storage + HTTP API client (Tauri 2). SSH
+terminal, SFTP/FTP, SSH tunneling, a multi-engine SQL/NoSQL database client, an
+S3-compatible object-storage browser, and a Postman-style HTTP API client — one
+codebase for **iPad/iOS, macOS, Windows, and Android**.
 
 > Status: **shipping.** SSH terminal (fish-style autosuggestions, broadcast
 > input, tmux persistence), SFTP with in-app file preview, SSH tunneling
 > (local / dynamic SOCKS / remote), a database client for **MySQL · MariaDB ·
 > PostgreSQL · SQL Server · SQLite · MongoDB · Redis**, an **S3 / MinIO / RustFS**
-> object-storage browser, a background transfer queue, saved profiles + keychain,
+> object-storage browser, an **HTTP API client** (REST, GraphQL, WebSocket,
+> SSE — collections, environments, OAuth), a background transfer queue, saved profiles + keychain,
 > a **privacy mode** that blurs sensitive text, biometric app lock, encrypted
 > cross-device sync, and **Google Drive sync**. Live on the **App Store**
 > (iPhone · iPad · Mac), rolling out on **Google Play** (Android), with
@@ -58,8 +59,9 @@ iOS/iPadOS build from source (see [Run](#run)).
 
 ## Preview
 
-> All screenshots run with **privacy mode on** — hostnames, IPs and other
+> The session screenshots run with **privacy mode on** — hostnames, IPs and other
 > sensitive text are blurred by the app itself (see [Privacy mode](#features)).
+> The HTTP API shot uses invented sample data.
 
 A real session — split panes running an SSH terminal (`htop`), a local shell,
 and the database client, with tabs and per-pane tools (the sidebar shows saved
@@ -83,10 +85,17 @@ download, rename, chmod, and preview text/images/PDFs in-app
 
 ![BalauDeck SSH tunnels](docs/preview-tunnel.png)
 
+**HTTP API client** — collections and environments in the sidebar next to your
+servers; path variables, auth, response tests, and a Request tab that shows
+exactly what was sent
+
+![BalauDeck HTTP API client](docs/preview-http.png)
+
 ## Stack
 - **Core (Rust):** `russh` (SSH / PTY / tunnel), `russh-sftp`, database drivers
   `mysql_async` · `tokio-postgres` · `tiberius` (SQL Server) · `rusqlite` ·
-  `mongodb` · `redis`, `aws-sdk-s3` (object storage), `keyring` (secrets;
+  `mongodb` · `redis`, `aws-sdk-s3` (object storage), `reqwest` +
+  `tokio-tungstenite` (HTTP API client, WebSocket), `keyring` (secrets;
   encrypted file-backed store on Android), `aes-gcm` + `argon2` (encrypted
   backup bundle), `tokio`. All drivers are **rustls-only** so the whole tree
   cross-compiles for iOS/Android.
@@ -151,8 +160,9 @@ addressing on, HTTPS off).
 - `src-tauri/src/ssh.rs` — SSH connect + interactive shell, streamed via
   `ssh://data/<id>` events. Commands: `ssh_open_shell`, `ssh_write`,
   `ssh_resize`, `ssh_close`.
-- `src-tauri/src/sftp.rs` — SFTP transfers and file ops (incl. `sftp_chmod` and
-  `sftp_preview`).
+- `src-tauri/src/sftp.rs`, `src-tauri/src/ftp.rs` — SFTP and FTP/FTPS transfers
+  and file ops (incl. `sftp_chmod` and `sftp_preview`); `localfs.rs` — the local
+  files pane and folder sync.
 - `src-tauri/src/tunnel.rs` — local / dynamic SOCKS / remote port forwarding.
 - `src-tauri/src/db.rs` — dialect-neutral SQL client (`db_query`, transactional
   `db_exec_batch`, schema objects, dump/import) over mysql_async / tokio-postgres
@@ -162,11 +172,15 @@ addressing on, HTTPS off).
   download, rename/copy/move, recursive delete, preview) via aws-sdk-s3.
 - `src-tauri/src/transfers.rs` — shared background transfer queue (progress,
   cancel) used by SFTP and S3.
+- `src-tauri/src/http.rs`, `http_auth.rs`, `http_ws.rs` — the HTTP API client:
+  send/stream, auth (OAuth 2.0, JWT, …), WebSocket. Secrets are resolved here,
+  never in the webview, and redacted from what is shown back.
 - `src-tauri/src/profiles.rs`, `src-tauri/src/gdrive.rs` — profiles + keychain,
   encrypted backup bundle, and Google Drive sync.
 - `src/DbPanel.tsx` / `src/MongoPanel.tsx` / `src/RedisPanel.tsx` /
   `src/S3Panel.tsx` — the engine panels; `src/SshPanel.tsx` / `src/SftpPanel.tsx`
-  — terminal and file browser; `src/FilePreview.tsx` — shared text/image/PDF
+  — terminal and file browser; `src/ApiPanel.tsx` / `src/ApiSidebar.tsx` — the
+  HTTP API client; `src/FilePreview.tsx` — shared text/image/PDF
   preview reused by SFTP and S3.
 
 ## Features
@@ -185,6 +199,10 @@ addressing on, HTTPS off).
   - **tmux integration** — optional tmux-backed sessions that survive reconnects,
     with a toggle to enable mouse mode (scroll/select) when tmux is on.
   - **Resilience** — keepalive, reconnect, and auto-reconnect on a dropped link.
+  - **Agent forwarding & certificates** — forward your SSH agent (or serve the
+    login key from an in-process agent), and log in with OpenSSH user
+    certificates (`<key>-cert.pub`, validated against the key and expiry).
+  - **Font family** — pick the terminal font.
 - **SFTP browser** — browse, streamed upload/download (native file dialog),
   rename, delete, mkdir, and **change permissions** (chmod, rwx grid + octal).
   **Preview files in-app** — text, images and PDFs render in the panel (tap the
@@ -192,6 +210,9 @@ addressing on, HTTPS off).
   saved SSH host, and optionally **run the server elevated**
   (`sudo /usr/lib/openssh/sftp-server`, with a stored sudo password or NOPASSWD)
   to browse as root. The title bar shows the effective `user@host`.
+  **FTP / FTPS** too (passive or active, explicit or implicit TLS). A **local
+  files** pane sits beside the server pane, and **folder sync** uploads,
+  downloads or syncs both ways (newer wins) from a plan you review first.
 - **SSH tunnels** — **local (`-L`), dynamic SOCKS (`-D`), and remote (`-R`)**
   forwarding, with the equivalent `ssh` command shown to copy into a terminal;
   databases and the object-storage browser can connect through a tunnel. Pick the
@@ -206,8 +227,9 @@ addressing on, HTTPS off).
     **Edit data inline** — double-click a cell to edit; changes are written back
     as parameterized, transactional `UPDATE`s keyed on the primary key. **Table
     designer** — create/alter columns, types, indexes and foreign keys, plus
-    **Show DDL**, create database, and **export / import SQL** (with progress,
-    and the dump can go straight to an S3 bucket).
+    **Show DDL**, create database, and **export / import SQL** (with progress
+    and cancel, an optional pre-script before an import, and the dump can go
+    straight to an S3 bucket).
   - **MongoDB** — browse databases and collections, run find queries, and page
     through documents.
   - **Redis** — browse keys, inspect values, and run commands.
@@ -217,6 +239,23 @@ addressing on, HTTPS off).
   create folders, delete objects, and **recursive prefix delete** (type-the-name
   confirm); **preview** text, images and PDFs in the panel. Works with AWS S3 and
   self-hosted MinIO / RustFS (path-style addressing, checksum-compatible).
+- **HTTP API client** — Postman-style collections (folders, drag & drop) and
+  environments, listed in the sidebar like any other connection.
+  - **Requests** — REST with JSON / text / XML / form / multipart / binary
+    bodies, **GraphQL**, **WebSocket** and live **Server-Sent Events**.
+  - **Auth** — OAuth 2.0 (client credentials, password, authorization code +
+    PKCE, JWT bearer), JWT, Bearer, API key, Basic, or a login request whose
+    token is reused; **Use as auth** turns a token call into the collection's
+    auth. Secret values live in the keychain and are resolved in Rust.
+  - **Path variables** — `{{id}}` or `:id` in the URL path is filled from Params.
+  - **Inspect** — pretty/raw body, headers, cookies, and a **Request** tab with
+    the final URL, headers and payload as sent (secrets masked).
+  - **Automate** — extract values into variables, response tests, and a
+    collection runner; import cURL / Postman, export as cURL.
+  - **Network** — proxy, mTLS client certificates, or route through an SSH
+    connection; AI can explain a failed request or draft a body.
+  - **Phone-friendly** — wrapping URL field, collapsible request editor, and a
+    response that grows with its content.
 - **Background transfer queue** — SFTP and S3 uploads/downloads run in the
   background with a **progress bar and cancel**; large S3 objects use multipart.
 - **Privacy mode** — a one-tap toggle that **blurs sensitive text** (hostnames,

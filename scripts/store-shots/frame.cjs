@@ -5,6 +5,8 @@ const path = require("path");
 
 const CAP = {
   db: ["Seven databases, one client.", "MySQL, MariaDB, PostgreSQL, SQL Server, SQLite, MongoDB and Redis."],
+  api: ["Test your APIs right here.", "Collections, environments, OAuth and path variables — next to your servers and databases."],
+  apireq: ["See exactly what was sent.", "Final URL, headers and payload for every request — secrets masked."],
   ai: ["Ask your data anything.", "The AI assistant writes the SQL, runs it read-only and explains the answer."],
   ssh: ["A real SSH terminal.", "Deploy, tail logs and stay connected with tmux and auto-reconnect."],
   conn: ["Every server, one sidebar.", "SSH, SFTP, tunnels and databases in folders — synced across your devices."],

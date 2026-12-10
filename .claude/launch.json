@@ -4,8 +4,24 @@
     {
       "name": "vite-dev",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev"],
+      "runtimeArgs": [
+        "run",
+        "dev"
+      ],
       "port": 1420
+    },
+    {
+      "name": "store-shots",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "vite",
+        "--port",
+        "5299",
+        "--host",
+        "127.0.0.1",
+        "--strictPort"
+      ],
+      "port": 5299
     }
   ]
 }
