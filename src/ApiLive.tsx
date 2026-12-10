@@ -4,7 +4,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { Icon, Spinner } from "./Icon";
-import { maskSecrets } from "./privacy";
+import { maskSecrets, redactEndpoint } from "./privacy";
 import { wsClose, wsConnect, wsSend, type ApiDraft, type Route, type StreamEvent } from "./apiClient";
 import { socketAuth } from "./apiRun";
 import type { ApiCollectionRec } from "./types";
@@ -139,7 +139,7 @@ export function WsView({
     const id = crypto.randomUUID();
     idRef.current = id;
     setState("connecting");
-    add({ dir: "sys", text: `Connecting to ${draft.url}${viaName ? ` via ${viaName}` : ""}…` });
+    add({ dir: "sys", text: `Connecting to ${redactEndpoint(draft.url)}${viaName ? ` via ${viaName}` : ""}…` });
     try {
       const auth = await socketAuth(id, draft, collections);
       await wsConnect(id, draft, auth, route, (e: StreamEvent) => {

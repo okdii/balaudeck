@@ -30,7 +30,7 @@ import {
 } from "./apiStore";
 import { isDark } from "./settings";
 import { looksLikeCurl, parseCurl, toCurl } from "./apiImport";
-import { hasSecret, maskSecrets, maskText, redactSecrets } from "./privacy";
+import { hasEndpoint, hasSecret, maskSecrets, maskText, redactSecrets } from "./privacy";
 import { privacyExtension } from "./cmPrivacy";
 import { explainFailure, generateBody } from "./apiAi";
 import { renderMarkdown } from "./ai/markdown";
@@ -761,7 +761,7 @@ export function ApiPanel({
           <option value="WS">WS</option>
         </select>
         <input
-          className={"api-url" + (hasSecret(d.url) ? " pv-input" : "")}
+          className={"api-url" + (hasSecret(d.url) || hasEndpoint(d.url) ? " pv-input" : "")}
           value={d.url}
           placeholder={isWs ? "wss://echo.example.com/socket" : "https://api.example.com/v1/items"}
           onChange={(e) => update({ url: e.target.value })}

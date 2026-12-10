@@ -21,7 +21,7 @@ import {
 
 type Source = "empty" | "file" | "paste";
 
-interface Parsed {
+export interface Parsed {
   name?: string;
   items: ApiNode[];
   auth?: ApiAuth;
@@ -34,7 +34,7 @@ interface Parsed {
 }
 
 /** Parse pasted/loaded text: a Postman collection or environment (JSON), or a curl command. */
-function parseSource(text: string): Parsed {
+export function parseSource(text: string): Parsed {
   const t = text.trim();
   if (!t) throw new Error("Nothing to import");
   if (looksLikeCurl(t)) {
@@ -88,7 +88,7 @@ function parseSource(text: string): Parsed {
 }
 
 /** Move literal auth secrets of imported nodes into the Keychain. */
-async function vaultTree(items: ApiNode[]): Promise<ApiNode[]> {
+export async function vaultTree(items: ApiNode[]): Promise<ApiNode[]> {
   const out: ApiNode[] = [];
   for (const n of items) {
     if (n.type === "folder") {

@@ -187,3 +187,46 @@ export function maskSecrets(text: string, name?: string): ReactNode {
   if (last < text.length) out.push(text.slice(last));
   return out;
 }
+
+/** A URL's host (`scheme://host:port`), or null for `{{var}}` hosts / no host. */
+function urlHostSplit(url: string): [string, string, string] | null {
+  const m = /^((?:[a-z][a-z0-9+.-]*:)?\/\/)?([^/\s?#]+)(.*)$/is.exec(url.trim());
+  if (!m || !m[2] || /^\{\{[^}]*\}\}$/.test(m[2])) return null;
+  // Bare text without a scheme only counts as a host when it looks like one.
+  if (!m[1] && !/[.:]/.test(m[2])) return null;
+  return [m[1] ?? "", m[2], m[3]];
+}
+
+/** In privacy mode an endpoint's host is sensitive (it names the customer /
+ *  org): true when `url` has a literal host to hide. */
+export function hasEndpoint(url: string): boolean {
+  const st = getSettings();
+  return st.privacyOn && st.privacy.endpoints && !!url && urlHostSplit(url) !== null;
+}
+
+/** {@link maskSecrets} plus the URL's host blurred in privacy mode. */
+export function maskEndpoint(url: string): ReactNode {
+  const st = getSettings();
+  if (!st.privacyOn || !url) return url;
+  if (!st.privacy.endpoints) return maskSecrets(url);
+  const parts = urlHostSplit(url);
+  if (!parts) return maskSecrets(url);
+  const [scheme, host, rest] = parts;
+  return (
+    <>
+      {scheme}
+      <span className="pv-pattern">{host}</span>
+      {maskSecrets(rest)}
+    </>
+  );
+}
+
+/** Attribute (`title`) variant of {@link maskEndpoint}. */
+export function redactEndpoint(url: string): string {
+  const st = getSettings();
+  if (!st.privacyOn || !url) return url;
+  if (!st.privacy.endpoints) return redactSecrets(url);
+  const parts = urlHostSplit(url);
+  if (!parts) return redactSecrets(url);
+  return parts[0] + "••••" + redactSecrets(parts[2]);
+}
