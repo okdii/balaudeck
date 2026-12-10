@@ -59,6 +59,7 @@ import {
   type BodyMode,
   type FormField,
   type KV,
+  type SentRequest,
 } from "./apiClient";
 
 const draftKey = (paneId: string) => `balaudeck.api.draft.${paneId}`;
@@ -100,7 +101,7 @@ function loadDraft(paneId: string): ApiDraft {
 
 type ReqTab = "params" | "auth" | "headers" | "body" | "extract" | "tests" | "settings";
 
-type ResTab = "body" | "headers" | "cookies" | "tests" | "events";
+type ResTab = "body" | "headers" | "cookies" | "request" | "tests" | "events";
 
 /** Editable key/value rows with an always-present blank row at the end. */
 function KvTable<T extends KV>({
@@ -1297,6 +1298,7 @@ export function ApiPanel({
                   ["body", "Body"],
                   ["headers", `Headers ${res.headers.length}`],
                   ["cookies", `Cookies${cookies.length ? ` ${cookies.length}` : ""}`],
+                  ...(res.request ? ([["request", "Request"]] as [ResTab, string][]) : []),
                   ...(tested.length
                     ? ([["tests", `Tests ${tested.filter((t) => t.ok).length}/${tested.length}`]] as [ResTab, string][])
                     : []),
@@ -1363,6 +1365,7 @@ export function ApiPanel({
             {resTab === "tests" && (
               <TestResults results={tested} />
             )}
+            {resTab === "request" && res.request && <SentRequestView req={res.request} />}
             {resTab === "cookies" &&
               (cookies.length ? (
                 <table className="api-htable">
@@ -1477,5 +1480,47 @@ function stableJson(v: unknown): string {
     x && typeof x === "object" && !Array.isArray(x)
       ? Object.fromEntries(Object.keys(x as Record<string, unknown>).sort().map((k) => [k, (x as Record<string, unknown>)[k]]))
       : x,
+  );
+}
+
+/** The request as it went out: final URL, headers (incl. auth, redacted) and payload. */
+function SentRequestView({ req }: { req: SentRequest }) {
+  const body = useMemo(() => {
+    const t = req.body_text;
+    if (!t) return t;
+    try {
+      return JSON.stringify(JSON.parse(t), null, 2);
+    } catch {
+      return t;
+    }
+  }, [req.body_text]);
+  return (
+    <div className="api-sent">
+      <div className="api-sent-line">
+        <span className={"api-mtag m-" + req.method.toLowerCase()}>{req.method}</span>
+        <span className="api-sent-url">{maskSecrets(req.url)}</span>
+        <button className="ghost small" onClick={() => void navigator.clipboard.writeText(req.url)} title="Copy URL">
+          <Icon name="copy" size={12} />
+        </button>
+      </div>
+      <h4>Headers</h4>
+      <table className="api-htable">
+        <tbody>
+          {req.headers.map(([k, v], i) => (
+            <tr key={i}>
+              <td>{k}</td>
+              <td>{maskSecrets(v, k)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h4>Payload</h4>
+      {body ? (
+        <pre className="api-sent-body">{maskSecrets(body)}</pre>
+      ) : (
+        <p className="empty">{req.body_note ?? "No payload."}</p>
+      )}
+      {body && req.body_note && <p className="empty">{req.body_note}</p>}
+    </div>
   );
 }

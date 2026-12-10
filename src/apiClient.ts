@@ -261,6 +261,16 @@ export interface ApiResponse {
   auth_info?: string | null;
   /** SSH connection the request went through. */
   via?: string | null;
+  /** What was actually sent (secrets already redacted in Rust). */
+  request?: SentRequest | null;
+}
+
+export interface SentRequest {
+  method: string;
+  url: string;
+  headers: [string, string][];
+  body_text: string | null;
+  body_note: string | null;
 }
 
 /** GraphQL POST body. Built as text (not JSON.stringify of parsed variables)

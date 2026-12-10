@@ -1393,6 +1393,18 @@ pub fn api_env_values(app: &AppHandle, env_id: &str) -> Result<(String, std::col
     Ok((env.name.clone(), out))
 }
 
+/// The values of an environment's secret (keychain) variables — used only to
+/// redact them from what is shown back to the webview.
+pub fn api_env_secret_values(app: &AppHandle, env_id: &str) -> Vec<String> {
+    let Ok(store) = read_store(app) else { return vec![] };
+    let Some(env) = store.api_envs.iter().find(|e| e.id == env_id) else { return vec![] };
+    env.vars
+        .iter()
+        .filter(|v| v.enabled && v.secret && !v.key.is_empty())
+        .filter_map(|v| get_secret("apienv", env_id, &v.key).ok().flatten())
+        .collect()
+}
+
 #[tauri::command]
 pub fn note_delete(app: AppHandle, id: String) -> Result<(), String> {
     let mut store = read_store(&app)?;

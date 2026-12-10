@@ -101,6 +101,97 @@ pub struct HttpResponse {
     pub auth_info: Option<String>,
     /// Name of the SSH connection the request went through, if any.
     pub via: Option<String>,
+    /// What was actually sent (secrets redacted in `run_once`).
+    pub request: Option<SentRequest>,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SentRequest {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    /// The payload as text (UTF-8, capped); `None` when there is none or it
+    /// can't be shown (see `body_note`).
+    pub body_text: Option<String>,
+    pub body_note: Option<String>,
+}
+
+const MAX_SENT_BODY: usize = 256 * 1024;
+
+/// Mask secrets in what is reported back to the webview: values of
+/// credential-looking headers, and any known secret value wherever it occurs.
+pub(crate) fn redact_sent(r: &mut SentRequest, secrets: &[String]) {
+    let mut secrets: Vec<&String> = secrets.iter().filter(|v| v.len() >= 4).collect();
+    secrets.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    let scrub = |t: &str| {
+        let mut t = t.to_string();
+        for v in &secrets {
+            if t.contains(v.as_str()) {
+                t = t.replace(v.as_str(), "••••••");
+            }
+        }
+        t
+    };
+    r.url = scrub(&r.url);
+    for (k, v) in r.headers.iter_mut() {
+        let lk = k.to_ascii_lowercase();
+        let sensitive = matches!(lk.as_str(), "authorization" | "proxy-authorization" | "cookie")
+            || ["token", "secret", "password", "api-key", "apikey", "x-api-key", "session"].iter().any(|w| lk.contains(w));
+        if sensitive {
+            // Keep the scheme ("Bearer", "Basic") so it's still informative.
+            *v = match v.split_once(' ') {
+                Some((scheme, _)) if !scheme.is_empty() && scheme.len() <= 12 && lk.ends_with("authorization") => format!("{scheme} ••••••"),
+                _ => "••••••".into(),
+            };
+        } else {
+            *v = scrub(v);
+        }
+    }
+    if let Some(b) = r.body_text.as_mut() {
+        *b = scrub(b);
+    }
+}
+
+/// Secret values a request may contain once resolved: keychain refs
+/// (`{{$kc:…}}`), secret environment variables, and the auth headers/query.
+fn secret_values(app: &tauri::AppHandle, env: &str, raw: &HttpRequest, applied: &crate::http_auth::Applied) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    // Not `applied.save`: those are user-chosen fields (e.g. instance_url).
+    for (_, v) in applied.headers.iter().chain(applied.query.iter()) {
+        out.push(v.clone());
+        // "Bearer xyz" → also "xyz"
+        if let Some((_, rest)) = v.split_once(' ') {
+            out.push(rest.to_string());
+        }
+    }
+    if !env.is_empty() {
+        out.extend(crate::profiles::api_env_secret_values(app, env));
+    }
+    let mut texts: Vec<&str> = vec![raw.url.as_str()];
+    for kv in raw.params.iter().chain(raw.headers.iter()) {
+        texts.push(&kv.key);
+        texts.push(&kv.value);
+    }
+    match &raw.body {
+        HttpBody::Raw { text, .. } => texts.push(text),
+        HttpBody::Form { fields } => texts.extend(fields.iter().map(|f| f.value.as_str())),
+        HttpBody::Multipart { fields } => texts.extend(fields.iter().map(|f| f.value.as_str())),
+        _ => {}
+    }
+    for t in texts {
+        let mut rest = t;
+        while let Some(i) = rest.find("{{$kc:") {
+            let after = &rest[i + 6..];
+            let Some(end) = after.find("}}") else { break };
+            if let Some((owner, field)) = after[..end].trim().split_once(':') {
+                if let Ok(Some(v)) = crate::profiles::get_secret("apireq", owner, field) {
+                    out.push(v);
+                }
+            }
+            rest = &after[end + 2..];
+        }
+    }
+    out
 }
 
 static INFLIGHT: Lazy<Mutex<HashMap<String, oneshot::Sender<()>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -263,8 +354,37 @@ async fn send(req: HttpRequest, stream: Option<&Stream>) -> Result<HttpResponse,
         }
     };
 
+    let built = rb.build().map_err(describe_error)?;
+    let mut sent = SentRequest {
+        method: built.method().to_string(),
+        url: built.url().to_string(),
+        headers: built
+            .headers()
+            .iter()
+            .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
+            .collect(),
+        ..Default::default()
+    };
+    if !sent.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("user-agent")) {
+        sent.headers.push(("user-agent".into(), concat!("BalauDeck/", env!("CARGO_PKG_VERSION")).into()));
+    }
+    match built.body() {
+        None => {}
+        Some(b) => match b.as_bytes() {
+            Some(bytes) if std::str::from_utf8(bytes).is_ok() => {
+                let text = String::from_utf8_lossy(&bytes[..bytes.len().min(MAX_SENT_BODY)]).into_owned();
+                if bytes.len() > MAX_SENT_BODY {
+                    sent.body_note = Some(format!("Showing the first {} KB of {} bytes", MAX_SENT_BODY / 1024, bytes.len()));
+                }
+                sent.body_text = Some(text);
+            }
+            Some(bytes) => sent.body_note = Some(format!("{} bytes of binary data", bytes.len())),
+            None => sent.body_note = Some("Multipart form data (streamed — fields and files as set in Body)".into()),
+        },
+    }
+
     let started = Instant::now();
-    let mut resp = rb.send().await.map_err(describe_error)?;
+    let mut resp = client.execute(built).await.map_err(describe_error)?;
     let status = resp.status();
     let http_version = format!("{:?}", resp.version());
     let final_url = resp.url().to_string();
@@ -346,6 +466,7 @@ async fn send(req: HttpRequest, stream: Option<&Stream>) -> Result<HttpResponse,
         time_ms,
         auth_info: None,
         via: None,
+        request: Some(sent),
     })
 }
 
@@ -688,6 +809,7 @@ async fn run_once(
     net: &crate::http_auth::Net,
     stream: Option<&Stream>,
 ) -> Result<HttpResponse, String> {
+    let raw_request = request.clone();
     let (env_name, mut vars) = if env.is_empty() {
         (String::new(), HashMap::new())
     } else {
@@ -739,12 +861,17 @@ async fn run_once(
     }
     let mut r = send(with_auth(request.clone(), &applied), stream).await?;
     r.auth_info = applied.note.clone();
-    if r.status == 401 && applied.oauth_cached {
+    let mut used = applied;
+    if r.status == 401 && used.oauth_cached {
         let again = crate::http_auth::apply(&auth, env, true, net).await?;
         save(&again, &mut vars);
         r = send(with_auth(request, &again), stream).await?;
-        let what = again.note.unwrap_or_default();
+        let what = again.note.clone().unwrap_or_default();
         r.auth_info = Some(format!("401 with cached token → {} and retried", what.trim_start_matches("OAuth: ")));
+        used = again;
+    }
+    if let Some(sent) = r.request.as_mut() {
+        redact_sent(sent, &secret_values(app, env, &raw_request, &used));
     }
     Ok(r)
 }
@@ -813,6 +940,27 @@ mod tests {
             HttpBody::Raw { text, .. } => assert_eq!(text, "{\"a\":\"abc\"} {{"),
             _ => panic!(),
         }
+    }
+
+    #[test]
+    fn redacts_sent_request() {
+        let mut r = SentRequest {
+            method: "POST".into(),
+            url: "https://x.test/a?key=s3cr3tvalue".into(),
+            headers: vec![
+                ("authorization".into(), "Bearer abc.def.ghi".into()),
+                ("x-trace".into(), "has s3cr3tvalue inside".into()),
+                ("accept".into(), "*/*".into()),
+            ],
+            body_text: Some("{\"pw\":\"s3cr3tvalue\",\"u\":\"bob\"}".into()),
+            body_note: None,
+        };
+        redact_sent(&mut r, &["s3cr3tvalue".into(), "abc".into()]);
+        assert_eq!(r.url, "https://x.test/a?key=••••••");
+        assert_eq!(r.headers[0].1, "Bearer ••••••");
+        assert_eq!(r.headers[1].1, "has •••••• inside");
+        assert_eq!(r.headers[2].1, "*/*");
+        assert_eq!(r.body_text.as_deref(), Some("{\"pw\":\"••••••\",\"u\":\"bob\"}"));
     }
 
     #[test]
