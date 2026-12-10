@@ -2,7 +2,7 @@
 // it from the Rust side (no CORS, optional self-signed TLS), and inspect the
 // response (pretty body, headers, cookies, timing).
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from "react";
 import CodeMirror, { EditorView } from "@uiw/react-codemirror";
 import { json } from "@codemirror/lang-json";
 import { xml } from "@codemirror/lang-xml";
@@ -74,6 +74,9 @@ interface ResultSnap {
   resTab: ResTab;
 }
 const RESULTS = new Map<string, ResultSnap>();
+const SIDE_W_KEY = "balaudeck.api.sideWidth";
+const SIDE_W_MIN = 180;
+const SIDE_W_MAX = 560;
 const RESULTS_MAX = 60;
 function keepResult(keys: string[], snap: ResultSnap) {
   for (const k of keys) {
@@ -310,6 +313,37 @@ export function ApiPanel({
   const sendRef = useRef<() => void>(() => {});
   const saveRef = useRef<() => void>(() => {});
   const [sideOpen, setSideOpen] = useState(() => window.innerWidth > 760);
+  // Collections sidebar width (drag the divider); remembered across sessions.
+  const [sideW, setSideW] = useState(() => {
+    const v = Number(localStorage.getItem(SIDE_W_KEY));
+    return v >= SIDE_W_MIN && v <= SIDE_W_MAX ? v : 250;
+  });
+  const [sideDrag, setSideDrag] = useState(false);
+  function startSideResize(e: ReactPointerEvent) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sideW;
+    let w = startW;
+    const handle = e.currentTarget as HTMLElement;
+    handle.setPointerCapture(e.pointerId);
+    setSideDrag(true);
+    document.body.style.cursor = "col-resize";
+    const onMove = (ev: PointerEvent) => {
+      w = Math.min(SIDE_W_MAX, Math.max(SIDE_W_MIN, startW + ev.clientX - startX));
+      setSideW(w);
+    };
+    const onUp = () => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      document.body.style.cursor = "";
+      setSideDrag(false);
+      localStorage.setItem(SIDE_W_KEY, String(w));
+    };
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+  }
   const [history, setHistory] = useState<HistoryEntry[]>(loadHistory);
   const [envModal, setEnvModal] = useState(false);
   const [saveAs, setSaveAs] = useState<{ name: string; collId: string; folderId: string } | null>(null);
@@ -615,7 +649,11 @@ export function ApiPanel({
     pretty && shown?.lang === "json" ? [json()] : pretty && shown?.lang === "xml" ? [xml()] : pretty && shown?.lang === "html" ? [html()] : [];
 
   return (
-    <div className={"api-layout" + (sideOpen ? " side-open" : "")} ref={rootRef}>
+    <div
+      className={"api-layout" + (sideOpen ? " side-open" : "")}
+      ref={rootRef}
+      style={{ "--api-side-w": `${sideW}px` } as CSSProperties}
+    >
       {sideOpen && (
         <ApiSidebar
           collections={visColls}
@@ -636,6 +674,17 @@ export function ApiPanel({
             setRunner({ collId: c.id, folderId });
             if (window.innerWidth <= 760) setSideOpen(false);
           }}
+        />
+      )}
+      {sideOpen && (
+        <div
+          className={"api-side-resizer" + (sideDrag ? " dragging" : "")}
+          onPointerDown={startSideResize}
+          onDoubleClick={() => {
+            setSideW(250);
+            localStorage.setItem(SIDE_W_KEY, "250");
+          }}
+          title="Drag to resize · double-click to reset"
         />
       )}
     <div className="api-pane">
