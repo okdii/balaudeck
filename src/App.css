@@ -11125,3 +11125,29 @@ button.primary.small {
 @media (max-width: 760px) {
   .api-side-resizer { display: none; }
 }
+
+/* HTTP API: drag handle between the request editor and the response */
+.api-split-resizer {
+  flex: 0 0 10px;
+  margin: -5px 0 -15px;
+  position: relative;
+  z-index: 3;
+  cursor: row-resize;
+  touch-action: none;
+}
+.api-split-resizer::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.api-split-resizer:hover::after,
+.api-split-resizer.dragging::after {
+  background: var(--teal);
+}

@@ -77,6 +77,7 @@ const RESULTS = new Map<string, ResultSnap>();
 const SIDE_W_KEY = "balaudeck.api.sideWidth";
 const SIDE_W_MIN = 180;
 const SIDE_W_MAX = 560;
+const REQ_H_KEY = "balaudeck.api.reqHeight";
 const RESULTS_MAX = 60;
 function keepResult(keys: string[], snap: ResultSnap) {
   for (const k of keys) {
@@ -319,6 +320,43 @@ export function ApiPanel({
     return v >= SIDE_W_MIN && v <= SIDE_W_MAX ? v : 250;
   });
   const [sideDrag, setSideDrag] = useState(false);
+  // Request/response split: request section height in px (null = automatic).
+  const reqRef = useRef<HTMLDivElement>(null);
+  const [reqH, setReqH] = useState<number | null>(() => {
+    const v = Number(localStorage.getItem(REQ_H_KEY));
+    return v >= 60 ? v : null;
+  });
+  const [reqDrag, setReqDrag] = useState(false);
+  function startReqResize(e: ReactPointerEvent) {
+    e.preventDefault();
+    const el = reqRef.current;
+    const pane = el?.parentElement;
+    if (!el || !pane) return;
+    const startY = e.clientY;
+    const startH = el.getBoundingClientRect().height;
+    // Leave the response at least ~140px.
+    const maxH = Math.max(120, pane.getBoundingClientRect().height - 220);
+    let h = startH;
+    const handle = e.currentTarget as HTMLElement;
+    handle.setPointerCapture(e.pointerId);
+    setReqDrag(true);
+    document.body.style.cursor = "row-resize";
+    const onMove = (ev: PointerEvent) => {
+      h = Math.round(Math.min(maxH, Math.max(60, startH + ev.clientY - startY)));
+      setReqH(h);
+    };
+    const onUp = () => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      document.body.style.cursor = "";
+      setReqDrag(false);
+      localStorage.setItem(REQ_H_KEY, String(h));
+    };
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+  }
   function startSideResize(e: ReactPointerEvent) {
     e.preventDefault();
     const startX = e.clientX;
@@ -820,7 +858,11 @@ export function ApiPanel({
         ))}
       </div>
 
-      <div className="api-req">
+      <div
+        className="api-req"
+        ref={reqRef}
+        style={reqH ? { height: reqH, maxHeight: "none", flex: "0 0 auto" } : undefined}
+      >
         {reqTab === "params" && (
           <KvTable rows={d.params} onChange={(params) => update({ params })} keyHint="Param" valueHint="Value" />
         )}
@@ -1011,6 +1053,15 @@ export function ApiPanel({
           </div>
         )}
       </div>
+      <div
+        className={"api-split-resizer" + (reqDrag ? " dragging" : "")}
+        onPointerDown={startReqResize}
+        onDoubleClick={() => {
+          setReqH(null);
+          localStorage.removeItem(REQ_H_KEY);
+        }}
+        title="Drag to resize · double-click to reset"
+      />
 
       {error && <pre className="error">{maskSecrets(error)}</pre>}
       {error && !explain && (
