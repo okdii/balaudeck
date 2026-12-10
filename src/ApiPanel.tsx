@@ -16,7 +16,6 @@ import { AuthEditor, JwtInspector } from "./ApiAuth";
 import type { ApiCollectionRec, ApiEnv, SshProfile } from "./types";
 import {
   collData,
-  extractValue,
   findRequest,
   folderList,
   inheritedAuth,
@@ -32,6 +31,9 @@ import {
 import { isDark } from "./settings";
 import { looksLikeCurl, parseCurl, toCurl } from "./apiImport";
 import { maskText } from "./privacy";
+import { LOGIN_TOKENS, applyExtracts, effectiveAuth as effAuth, sendDraft } from "./apiRun";
+import { TEST_OPS, newTest, runTests, type TestOp, type TestResult, type TestRule } from "./apiTests";
+import { ApiRunner, TestResults } from "./ApiRunner";
 import {
   BODY_MODES,
   METHODS,
@@ -39,9 +41,7 @@ import {
   fmtBytes,
   httpAuthClear,
   httpCancel,
-  httpSend,
   vaultSecrets,
-  type ApiAuth,
   parseSetCookies,
   requestPart,
   splitQuery,
@@ -66,12 +66,9 @@ function loadDraft(paneId: string): ApiDraft {
   return emptyDraft();
 }
 
-type ReqTab = "params" | "auth" | "headers" | "body" | "extract" | "settings";
+type ReqTab = "params" | "auth" | "headers" | "body" | "extract" | "tests" | "settings";
 
-/** Tokens from "Bearer from login request" auth, per login request + env.
- *  Memory only — never persisted. */
-const LOGIN_TOKENS = new Map<string, string>();
-type ResTab = "body" | "headers" | "cookies";
+type ResTab = "body" | "headers" | "cookies" | "tests";
 
 /** Editable key/value rows with an always-present blank row at the end. */
 function KvTable<T extends KV>({
@@ -158,6 +155,76 @@ function KvTable<T extends KV>({
   );
 }
 
+/** Assertion rows: source, operator, expected — with an always-present add button. */
+function TestsEditor({ rules, onChange }: { rules: TestRule[]; onChange: (r: TestRule[]) => void }) {
+  const set = (i: number, patch: Partial<TestRule>) => onChange(rules.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  return (
+    <>
+      <div className="api-kv">
+        {rules.map((r, i) => {
+          const op = TEST_OPS.find((o) => o.id === r.op);
+          return (
+            <div key={i} className={"api-kv-row api-test-row" + (r.enabled ? "" : " off")}>
+              <input
+                type="checkbox"
+                checked={r.enabled}
+                onChange={(e) => set(i, { enabled: e.target.checked })}
+                aria-label="Enabled"
+              />
+              <input
+                value={r.source}
+                placeholder="status, $.id, header:Name"
+                list="api-test-sources"
+                onChange={(e) => set(i, { source: e.target.value })}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+              />
+              <select value={r.op} onChange={(e) => set(i, { op: e.target.value as TestOp })} aria-label="Operator">
+                {TEST_OPS.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+              <input
+                value={op?.needsValue ? r.expected : ""}
+                disabled={!op?.needsValue}
+                placeholder={op?.needsValue ? "expected" : ""}
+                onChange={(e) => set(i, { expected: e.target.value })}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+              />
+              <button className="icon" onClick={() => onChange(rules.filter((_, j) => j !== i))} title="Remove" aria-label="Remove">
+                <Icon name="x" size={13} />
+              </button>
+            </div>
+          );
+        })}
+      </div>
+      <datalist id="api-test-sources">
+        <option value="status" />
+        <option value="time" />
+        <option value="size" />
+        <option value="body" />
+        <option value="header:Content-Type" />
+        <option value="$." />
+      </datalist>
+      <div className="form-row">
+        <button className="ghost small" onClick={() => onChange([...rules, newTest()])}>
+          <Icon name="plus" size={12} /> Add test
+        </button>
+      </div>
+      <p className="settings-hint">
+        Checked after every send and by the collection runner (▶ on a collection or folder). Sources:{" "}
+        <code>status</code> (<code>2xx</code> works with “equals”), <code>time</code> in ms, <code>size</code> in bytes,{" "}
+        <code>body</code>, <code>header:Name</code>, or JSONPath like <code>$.data[0].id</code>.
+      </p>
+    </>
+  );
+}
+
 function prettyBody(res: ApiResponse, contentType: string): { text: string; lang: "json" | "xml" | "html" | null } {
   const text = res.body_text ?? "";
   if (/json/i.test(contentType) || /^\s*[[{]/.test(text)) {
@@ -216,6 +283,8 @@ export function ApiPanel({
   const [extracted, setExtracted] = useState<{ key: string; ok: boolean; note: string }[]>([]);
   const [jwtOpen, setJwtOpen] = useState<string | null>(null);
   const [authNote, setAuthNote] = useState("");
+  const [tested, setTested] = useState<TestResult[]>([]);
+  const [runner, setRunner] = useState<{ collId: string; folderId: string | null } | null>(null);
 
   const saved = d.savedId ? findRequest(collections, d.savedId) : null;
   // A collection may route its requests through an SSH connection.
@@ -289,10 +358,14 @@ export function ApiPanel({
     setSending(id);
     setError("");
     setExtracted([]);
+    setTested([]);
     setAuthNote("");
     try {
       const r = await sendWithAuth(id);
       setRes(r);
+      const t = runTests(d.tests, r);
+      setTested(t);
+      if (t.length && t.some((x) => !x.ok)) setResTab("tests");
       setHistory(pushHistory({ method: d.method, url: d.url, status: r.status, ms: r.time_ms, draft: d }));
       await runExtracts(r);
     } catch (e) {
@@ -305,70 +378,18 @@ export function ApiPanel({
   }
   sendRef.current = send;
 
-  /** The auth this request really uses (inherit resolved). */
-  function effectiveAuth(draft: ApiDraft, savedId?: string): ApiAuth {
-    const a = draft.auth ?? { type: "inherit" };
-    if (a.type !== "inherit") return a;
-    return inheritedAuth(collections, savedId)?.auth ?? { type: "none" };
-  }
+  const effectiveAuth = (draft: ApiDraft, savedId?: string) => effAuth(collections, draft, savedId);
 
-  /** Send, handling "Bearer from login request": run the login request for a
-   *  token (cached in memory), and on a 401 log in again and retry once. */
   async function sendWithAuth(id: string): Promise<ApiResponse> {
-    const a = effectiveAuth(d, d.savedId);
-    if (a.type !== "login") return httpSend(id, d, a, viaSsh);
-    const key = `${a.request_id}|${d.envId ?? ""}`;
-    const login = async (): Promise<string> => {
-      const hit = findRequest(collections, a.request_id);
-      if (!hit) throw new Error("Login request not found — pick it again in the Auth tab");
-      const ld: ApiDraft = { ...emptyDraft(), ...hit.node.draft, envId: d.envId };
-      let la = effectiveAuth(ld, hit.node.id);
-      if (la.type === "login") la = { type: "none" };
-      const r = await httpSend(id, ld, la, hit.coll.via_ssh_profile_id);
-      if (r.status >= 400) throw new Error(`Login request "${hit.node.name}" failed: ${r.status} ${r.status_text}`);
-      const v = extractValue(a.path || "$.token", r.body_text, r.headers);
-      if (!v) throw new Error(`Login response has no ${a.path || "$.token"}`);
-      LOGIN_TOKENS.set(key, v);
-      return v;
-    };
-    const bearer = (token: string): ApiAuth => ({ type: "bearer", token, prefix: a.prefix });
-    let token = LOGIN_TOKENS.get(key);
-    const cached = !!token;
-    if (!token) token = await login();
-    let r = await httpSend(id, d, bearer(token), viaSsh);
-    if (r.status === 401 && cached) {
-      token = await login();
-      r = await httpSend(id, d, bearer(token), viaSsh);
-      setAuthNote("401 with cached token → logged in again and retried");
-    } else {
-      setAuthNote(cached ? "Login: cached token" : "Login: new token");
-    }
+    const { res: r, note } = await sendDraft(id, d, collections, viaSsh);
+    if (note) setAuthNote(note);
     return r;
   }
 
   async function runExtracts(r: ApiResponse) {
-    const rules = d.extracts.filter((x) => x.enabled && x.key.trim() && x.value.trim());
-    if (!rules.length) return;
-    if (!d.envId) {
-      setExtracted(rules.map((x) => ({ key: x.key, ok: false, note: "pick an environment to store it" })));
-      return;
-    }
-    const out: { key: string; ok: boolean; note: string }[] = [];
-    for (const x of rules) {
-      const v = extractValue(x.value, r.body_text, r.headers);
-      if (v === undefined) {
-        out.push({ key: x.key, ok: false, note: `${x.value} not found` });
-        continue;
-      }
-      try {
-        await api.apiEnvSetVar(d.envId, x.key.trim(), v);
-        out.push({ key: x.key, ok: true, note: v.length > 40 ? `${v.slice(0, 40)}…` : v });
-      } catch (e) {
-        out.push({ key: x.key, ok: false, note: String(e) });
-      }
-    }
+    const out = await applyExtracts(d, r);
     setExtracted(out);
-    await onStoreChanged();
+    if (out.some((x) => x.ok)) await onStoreChanged();
   }
 
   /** Open a saved request (or history entry) in this pane. */
@@ -376,6 +397,7 @@ export function ApiPanel({
     if (dirty && !(await confirmDiscard())) return;
     setD({ ...emptyDraft(), ...next, envId: d.envId, savedId });
     setRes(null);
+    setTested([]);
     setError("");
     setExtracted([]);
   }
@@ -485,6 +507,10 @@ export function ApiPanel({
           }}
           onHistoryCleared={() => setHistory([])}
           onChanged={onStoreChanged}
+          onRunCollection={(c, folderId) => {
+            setRunner({ collId: c.id, folderId });
+            if (window.innerWidth <= 760) setSideOpen(false);
+          }}
         />
       )}
     <div className="api-pane">
@@ -609,6 +635,7 @@ export function ApiPanel({
             ["headers", `Headers${count(d.headers) ? ` ${count(d.headers)}` : ""}`],
             ["body", `Body${d.bodyMode !== "none" ? " •" : ""}`],
             ["extract", `Extract${d.extracts.filter((x) => x.enabled && x.key).length ? ` ${d.extracts.filter((x) => x.enabled && x.key).length}` : ""}`],
+            ["tests", `Tests${(d.tests ?? []).filter((t) => t.enabled).length ? ` ${(d.tests ?? []).filter((t) => t.enabled).length}` : ""}`],
             ["settings", "Settings"],
           ] as [ReqTab, string][]
         ).map(([id, label]) => (
@@ -714,6 +741,7 @@ export function ApiPanel({
             </p>
           </>
         )}
+        {reqTab === "tests" && <TestsEditor rules={d.tests ?? []} onChange={(tests) => update({ tests })} />}
         {reqTab === "auth" && (
           <>
             <AuthEditor
@@ -811,6 +839,15 @@ export function ApiPanel({
                 {res.truncated ? " (truncated)" : ""}
               </span>
               <span className="api-res-ver">{res.http_version.replace("HTTP/", "HTTP ")}</span>
+              {tested.length > 0 && (
+                <button
+                  className={"api-test-badge " + (tested.every((t) => t.ok) ? "ok" : "bad")}
+                  onClick={() => setResTab("tests")}
+                  title="Test results"
+                >
+                  {tested.every((t) => t.ok) ? "✓" : "✗"} {tested.filter((t) => t.ok).length}/{tested.length} tests
+                </button>
+              )}
               {sending && <Spinner size={13} />}
             </div>
             <div className="seg api-tabs">
@@ -819,6 +856,9 @@ export function ApiPanel({
                   ["body", "Body"],
                   ["headers", `Headers ${res.headers.length}`],
                   ["cookies", `Cookies${cookies.length ? ` ${cookies.length}` : ""}`],
+                  ...(tested.length
+                    ? ([["tests", `Tests ${tested.filter((t) => t.ok).length}/${tested.length}`]] as [ResTab, string][])
+                    : []),
                 ] as [ResTab, string][]
               ).map(([id, label]) => (
                 <button key={id} className={resTab === id ? "on" : ""} onClick={() => setResTab(id)}>
@@ -877,6 +917,9 @@ export function ApiPanel({
                 </tbody>
               </table>
             )}
+            {resTab === "tests" && (
+              <TestResults results={tested} />
+            )}
             {resTab === "cookies" &&
               (cookies.length ? (
                 <table className="api-htable">
@@ -899,6 +942,24 @@ export function ApiPanel({
         )}
       </div>
     </div>
+      {runner && (() => {
+        const c = collections.find((x) => x.id === runner.collId);
+        return c ? (
+          <ApiRunner
+            coll={c}
+            folderId={runner.folderId}
+            collections={collections}
+            envs={envs}
+            initialEnvId={d.envId}
+            onClose={() => setRunner(null)}
+            onStoreChanged={onStoreChanged}
+            onOpenRequest={(n) => {
+              setRunner(null);
+              void openDraft(n.draft, n.id);
+            }}
+          />
+        ) : null;
+      })()}
       {jwtOpen !== null && <JwtInspector initial={jwtOpen} onClose={() => setJwtOpen(null)} />}
       {envModal && (
         <ApiEnvModal

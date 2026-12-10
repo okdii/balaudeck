@@ -1,6 +1,7 @@
 // HTTP API client model: the editable request (draft) shared by the API pane,
 // and the conversion to the backend's `http_send` wire format.
 
+import type { TestRule } from "./apiTests";
 import { invoke } from "@tauri-apps/api/core";
 
 export interface KV {
@@ -206,6 +207,8 @@ export interface ApiDraft {
   followRedirects: boolean;
   insecure: boolean;
   extracts: ExtractRule[];
+  /** Assertions checked after each response. */
+  tests: TestRule[];
   auth: ApiAuth;
   /** Environment whose `{{variables}}` fill this request (pane-level choice). */
   envId?: string;
@@ -228,6 +231,7 @@ export function emptyDraft(): ApiDraft {
     followRedirects: true,
     insecure: false,
     extracts: [],
+    tests: [],
     auth: { type: "inherit" },
   };
 }

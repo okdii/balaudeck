@@ -10676,3 +10676,181 @@ button.ghost.on {
 .api-via svg {
   flex-shrink: 0;
 }
+
+/* HTTP API tests + collection runner */
+.api-test-row select {
+  flex: 0 0 auto;
+  max-width: 130px;
+}
+.api-test-row input:disabled {
+  opacity: 0.4;
+}
+.api-test-badge {
+  font-size: 11.5px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  border: 1px solid currentColor;
+  background: transparent;
+  cursor: pointer;
+}
+.api-test-badge.ok {
+  color: #16a34a;
+}
+.api-test-badge.bad {
+  color: #dc2626;
+}
+.api-test-results {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  font-size: 12.5px;
+}
+.api-test-results li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 6px;
+  padding: 3px 0;
+  align-items: baseline;
+}
+.api-test-results .lbl,
+.api-test-results .act {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+}
+.api-test-results .mark {
+  width: 14px;
+  font-weight: 700;
+}
+.api-test-results li.ok .mark {
+  color: #16a34a;
+}
+.api-test-results li.bad .mark,
+.api-test-results li.bad .act {
+  color: #dc2626;
+}
+.api-test-results .lbl {
+  font-family: var(--mono, ui-monospace, monospace);
+}
+.api-test-results .act {
+  font-size: 11.5px;
+  word-break: break-all;
+}
+.api-runner {
+  width: min(720px, 96vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+}
+.api-runner h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.api-runner-opts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  align-items: flex-end;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+}
+.api-runner-opts label:not(.check-row) {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.api-runner-opts input[type="number"] {
+  width: 80px;
+}
+.api-runner-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  flex: 1 1 auto;
+  min-height: 60px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.api-runner-list > li {
+  border-bottom: 1px solid var(--border);
+  padding: 5px 8px;
+}
+.api-runner-list > li:last-child {
+  border-bottom: none;
+}
+.api-runner-list > li.off {
+  opacity: 0.5;
+}
+.api-runner-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  min-width: 0;
+}
+.api-runner-state {
+  width: 14px;
+  text-align: center;
+  font-weight: 700;
+}
+.api-runner-list li.ok .api-runner-state {
+  color: #16a34a;
+}
+.api-runner-list li.bad .api-runner-state {
+  color: #dc2626;
+}
+.api-runner-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.api-runner-ms {
+  white-space: nowrap;
+  opacity: 0.7;
+  font-size: 11.5px;
+}
+.api-runner-detail {
+  padding: 4px 0 2px 42px;
+}
+.api-runner-detail pre.error {
+  margin: 4px 0;
+}
+.api-runner-sum {
+  margin: 10px 0 0;
+  font-size: 13px;
+}
+.api-runner-sum .ok {
+  color: #16a34a;
+}
+.api-runner-sum .bad {
+  color: #dc2626;
+}
+.api-runner button.danger {
+  background: #dc2626;
+  border-color: #dc2626;
+  color: #fff;
+}
+.api-runner-row input[type="checkbox"] {
+  width: auto;
+  height: auto;
+  flex: 0 0 auto;
+  margin: 0;
+}
+.api-runner-row .icon,
+.api-runner-row .api-status {
+  flex: 0 0 auto;
+}
+.api-test-row > input:not([type="checkbox"]) {
+  flex: 1 1 0;
+  min-width: 0;
+}
