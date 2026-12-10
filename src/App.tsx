@@ -10,6 +10,7 @@ import { RedisPanel } from "./RedisPanel";
 import { S3Panel } from "./S3Panel";
 import { NotePane } from "./NotePane";
 import { ApiPanel } from "./ApiPanel";
+import { ApiConnEditor } from "./ApiConnEditor";
 import { Sidebar } from "./Sidebar";
 import { ProfileEditor } from "./ProfileEditor";
 import { SyncModal } from "./SyncModal";
@@ -49,6 +50,7 @@ import { openDbConnection } from "./dbConnect";
 import { allTags, connColor, DB_ENGINES } from "./types";
 import type {
   ConnKind,
+  ApiCollectionRec,
   DbEngine,
   DbProfile,
   Note,
@@ -83,6 +85,8 @@ interface Pane {
    *  after a relaunch (profile id + database, never the password). */
   erdProfileId?: string;
   erdDb?: string;
+  /** HTTP API pane opened from a sidebar connection: the collection it shows. */
+  apiCollectionId?: string;
 }
 
 // The layout of a tab is a recursive split tree: a leaf holds one pane; a split
@@ -198,6 +202,7 @@ type EditorState =
   | { kind: "db"; profile?: DbProfile; engine?: DbEngine; folderId?: string | null }
   | { kind: "sftp"; profile?: SftpProfile; folderId?: string | null }
   | { kind: "tunnel"; profile?: TunnelProfile; folderId?: string | null }
+  | { kind: "api"; profile?: ApiCollectionRec; folderId?: string | null }
   | null;
 
 const KIND_META: Record<PaneKind, { icon: IconName; label: string }> = {
@@ -1194,6 +1199,9 @@ function App() {
     } else if (kind === "tunnel") {
       const p = store.tunnel.find((x) => x.id === id);
       if (p) openTab({ kind: "tunnel", title: connTitle(p), tunnelProfile: p });
+    } else if (kind === "api") {
+      const c = (store.api_collections ?? []).find((x) => x.id === id);
+      if (c) openTab({ kind: "api", title: c.name || "HTTP API", apiCollectionId: c.id });
     } else {
       const p = store.db.find((x) => x.id === id);
       if (p) openTab({ kind: "db", title: dbTitle(p), dbProfile: p });
@@ -1206,6 +1214,8 @@ function App() {
     else if (kind === "sftp") openEditor({ kind, profile: store.sftp.find((x) => x.id === id) });
     else if (kind === "tunnel")
       openEditor({ kind, profile: store.tunnel.find((x) => x.id === id) });
+    else if (kind === "api")
+      openEditor({ kind, profile: (store.api_collections ?? []).find((x) => x.id === id) });
     else openEditor({ kind, profile: store.db.find((x) => x.id === id) });
   }
 
@@ -1213,6 +1223,7 @@ function App() {
     if (kind === "ssh") await api.sshProfileDelete(id);
     else if (kind === "sftp") await api.sftpProfileDelete(id);
     else if (kind === "tunnel") await api.tunnelProfileDelete(id);
+    else if (kind === "api") await api.apiCollectionDelete(id);
     else await api.dbProfileDelete(id);
     reload();
   }
@@ -1637,6 +1648,7 @@ function App() {
               paneId={p.id}
               onTitle={(t) => setPaneTitle(p.id, t)}
               collections={store.api_collections ?? []}
+              collectionId={p.apiCollectionId}
               envs={store.api_envs ?? []}
               onStoreChanged={reload}
             />
@@ -2120,7 +2132,20 @@ function App() {
           );
         })()}
 
-      {editor && (
+      {editor?.kind === "api" && (
+        <ApiConnEditor
+          initial={editor.profile}
+          presetFolder={editor.folderId}
+          folders={store.folders}
+          knownTags={allTags(store)}
+          onClose={() => setEditor(null)}
+          onSaved={async (c, isNew) => {
+            await reload();
+            if (isNew) openTab({ kind: "api", title: c.name || "HTTP API", apiCollectionId: c.id });
+          }}
+        />
+      )}
+      {editor && editor.kind !== "api" && (
         <ProfileEditor
           kind={editor.kind}
           initial={editor.profile}

@@ -269,6 +269,11 @@ pub struct ApiCollection {
     pub data: serde_json::Value,
     #[serde(default)]
     pub updated_at: i64,
+    /// Sidebar folder: a collection is listed as a connection.
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -997,6 +1002,11 @@ pub fn profile_set_folder(
                 p.folder_id = folder_id;
             }
         }
+        "api" => {
+            if let Some(c) = store.api_collections.iter_mut().find(|c| c.id == id) {
+                c.folder_id = folder_id;
+            }
+        }
         _ => {
             if let Some(p) = store.db.iter_mut().find(|p| p.id == id) {
                 p.folder_id = folder_id;
@@ -1070,6 +1080,11 @@ pub fn profile_duplicate(app: AppHandle, kind: String, id: String) -> Result<Pro
             dup.name = format!("{} copy", src.name);
             store.db.push(dup);
             copy_secret("db", &id, &new_id, "password");
+        }
+        "api" => {
+            let src = store.api_collections.iter().find(|c| c.id == id).ok_or("collection not found")?;
+            let dup = duplicate_collection(src, &new_id);
+            store.api_collections.push(dup);
         }
         _ => return Err(format!("unknown profile kind: {kind}")),
     }
@@ -1145,6 +1160,74 @@ pub fn api_collection_delete(app: AppHandle, id: String) -> Result<(), String> {
     }
     store.api_collections.retain(|c| c.id != id);
     write_store(&app, &store)
+}
+
+/// Copy of a collection under `new_id`: every request/folder gets a fresh id and
+/// keychain-backed auth secrets are copied to the new owners, so deleting
+/// either collection never removes the other's secrets.
+fn duplicate_collection(src: &ApiCollection, new_id: &str) -> ApiCollection {
+    let mut ids = std::collections::HashMap::new();
+    ids.insert(src.id.clone(), new_id.to_string());
+    fn collect(v: &serde_json::Value, ids: &mut std::collections::HashMap<String, String>) {
+        match v {
+            serde_json::Value::Object(m) => {
+                if let (Some(serde_json::Value::String(id)), Some(serde_json::Value::String(t))) = (m.get("id"), m.get("type")) {
+                    if t == "request" || t == "folder" {
+                        ids.insert(id.clone(), uuid::Uuid::new_v4().to_string());
+                    }
+                }
+                m.values().for_each(|x| collect(x, ids));
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| collect(x, ids)),
+            _ => {}
+        }
+    }
+    collect(&src.data, &mut ids);
+    for (owner, field) in kc_refs(&src.data) {
+        if let Some(n) = ids.get(&owner) {
+            copy_secret("apireq", &owner, n, &field);
+        }
+    }
+    fn remap(v: &mut serde_json::Value, ids: &std::collections::HashMap<String, String>) {
+        match v {
+            serde_json::Value::String(s) => {
+                if s.contains("{{$kc:") {
+                    for (o, n) in ids {
+                        let from = format!("{{{{$kc:{o}:");
+                        if s.contains(&from) {
+                            *s = s.replace(&from, &format!("{{{{$kc:{n}:"));
+                        }
+                    }
+                }
+            }
+            serde_json::Value::Object(m) => {
+                for (k, x) in m.iter_mut() {
+                    // Node ids, and the login-auth pointer to a saved request.
+                    if k == "id" || k == "request_id" {
+                        if let serde_json::Value::String(s) = x {
+                            if let Some(n) = ids.get(s.as_str()) {
+                                *s = n.clone();
+                                continue;
+                            }
+                        }
+                    }
+                    remap(x, ids);
+                }
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(|x| remap(x, ids)),
+            _ => {}
+        }
+    }
+    let mut data = src.data.clone();
+    remap(&mut data, &ids);
+    ApiCollection {
+        id: new_id.to_string(),
+        name: format!("{} copy", src.name),
+        data,
+        updated_at: src.updated_at,
+        folder_id: src.folder_id.clone(),
+        tags: src.tags.clone(),
+    }
 }
 
 /// Every `{{$kc:<owner>:<field>}}` keychain reference in a collection tree.
@@ -1646,6 +1729,39 @@ pub fn local_listdir(cwd: Option<String>, dir: String) -> Result<Vec<String>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_collection_remaps_ids() {
+        let src = ApiCollection {
+            id: "c1".into(),
+            name: "Prod".into(),
+            data: serde_json::json!({
+                "auth": {"type": "bearer", "token": "{{$kc:c1:token}}"},
+                "items": [
+                    {"type": "folder", "id": "f1", "name": "F", "items": [
+                        {"type": "request", "id": "r1", "name": "Login", "draft": {"auth": {"type": "basic", "password": "{{$kc:r1:password}}"}}}
+                    ]},
+                    {"type": "request", "id": "r2", "name": "Q", "draft": {"auth": {"type": "login", "request_id": "r1"}}}
+                ]
+            }),
+            updated_at: 1,
+            folder_id: Some("fold".into()),
+            tags: vec!["prod".into()],
+        };
+        let d = duplicate_collection(&src, "c2");
+        assert_eq!(d.id, "c2");
+        assert_eq!(d.name, "Prod copy");
+        assert_eq!(d.folder_id.as_deref(), Some("fold"));
+        let text = d.data.to_string();
+        for old in ["\"f1\"", "\"r1\"", "\"r2\"", "$kc:c1:", "$kc:r1:"] {
+            assert!(!text.contains(old), "{old} still in {text}");
+        }
+        assert!(text.contains("{{$kc:c2:token}}"));
+        // The login pointer follows the renamed request.
+        let login_req = d.data["items"][0]["items"][0]["id"].as_str().unwrap().to_string();
+        assert_eq!(d.data["items"][1]["draft"]["auth"]["request_id"], login_req.as_str());
+        assert_eq!(kc_refs(&d.data).len(), 2);
+    }
 
     #[test]
     fn bundle_roundtrip() {

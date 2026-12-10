@@ -10607,3 +10607,53 @@ button.ghost.on {
 .api-chip svg {
   margin-right: 4px;
 }
+/* HTTP API connection editor */
+.api-conn-modal {
+  width: min(560px, 94vw);
+}
+.api-conn-source {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+.api-conn-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.api-conn-source .seg {
+  align-self: flex-start;
+  flex-wrap: wrap;
+}
+.api-conn-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.api-conn-file .muted {
+  font-size: 12px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.api-conn-paste {
+  min-height: 120px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  resize: vertical;
+}
+.api-conn-preview {
+  font-size: 12.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.api-conn-preview .warn {
+  color: #d97706;
+}
+.api-conn-source .error {
+  color: var(--danger, #dc2626);
+  font-size: 12.5px;
+}

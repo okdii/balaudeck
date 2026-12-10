@@ -56,6 +56,7 @@ const GLYPH: Record<ConnKind, IconName> = {
   sftp: "sftp",
   tunnel: "tunnel",
   db: "database",
+  api: "api",
 };
 
 const NEW_TYPES: {
@@ -71,7 +72,17 @@ const NEW_TYPES: {
   { kind: "tunnel", label: "Tunnel" },
   { kind: "db", label: "Database" },
   { kind: "db", label: "Object storage", engine: "s3", icon: "bucket", color: DB_ENGINES.s3.color },
+  { kind: "api", label: "HTTP API" },
 ];
+
+/** Requests in a saved API collection tree (folders recursed). */
+function countRequests(items: unknown): number {
+  if (!Array.isArray(items)) return 0;
+  return items.reduce<number>((n, it) => {
+    const node = it as { type?: string; items?: unknown[] };
+    return n + (node?.type === "folder" ? countRequests(node.items) : node?.type === "request" ? 1 : 0);
+  }, 0);
+}
 
 const endpoint = (user: string, host: string, port: number) =>
   host ? `${user ? user + "@" : ""}${host}:${port}` : "";
@@ -281,6 +292,18 @@ export function Sidebar(props: Props) {
         badge: p.engine && p.engine !== "mysql" ? meta.badge : undefined,
         folderId: p.folder_id ?? null,
         tags: p.tags ?? [],
+      };
+    }),
+    ...(store.api_collections ?? []).map((c) => {
+      const n = countRequests((c.data as { items?: unknown[] } | null)?.items);
+      return {
+        id: c.id,
+        kind: "api" as ConnKind,
+        name: c.name || "HTTP API",
+        sub: `${n} request${n === 1 ? "" : "s"}`,
+        glyph: GLYPH.api,
+        folderId: c.folder_id ?? null,
+        tags: c.tags ?? [],
       };
     }),
   ];

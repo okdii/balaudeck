@@ -52,6 +52,7 @@ export function ApiSidebar({
   onHistoryCleared,
   onChanged,
   onRunCollection,
+  scoped,
 }: {
   collections: ApiCollectionRec[];
   history: HistoryEntry[];
@@ -62,6 +63,8 @@ export function ApiSidebar({
   onChanged: () => Promise<void> | void;
   /** Run every request in a collection/folder (collection runner). */
   onRunCollection?: (coll: ApiCollectionRec, folderId: string | null) => void;
+  /** Showing one sidebar connection's collection: no "new collection" here. */
+  scoped?: boolean;
 }) {
   const [tab, setTab] = useState<"collections" | "history">("collections");
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -256,19 +259,24 @@ export function ApiSidebar({
               spellCheck={false}
               autoCapitalize="off"
             />
-            <button className="icon" title="New collection" onClick={newCollection}>
-              <Icon name="plus" size={14} />
-            </button>
+            {!scoped && (
+              <button className="icon" title="New collection" onClick={newCollection}>
+                <Icon name="plus" size={14} />
+              </button>
+            )}
           </div>
           <div className="api-tree">
             {collections.length === 0 && (
               <p className="empty">No collections yet. Create one with +, or save the current request (⌘S).</p>
             )}
             {collections.map((c) => {
-              const isOpen = !!open[c.id] || !!q;
+              const isOpen = (scoped ? open[c.id] !== false : !!open[c.id]) || !!q;
               return (
                 <div key={c.id}>
-                  <div className="api-tree-row coll" onClick={() => toggle(c.id)}>
+                  <div
+                    className="api-tree-row coll"
+                    onClick={() => (scoped ? setOpen((o) => ({ ...o, [c.id]: !isOpen })) : toggle(c.id))}
+                  >
                     <Icon name={isOpen ? "chevronDown" : "chevronRight"} size={12} />
                     <Icon name="layers" size={13} />
                     {renaming === c.id ? (

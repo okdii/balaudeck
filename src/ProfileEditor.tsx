@@ -46,6 +46,7 @@ const LABEL: Record<ConnKind, string> = {
   sftp: "SFTP",
   tunnel: "Tunnel",
   db: "Database",
+  api: "HTTP API",
 };
 
 /** Preset accent colours for tagging a connection (red…slate, spread round the

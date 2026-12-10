@@ -1,6 +1,6 @@
 export type SshAuth = "password" | "key" | "agent";
 
-export type ConnKind = "ssh" | "sftp" | "tunnel" | "db";
+export type ConnKind = "ssh" | "sftp" | "tunnel" | "db" | "api";
 
 /**
  * A distinct accent colour per connection kind, so the glyphs in the sidebar
@@ -13,6 +13,7 @@ export const CONN_COLOR: Record<ConnKind, string> = {
   sftp: "#ef8a45", // orange
   tunnel: "#9333ea", // purple
   db: "#2f6fed", // blue
+  api: "#db2777", // pink
 };
 
 export function connColor(kind: string): string | undefined {
@@ -365,6 +366,9 @@ export interface ApiCollectionRec {
   name: string;
   data: unknown;
   updated_at?: number;
+  /** Listed in the sidebar as a connection, like the other kinds. */
+  folder_id?: string | null;
+  tags?: string[];
 }
 export interface ApiVar {
   key: string;
@@ -578,8 +582,8 @@ export function cleanTags(raw: string | string[] | null | undefined): string[] {
 }
 
 /** Every tag used by any profile, sorted. */
-export function allTags(store: { ssh: { tags?: string[] }[]; sftp: { tags?: string[] }[]; tunnel: { tags?: string[] }[]; db: { tags?: string[] }[] }): string[] {
+export function allTags(store: { ssh: { tags?: string[] }[]; sftp: { tags?: string[] }[]; tunnel: { tags?: string[] }[]; db: { tags?: string[] }[]; api_collections?: { tags?: string[] }[] }): string[] {
   const set = new Set<string>();
-  for (const list of [store.ssh, store.sftp, store.tunnel, store.db]) for (const p of list) for (const t of p.tags ?? []) set.add(t);
+  for (const list of [store.ssh, store.sftp, store.tunnel, store.db, store.api_collections ?? []]) for (const p of list) for (const t of p.tags ?? []) set.add(t);
   return [...set].sort();
 }

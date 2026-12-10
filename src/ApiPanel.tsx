@@ -26,9 +26,11 @@ import {
   newId,
   pushHistory,
   type ApiRequestNode,
+  type ApiNode,
   type HistoryEntry,
 } from "./apiStore";
 import { isDark } from "./settings";
+import { looksLikeCurl, parseCurl, toCurl } from "./apiImport";
 import { maskText } from "./privacy";
 import {
   BODY_MODES,
@@ -174,17 +176,28 @@ export function ApiPanel({
   paneId,
   onTitle,
   collections,
+  collectionId,
   envs,
   onStoreChanged,
 }: {
   paneId: string;
   onTitle?: (t: string) => void;
   collections: ApiCollectionRec[];
+  /** Pane opened from a sidebar connection: only this collection is shown. */
+  collectionId?: string;
   envs: ApiEnv[];
   /** Reload the profile store after a collection/environment change. */
   onStoreChanged: () => Promise<void> | void;
 }) {
   const [d, setD] = useState<ApiDraft>(() => loadDraft(paneId));
+  const [copied, setCopiedRaw] = useState<string | null>(null);
+  const copiedTimer = useRef<number | undefined>(undefined);
+  const setCopied = (m: string) => {
+    setCopiedRaw(m);
+    window.clearTimeout(copiedTimer.current);
+    copiedTimer.current = window.setTimeout(() => setCopiedRaw(null), 1600);
+  };
+  const visColls = collectionId ? collections.filter((c) => c.id === collectionId) : collections;
   const [reqTab, setReqTab] = useState<ReqTab>("params");
   const [resTab, setResTab] = useState<ResTab>("body");
   const [pretty, setPretty] = useState(true);
@@ -221,9 +234,15 @@ export function ApiPanel({
 
   const onTitleRef = useRef(onTitle);
   onTitleRef.current = onTitle;
+  const scopedName = collectionId ? visColls[0]?.name : undefined;
   useEffect(() => {
     const onTitle = onTitleRef.current;
     if (!onTitle) return;
+    // A sidebar connection's pane is titled like the connection.
+    if (collectionId) {
+      onTitle(scopedName || "HTTP API");
+      return;
+    }
     let label = d.url.trim();
     try {
       const u = new URL(label.includes("://") ? label : `http://${label}`);
@@ -232,7 +251,25 @@ export function ApiPanel({
       /* keep raw */
     }
     onTitle(label ? `${d.method} ${label}`.slice(0, 60) : "HTTP API");
-  }, [d.method, d.url]);
+  }, [d.method, d.url, collectionId, scopedName]);
+
+  // Opening a connection with a fresh pane: start on its first request.
+  const firstOpened = useRef(false);
+  useEffect(() => {
+    if (firstOpened.current || !collectionId || !visColls[0]) return;
+    firstOpened.current = true;
+    if (d.savedId || d.url.trim()) return;
+    const first = (function find(items: ApiNode[]): ApiRequestNode | null {
+      for (const n of items) {
+        if (n.type === "request") return n;
+        const f = find(n.items);
+        if (f) return f;
+      }
+      return null;
+    })(collData(visColls[0]).items);
+    if (first) setD({ ...emptyDraft(), ...first.draft, envId: d.envId, savedId: first.id });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [collectionId, visColls[0]?.id]);
 
   async function send() {
     if (sending) return;
@@ -363,7 +400,7 @@ export function ApiPanel({
     } catch {
       /* keep default */
     }
-    setSaveAs({ name, collId: collections[0]?.id ?? "__new", folderId: "" });
+    setSaveAs({ name, collId: visColls[0]?.id ?? "__new", folderId: "" });
   }
 
   async function doSaveAs() {
@@ -426,7 +463,8 @@ export function ApiPanel({
     <div className={"api-layout" + (sideOpen ? " side-open" : "")} ref={rootRef}>
       {sideOpen && (
         <ApiSidebar
-          collections={collections}
+          collections={visColls}
+          scoped={!!collectionId}
           history={history}
           activeId={d.savedId}
           onOpen={(n) => {
@@ -479,6 +517,15 @@ export function ApiPanel({
         <button className="ghost small" onClick={() => setJwtOpen("")} title="Decode a JWT">
           JWT
         </button>
+        <button
+          className="ghost small"
+          title="Copy as cURL (paste a curl command into the URL box to import one)"
+          onClick={() => {
+            void navigator.clipboard.writeText(toCurl(d, effectiveAuth(d, d.savedId))).then(() => setCopied("cURL copied"));
+          }}
+        >
+          {copied ?? "cURL"}
+        </button>
         <button className="ghost small" onClick={save} title="Save (⌘S)">
           <Icon name="save" size={13} /> {saved ? "Save" : "Save…"}
         </button>
@@ -504,6 +551,19 @@ export function ApiPanel({
           value={d.url}
           placeholder="https://api.example.com/v1/items"
           onChange={(e) => update({ url: e.target.value })}
+          onPaste={(e) => {
+            // Pasting a whole curl command fills the request from it.
+            const t = e.clipboardData.getData("text");
+            if (!looksLikeCurl(t)) return;
+            e.preventDefault();
+            try {
+              const p = parseCurl(t);
+              update({ ...p, envId: d.envId, savedId: d.savedId, extracts: d.extracts });
+              setCopied("Imported from cURL");
+            } catch (err) {
+              setError(String(err instanceof Error ? err.message : err));
+            }
+          }}
           onBlur={moveQueryToParams}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.metaKey && !e.ctrlKey) {
@@ -842,12 +902,12 @@ export function ApiPanel({
             <label className="api-form-row">
               Collection
               <select value={saveAs.collId} onChange={(e) => setSaveAs({ ...saveAs, collId: e.target.value, folderId: "" })}>
-                {collections.map((c) => (
+                {visColls.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
                   </option>
                 ))}
-                <option value="__new">+ New collection</option>
+                {!collectionId && <option value="__new">+ New collection</option>}
               </select>
             </label>
             {(() => {
