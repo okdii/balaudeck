@@ -6089,6 +6089,18 @@ button.ghost:hover,
 }
 .modal textarea {
   padding: 10px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  color: var(--text);
+  outline: none;
+}
+.modal textarea::placeholder {
+  color: var(--muted);
+}
+.modal textarea:focus {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--teal-soft);
 }
 .modal .auth-fields > input[type="password"] {
   max-width: none;
