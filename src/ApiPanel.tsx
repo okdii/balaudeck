@@ -29,7 +29,7 @@ import {
   type HistoryEntry,
 } from "./apiStore";
 import { isDark } from "./settings";
-import { looksLikeCurl, parseCurl, toCurl } from "./apiImport";
+import { authFromTokenRequest, looksLikeCurl, parseCurl, toCurl } from "./apiImport";
 import { hasEndpoint, hasSecret, maskSecrets, maskText, redactSecrets } from "./privacy";
 import { privacyExtension } from "./cmPrivacy";
 import { explainFailure, generateBody } from "./apiAi";
@@ -52,6 +52,7 @@ import {
   splitQuery,
   statusClass,
   stripSecrets,
+  type ApiAuth,
   type ApiDraft,
   type ApiResponse,
   type StreamEvent,
@@ -427,10 +428,26 @@ export function ApiPanel({
     setDbNote(missing.length ? `Not filled: ${missing.map((m) => `{{${m}}}`).join(", ")}` : "");
     onOpenDb(dbLink.id, sql);
   }
-  const dirty = !!saved && JSON.stringify(requestPart(saved.node.draft)) !== JSON.stringify(requestPart(d));
+  // Key order differs after a round-trip through the backend (serde sorts
+  // object keys), so compare with sorted keys or Save never clears the dot.
+  const dirty = !!saved && stableJson(requestPart(saved.node.draft)) !== stableJson(requestPart(d));
   const env = envs.find((e) => e.id === d.envId) ?? null;
 
   const update = (patch: Partial<ApiDraft>) => setD((p) => ({ ...p, ...patch }));
+
+  // A relaunched pane restores its draft with secrets blanked. If that is the
+  // saved request unchanged apart from those blanks, take the saved copy back
+  // (secrets included) so it sends as-is and doesn't show as modified.
+  const savedDraft = saved?.node.draft;
+  const reconciled = useRef<string | null>(null);
+  useEffect(() => {
+    if (!savedDraft || !d.savedId || reconciled.current === d.savedId) return;
+    reconciled.current = d.savedId;
+    if (!dirty) return;
+    if (stableJson(requestPart(stripSecrets(savedDraft))) !== stableJson(requestPart(stripSecrets(d)))) return;
+    setD((p) => ({ ...requestPart(savedDraft), envId: p.envId, savedId: p.savedId }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedDraft, d.savedId]);
 
   // Persist the draft (credential-looking values blanked) so it survives a relaunch.
   useEffect(() => {
@@ -619,6 +636,41 @@ export function ApiPanel({
   }
   saveRef.current = save;
 
+  /** Make this (working) token request the collection's auth, so the other
+   *  requests inherit it instead of each carrying their own. */
+  async function useAsCollectionAuth() {
+    if (!saved) return;
+    const { confirm } = await import("@tauri-apps/plugin-dialog");
+    const { auth, summary } = authFromTokenRequest(d, saved.node.id, res?.body_text);
+    const others = (function count(items: ApiNode[]): number {
+      return items.reduce((n, x) => n + (x.type === "folder" ? count(x.items) : x.id === saved.node.id ? 0 : 1), 0);
+    })(collData(saved.coll).items);
+    const ok = await confirm(
+      `Set the auth of collection "${saved.coll.name}" to:\n${summary}\n\n` +
+        `The other ${others} request(s) in it will be set to "Inherit" so they all use it. ` +
+        `This request itself keeps working without it.`,
+      { title: "Use as collection auth", kind: "info", okLabel: "Use as auth" },
+    );
+    if (!ok) return;
+    try {
+      const vaulted = await vaultSecrets(auth, saved.coll.id);
+      const own = d.auth?.type === "inherit" || !d.auth ? ({ type: "none" } as ApiAuth) : d.auth;
+      const items = mapTree(collData(saved.coll).items, (n) =>
+        n.type !== "request"
+          ? n
+          : n.id === saved.node.id
+            ? { ...n, draft: { ...n.draft, auth: own } }
+            : { ...n, draft: { ...n.draft, auth: { type: "inherit" } } },
+      );
+      await api.apiCollectionSave({ ...saved.coll, data: { ...collData(saved.coll), auth: vaulted, items }, updated_at: Date.now() });
+      if (own !== d.auth) update({ auth: own });
+      await onStoreChanged();
+      setCopied("Auth set");
+    } catch (err) {
+      setError(String(err instanceof Error ? err.message : err));
+    }
+  }
+
   function openSaveAs() {
     let name = "New request";
     try {
@@ -784,6 +836,12 @@ export function ApiPanel({
             <Icon name="save" size={13} />
             <span className="api-act-label">{saved ? "Save" : "Save…"}</span>
           </button>
+          {saved && (
+            <button onClick={() => void useAsCollectionAuth()} title="Use this token request as the collection's auth (other requests inherit it)">
+              <Icon name="layers" size={13} />
+              <span className="api-act-label">Use as auth</span>
+            </button>
+          )}
           {saved && (
             <button onClick={openSaveAs} title="Save a copy">
               <Icon name="copy" size={13} />
@@ -1389,5 +1447,14 @@ export function ApiPanel({
         </div>
       )}
     </div>
+  );
+}
+
+/** JSON with object keys sorted (arrays keep their order). */
+function stableJson(v: unknown): string {
+  return JSON.stringify(v, (_k, x) =>
+    x && typeof x === "object" && !Array.isArray(x)
+      ? Object.fromEntries(Object.keys(x as Record<string, unknown>).sort().map((k) => [k, (x as Record<string, unknown>)[k]]))
+      : x,
   );
 }

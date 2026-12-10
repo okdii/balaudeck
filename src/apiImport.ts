@@ -98,8 +98,9 @@ export function splitCurls(text: string): string[] {
 export function parseCurl(cmd: string): ApiDraft {
   const w = shellWords(cmd.trim());
   if (!w.length || !/^curl(\.exe)?$/i.test(w[0])) throw new Error("Not a curl command");
+  // No -u / auth header: inherit, so a request pasted into a collection uses
+  // the collection's auth (outside a collection inherit means no auth).
   const d = emptyDraft();
-  d.auth = { type: "none" };
   let method = "";
   let url = "";
   const data: string[] = [];
@@ -137,7 +138,7 @@ export function parseCurl(cmd: string): ApiDraft {
         // Authorization: Bearer … becomes the request's auth, so on save the
         // token moves to the Keychain instead of sitting in a plain header.
         const bearer = /^authorization$/i.test(name) ? /^Bearer\s+(\S+)$/i.exec(value) : null;
-        if (bearer && d.auth?.type === "none") {
+        if (bearer && d.auth?.type === "inherit") {
           d.auth = { type: "bearer", token: bearer[1], prefix: "" };
           break;
         }
@@ -235,7 +236,7 @@ export function parseCurl(cmd: string): ApiDraft {
 
   // Authorization: Bearer header → Bearer auth (keeps the header list clean).
   const authIdx = d.headers.findIndex((h) => /^authorization$/i.test(h.key) && /^bearer\s+/i.test(h.value));
-  if (authIdx >= 0 && d.auth.type === "none") {
+  if (authIdx >= 0 && d.auth?.type === "inherit") {
     d.auth = { type: "bearer", token: d.headers[authIdx].value.replace(/^bearer\s+/i, ""), prefix: "" };
     d.headers.splice(authIdx, 1);
   }
@@ -610,4 +611,88 @@ function graphqlOf(body: string): { query: string; variables: string } | null {
   } catch {
     return null;
   }
+}
+
+/** Turn a working token request into collection auth.
+ *  - An OAuth token call (form/JSON body with `grant_type`) becomes OAuth 2.0
+ *    auth, so the token is cached and renewed automatically.
+ *  - Anything else becomes "Bearer from login request" pointing at it.
+ *  `resBody` (the last response, if any) picks the token field and the
+ *  extra fields worth saving (e.g. Salesforce `instance_url`). */
+export function authFromTokenRequest(
+  d: ApiDraft,
+  requestId: string,
+  resBody?: string | null,
+): { auth: ApiAuth; summary: string } {
+  let res: Record<string, unknown> = {};
+  try {
+    const v = resBody ? JSON.parse(resBody) : null;
+    if (v && typeof v === "object" && !Array.isArray(v)) res = v as Record<string, unknown>;
+  } catch {
+    /* not JSON */
+  }
+  const fields: KV[] =
+    d.bodyMode === "form"
+      ? d.form.filter((f) => f.enabled && f.key)
+      : d.bodyMode === "json"
+        ? (() => {
+            try {
+              const o = JSON.parse(d.bodyText) as Record<string, unknown>;
+              return Object.entries(o)
+                .filter(([, v]) => typeof v === "string" || typeof v === "number")
+                .map(([key, v]) => ({ key, value: String(v), enabled: true }));
+            } catch {
+              return [];
+            }
+          })()
+        : [];
+  // grant_type may also sit in the query string.
+  const all = [...fields, ...d.params.filter((p) => p.enabled && p.key)];
+  const get = (k: string) => all.find((f) => f.key === k)?.value ?? "";
+  const grantRaw = get("grant_type");
+  const grants: Record<string, OAuth2Cfg["grant"]> = {
+    client_credentials: "client_credentials",
+    password: "password",
+    "urn:ietf:params:oauth:grant-type:jwt-bearer": "jwt_bearer",
+  };
+  const grant = grants[grantRaw];
+  if (grant) {
+    const base = defaultAuth("oauth2") as { type: "oauth2" } & OAuth2Cfg;
+    const known = new Set(["grant_type", "client_id", "client_secret", "username", "password", "scope", "audience"]);
+    const extra = fields.filter((f) => !known.has(f.key));
+    let client_id = get("client_id");
+    let client_secret = get("client_secret");
+    let client_auth: OAuth2Cfg["client_auth"] = "body";
+    if (!client_id && d.auth?.type === "basic") {
+      client_id = d.auth.username;
+      client_secret = d.auth.password;
+      client_auth = "basic";
+    }
+    // Salesforce returns the org's API host as instance_url; keep it as {{instance_url}}.
+    const save = typeof res.instance_url === "string" || /salesforce\.com/i.test(d.url) ? ["instance_url"] : [];
+    const auth: ApiAuth = {
+      ...base,
+      grant,
+      token_url: d.url.split("?")[0],
+      client_id,
+      client_secret,
+      client_auth,
+      username: get("username"),
+      password: get("password"),
+      scope: get("scope"),
+      audience: get("audience"),
+      extra,
+      save_fields: save.join(", "),
+    };
+    return {
+      auth,
+      summary: `OAuth 2.0 (${grantRaw}) from ${d.url.split("?")[0]}` + (save.length ? `; saves {{${save.join("}}, {{")}}}` : ""),
+    };
+  }
+  const tokenKey = ["access_token", "token", "id_token", "jwt", "accessToken"].find((k) => typeof res[k] === "string") ?? "access_token";
+  const path = `$.${tokenKey}`;
+  return {
+    auth: { type: "login", request_id: requestId, path, prefix: "Bearer" },
+    summary: `Bearer token from this request's response (${path})`,
+  };
 }
