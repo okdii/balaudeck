@@ -296,7 +296,7 @@ export function ApiRunner({
               Stop
             </button>
           ) : (
-            <button onClick={run} disabled={!rows.length || rows.every((r) => skip.has(r.node.id))}>
+            <button className="primary" onClick={run} disabled={!rows.length || rows.every((r) => skip.has(r.node.id))}>
               <Icon name="play" size={13} /> {done.length ? "Run again" : "Run"}
             </button>
           )}

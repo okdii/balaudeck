@@ -202,7 +202,7 @@ export function SnippetsMenu({ paneId, onClose }: { paneId: string; onClose: () 
           ))}
           <code className="snip-preview">{snippetText({ ...mode.snip, run: false }, values)}</code>
           <div className="snip-form-actions">
-            <button type="button" onClick={() => setMode({ kind: "list" })}>
+            <button type="button" className="ghost" onClick={() => setMode({ kind: "list" })}>
               Back
             </button>
             <button type="submit" className="primary">
@@ -264,7 +264,7 @@ function SnippetForm({
         <code>{"{{name}}"}</code> asks for a value each time. Several lines run one after another.
       </div>
       <div className="snip-form-actions">
-        <button type="button" onClick={onCancel}>
+        <button type="button" className="ghost" onClick={onCancel}>
           Cancel
         </button>
         <button type="submit" className="primary" disabled={!s.command.trim()}>

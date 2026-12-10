@@ -1408,8 +1408,8 @@ textarea {
 .form-row button,
 .lock-card button,
 button.primary {
-  height: 34px;
-  padding: 0 18px;
+  height: 32px;
+  padding: 0 16px;
   border: none;
   background: var(--teal);
   color: #fff;
@@ -1455,6 +1455,72 @@ button.ghost:hover,
   color: var(--teal-dark);
   background: var(--teal-soft);
   filter: none;
+}
+
+/* ---- Button system ----
+   One look for every text button: icon + label on one line, 32px tall,
+   8px radius. Zero-specificity (:where) so a panel's own sizing still wins;
+   this only fills in what a button would otherwise get from the browser. */
+:where(button.primary, button.ghost, button.danger, button.ok) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+:where(button.primary, button.ghost, button.danger, button.ok) > svg {
+  flex: none;
+}
+:where(button.ghost):disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+:where(button.ghost):disabled:hover {
+  border-color: var(--border-strong);
+  color: var(--muted);
+  background: transparent;
+}
+/* Compact size: .small and .sm are the same thing. */
+button.small,
+button.sm,
+.form-row button.small,
+.form-row button.sm {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  gap: 5px;
+}
+/* Destructive secondary actions (Delete, Remove…) */
+button.ghost.danger,
+button.ghost.danger-text,
+button.ghost.danger-btn {
+  color: var(--err-text);
+  border-color: var(--err-border);
+}
+button.ghost.danger:hover,
+button.ghost.danger-text:hover,
+button.ghost.danger-btn:hover {
+  color: #fff;
+  background: var(--err);
+  border-color: var(--err);
+}
+/* Filled destructive (Stop, Discard…) where a panel doesn't style it */
+:where(button.danger:not(.ghost):not(.icon)) {
+  border: 1px solid var(--err);
+  background: var(--err);
+  color: #fff;
+}
+:where(button.danger:not(.ghost):not(.icon)):hover {
+  filter: brightness(0.92);
 }
 /* Thin divider that groups the toolbar into Run | format | query | data. */
 .form-row .tb-sep {
@@ -8500,7 +8566,7 @@ button.ghost:hover,
 }
 .xi-link {
   align-self: flex-start;
-  font-size: 12.5px;
+  margin-top: 4px;
 }
 
 /* ---- Schema compare (DDL diff → target) ---- */

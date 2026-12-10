@@ -381,7 +381,7 @@ export function ExternalImportModal({
           <div className="xi-error">
             <pre className="error">{error}</pre>
             {source && (
-              <button onClick={() => chooseFile(source)}>
+              <button className="ghost" onClick={() => chooseFile(source)}>
                 <Icon name="folder" size={13} /> Choose file…
               </button>
             )}
@@ -459,7 +459,7 @@ export function ExternalImportModal({
                 “Imported from {LABEL[scan.source]}”
               </label>
               <span className="xi-spacer" />
-              <button onClick={onClose} disabled={busy}>
+              <button className="ghost" onClick={onClose} disabled={busy}>
                 Cancel
               </button>
               <button className="primary" onClick={doImport} disabled={busy || picked.size === 0}>

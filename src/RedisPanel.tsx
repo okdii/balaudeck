@@ -416,7 +416,7 @@ export function RedisPanel({
                   Delete key
                 </button>
                 {value.kind === "string" && (
-                  <button onClick={saveString} disabled={busy || editVal === value.value}>
+                  <button className="primary" onClick={saveString} disabled={busy || editVal === value.value}>
                     <Icon name="save" size={13} /> Save
                   </button>
                 )}

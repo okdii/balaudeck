@@ -51,7 +51,7 @@ export function TermCopySheet({ term, onClose }: { term: Terminal; onClose: () =
     <div className="term-copy-sheet">
       <div className="term-copy-head">
         <span>Long-press to select, or copy everything</span>
-        <button onClick={copyAll}>{copied ? "Copied" : "Copy all"}</button>
+        <button className="primary small" onClick={copyAll}>{copied ? "Copied" : "Copy all"}</button>
         <button className="ghost" onClick={onClose}>
           Done
         </button>

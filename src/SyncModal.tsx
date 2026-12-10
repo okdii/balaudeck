@@ -579,7 +579,7 @@ function GdriveBody({
               {gdBusy === "disconnect" ? <Spinner size={14} /> : <Icon name="power" size={14} />} Disconnect
             </button>
           ) : (
-            <button onClick={onConnect} disabled={busy}>
+            <button className="primary" onClick={onConnect} disabled={busy}>
               {gdBusy === "connect" ? <Spinner size={14} /> : <Icon name="refresh" size={14} />}{" "}
               {gdBusy === "connect" ? "Connecting…" : "Connect to Google Drive"}
             </button>

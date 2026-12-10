@@ -959,7 +959,7 @@ export function ImportWizard({
             {done ? "Close" : "Cancel"}
           </button>
           {step < 6 && (
-            <button disabled={busy || (step === 1 && !canNext1) || (step === 2 && !canNext2) || (step === 3 && !canNext3) || (step === 4 && !canNext4)} onClick={next}>
+            <button className="primary" disabled={busy || (step === 1 && !canNext1) || (step === 2 && !canNext2) || (step === 3 && !canNext3) || (step === 4 && !canNext4)} onClick={next}>
               {busy ? "Reading…" : "Next"}
             </button>
           )}
@@ -970,7 +970,7 @@ export function ImportWizard({
                 Stop
               </button>
             ) : (
-              <button disabled={!canStart} onClick={run}>
+              <button className="primary" disabled={!canStart} onClick={run}>
                 <Icon name="play" size={13} /> Start import
               </button>
             ))}
