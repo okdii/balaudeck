@@ -7,7 +7,8 @@ import { Icon } from "./Icon";
 import { api } from "./api";
 import { maskText } from "./privacy";
 import type { ApiCollectionRec } from "./types";
-import { emptyDraft, statusClass } from "./apiClient";
+import { emptyDraft, statusClass, vaultSecrets, type ApiAuth } from "./apiClient";
+import { AuthModal } from "./ApiAuth";
 import {
   collData,
   clearHistory,
@@ -66,6 +67,21 @@ export function ApiSidebar({
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [renaming, setRenaming] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
+  const [authFor, setAuthFor] = useState<{ coll: ApiCollectionRec; folderId: string | null; name: string; auth: ApiAuth } | null>(null);
+
+  async function saveAuth(a: ApiAuth) {
+    if (!authFor) return;
+    const { coll, folderId } = authFor;
+    const vaulted = await vaultSecrets(a, folderId ?? coll.id);
+    const data = collData(coll);
+    if (folderId) {
+      const items = mapTree(data.items, (n) => (n.type === "folder" && n.id === folderId ? { ...n, auth: vaulted } : n));
+      await api.apiCollectionSave({ ...coll, data: { ...data, items }, updated_at: Date.now() });
+    } else {
+      await api.apiCollectionSave({ ...coll, data: { ...data, auth: vaulted }, updated_at: Date.now() });
+    }
+    await onChanged();
+  }
 
   const toggle = (id: string) => setOpen((o) => ({ ...o, [id]: !o[id] }));
 
@@ -150,6 +166,13 @@ export function ApiSidebar({
                 <button className="icon" title="New folder here" onClick={() => addFolder(c, n.id)}>
                   <Icon name="folder" size={12} />
                 </button>
+                <button
+                  className={"icon" + (n.auth && n.auth.type !== "inherit" ? " on" : "")}
+                  title="Auth for requests in this folder"
+                  onClick={() => setAuthFor({ coll: c, folderId: n.id, name: `folder "${n.name}"`, auth: n.auth ?? { type: "inherit" } })}
+                >
+                  <Icon name="lock" size={12} />
+                </button>
                 {onRunCollection && (
                   <button className="icon" title="Run folder" onClick={() => onRunCollection(c, n.id)}>
                     <Icon name="play" size={12} />
@@ -205,6 +228,16 @@ export function ApiSidebar({
 
   return (
     <div className="api-side">
+      {authFor && (
+        <AuthModal
+          title={`Auth — ${authFor.name}`}
+          auth={authFor.auth}
+          allowInherit={!!authFor.folderId}
+          collections={collections}
+          onClose={() => setAuthFor(null)}
+          onSave={saveAuth}
+        />
+      )}
       <div className="seg api-side-tabs">
         <button className={tab === "collections" ? "on" : ""} onClick={() => setTab("collections")}>
           Collections
@@ -256,6 +289,15 @@ export function ApiSidebar({
                       </button>
                       <button className="icon" title="New folder" onClick={() => addFolder(c, null)}>
                         <Icon name="folder" size={12} />
+                      </button>
+                      <button
+                        className={"icon" + (collData(c).auth && collData(c).auth!.type !== "inherit" ? " on" : "")}
+                        title="Auth for requests in this collection"
+                        onClick={() =>
+                          setAuthFor({ coll: c, folderId: null, name: `collection "${c.name}"`, auth: collData(c).auth ?? { type: "none" } })
+                        }
+                      >
+                        <Icon name="lock" size={12} />
                       </button>
                       {onRunCollection && (
                         <button className="icon" title="Run collection" onClick={() => onRunCollection(c, null)}>

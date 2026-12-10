@@ -12,12 +12,14 @@ import { Icon, Spinner } from "./Icon";
 import { api } from "./api";
 import { ApiSidebar } from "./ApiSidebar";
 import { ApiEnvModal } from "./ApiEnvModal";
+import { AuthEditor, JwtInspector } from "./ApiAuth";
 import type { ApiCollectionRec, ApiEnv } from "./types";
 import {
   collData,
   extractValue,
   findRequest,
   folderList,
+  inheritedAuth,
   insertNode,
   loadHistory,
   mapTree,
@@ -33,8 +35,11 @@ import {
   METHODS,
   emptyDraft,
   fmtBytes,
+  httpAuthClear,
   httpCancel,
   httpSend,
+  vaultSecrets,
+  type ApiAuth,
   parseSetCookies,
   requestPart,
   splitQuery,
@@ -59,7 +64,11 @@ function loadDraft(paneId: string): ApiDraft {
   return emptyDraft();
 }
 
-type ReqTab = "params" | "headers" | "body" | "extract" | "settings";
+type ReqTab = "params" | "auth" | "headers" | "body" | "extract" | "settings";
+
+/** Tokens from "Bearer from login request" auth, per login request + env.
+ *  Memory only — never persisted. */
+const LOGIN_TOKENS = new Map<string, string>();
 type ResTab = "body" | "headers" | "cookies";
 
 /** Editable key/value rows with an always-present blank row at the end. */
@@ -189,6 +198,8 @@ export function ApiPanel({
   const [envModal, setEnvModal] = useState(false);
   const [saveAs, setSaveAs] = useState<{ name: string; collId: string; folderId: string } | null>(null);
   const [extracted, setExtracted] = useState<{ key: string; ok: boolean; note: string }[]>([]);
+  const [jwtOpen, setJwtOpen] = useState<string | null>(null);
+  const [authNote, setAuthNote] = useState("");
 
   const saved = d.savedId ? findRequest(collections, d.savedId) : null;
   const dirty = !!saved && JSON.stringify(requestPart(saved.node.draft)) !== JSON.stringify(requestPart(d));
@@ -233,8 +244,9 @@ export function ApiPanel({
     setSending(id);
     setError("");
     setExtracted([]);
+    setAuthNote("");
     try {
-      const r = await httpSend(id, d);
+      const r = await sendWithAuth(id);
       setRes(r);
       setHistory(pushHistory({ method: d.method, url: d.url, status: r.status, ms: r.time_ms, draft: d }));
       await runExtracts(r);
@@ -247,6 +259,47 @@ export function ApiPanel({
     }
   }
   sendRef.current = send;
+
+  /** The auth this request really uses (inherit resolved). */
+  function effectiveAuth(draft: ApiDraft, savedId?: string): ApiAuth {
+    const a = draft.auth ?? { type: "inherit" };
+    if (a.type !== "inherit") return a;
+    return inheritedAuth(collections, savedId)?.auth ?? { type: "none" };
+  }
+
+  /** Send, handling "Bearer from login request": run the login request for a
+   *  token (cached in memory), and on a 401 log in again and retry once. */
+  async function sendWithAuth(id: string): Promise<ApiResponse> {
+    const a = effectiveAuth(d, d.savedId);
+    if (a.type !== "login") return httpSend(id, d, a);
+    const key = `${a.request_id}|${d.envId ?? ""}`;
+    const login = async (): Promise<string> => {
+      const hit = findRequest(collections, a.request_id);
+      if (!hit) throw new Error("Login request not found — pick it again in the Auth tab");
+      const ld: ApiDraft = { ...emptyDraft(), ...hit.node.draft, envId: d.envId };
+      let la = effectiveAuth(ld, hit.node.id);
+      if (la.type === "login") la = { type: "none" };
+      const r = await httpSend(id, ld, la);
+      if (r.status >= 400) throw new Error(`Login request "${hit.node.name}" failed: ${r.status} ${r.status_text}`);
+      const v = extractValue(a.path || "$.token", r.body_text, r.headers);
+      if (!v) throw new Error(`Login response has no ${a.path || "$.token"}`);
+      LOGIN_TOKENS.set(key, v);
+      return v;
+    };
+    const bearer = (token: string): ApiAuth => ({ type: "bearer", token, prefix: a.prefix });
+    let token = LOGIN_TOKENS.get(key);
+    const cached = !!token;
+    if (!token) token = await login();
+    let r = await httpSend(id, d, bearer(token));
+    if (r.status === 401 && cached) {
+      token = await login();
+      r = await httpSend(id, d, bearer(token));
+      setAuthNote("401 with cached token → logged in again and retried");
+    } else {
+      setAuthNote(cached ? "Login: cached token" : "Login: new token");
+    }
+    return r;
+  }
 
   async function runExtracts(r: ApiResponse) {
     const rules = d.extracts.filter((x) => x.enabled && x.key.trim() && x.value.trim());
@@ -288,8 +341,11 @@ export function ApiPanel({
 
   async function save() {
     if (saved) {
+      const auth = await vaultSecrets(d.auth ?? { type: "inherit" }, saved.node.id);
+      const draft = requestPart({ ...d, auth });
+      update({ auth });
       const items = mapTree(collData(saved.coll).items, (n) =>
-        n.id === saved.node.id && n.type === "request" ? { ...n, draft: requestPart(d) } : n,
+        n.id === saved.node.id && n.type === "request" ? { ...n, draft } : n,
       );
       await api.apiCollectionSave({ ...saved.coll, data: { ...collData(saved.coll), items }, updated_at: Date.now() });
       await onStoreChanged();
@@ -314,7 +370,10 @@ export function ApiPanel({
     if (!saveAs) return;
     let coll = collections.find((c) => c.id === saveAs.collId);
     if (!coll) coll = await api.apiCollectionSave({ id: "", name: "My collection", data: { items: [] }, updated_at: Date.now() });
-    const node: ApiRequestNode = { type: "request", id: newId(), name: saveAs.name.trim() || "Untitled", draft: requestPart(d) };
+    const nodeId = newId();
+    const auth = await vaultSecrets(d.auth ?? { type: "inherit" }, nodeId);
+    const node: ApiRequestNode = { type: "request", id: nodeId, name: saveAs.name.trim() || "Untitled", draft: requestPart({ ...d, auth }) };
+    update({ auth });
     const items = insertNode(collData(coll).items, saveAs.folderId || null, node);
     await api.apiCollectionSave({ ...coll, data: { ...collData(coll), items }, updated_at: Date.now() });
     update({ savedId: node.id });
@@ -417,6 +476,9 @@ export function ApiPanel({
           ))}
           <option value="__manage">Manage environments…</option>
         </select>
+        <button className="ghost small" onClick={() => setJwtOpen("")} title="Decode a JWT">
+          JWT
+        </button>
         <button className="ghost small" onClick={save} title="Save (⌘S)">
           <Icon name="save" size={13} /> {saved ? "Save" : "Save…"}
         </button>
@@ -470,6 +532,7 @@ export function ApiPanel({
         {(
           [
             ["params", `Params${count(d.params) ? ` ${count(d.params)}` : ""}`],
+            ["auth", `Auth${d.auth && d.auth.type !== "inherit" && d.auth.type !== "none" ? " •" : ""}`],
             ["headers", `Headers${count(d.headers) ? ` ${count(d.headers)}` : ""}`],
             ["body", `Body${d.bodyMode !== "none" ? " •" : ""}`],
             ["extract", `Extract${d.extracts.filter((x) => x.enabled && x.key).length ? ` ${d.extracts.filter((x) => x.enabled && x.key).length}` : ""}`],
@@ -578,6 +641,32 @@ export function ApiPanel({
             </p>
           </>
         )}
+        {reqTab === "auth" && (
+          <>
+            <AuthEditor
+              auth={d.auth ?? { type: "inherit" }}
+              onChange={(auth) => update({ auth })}
+              collections={collections}
+              selfId={d.savedId}
+              inheritedFrom={(() => {
+                const h = inheritedAuth(collections, d.savedId);
+                return h ? `the ${h.from} auth (${h.auth.type.replace("_", " ")})` : undefined;
+              })()}
+            />
+            {["oauth2", "login", "inherit"].includes(effectiveAuth(d, d.savedId).type) && (
+              <button
+                className="ghost small"
+                onClick={async () => {
+                  await httpAuthClear();
+                  LOGIN_TOKENS.clear();
+                  setAuthNote("Cached tokens cleared — the next send gets a new one");
+                }}
+              >
+                <Icon name="refresh" size={12} /> Forget cached tokens
+              </button>
+            )}
+          </>
+        )}
         {reqTab === "settings" && (
           <div className="api-settings">
             <label>
@@ -616,6 +705,13 @@ export function ApiPanel({
         )}
         {res && (
           <>
+            {(res.auth_info || authNote) && (
+              <div className="api-extracted">
+                <span className="api-chip on" title="Auth">
+                  <Icon name="lock" size={11} /> {authNote || res.auth_info}
+                </span>
+              </div>
+            )}
             {extracted.length > 0 && (
               <div className="api-extracted">
                 {extracted.map((x, i) => (
@@ -723,6 +819,7 @@ export function ApiPanel({
         )}
       </div>
     </div>
+      {jwtOpen !== null && <JwtInspector initial={jwtOpen} onClose={() => setJwtOpen(null)} />}
       {envModal && (
         <ApiEnvModal
           envs={envs}

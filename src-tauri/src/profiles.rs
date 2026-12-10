@@ -426,7 +426,6 @@ pub fn set_secret(kind: &str, id: &str, slot: &str, value: Option<&str>) -> Resu
     set_secret_raw(&keychain_account(kind, id, slot), value)
 }
 
-#[allow(dead_code)] // used by connect-by-profile in Fasa 2/5
 pub fn get_secret(kind: &str, id: &str, slot: &str) -> Result<Option<String>, String> {
     get_secret_raw(&keychain_account(kind, id, slot))
 }
@@ -1123,6 +1122,11 @@ pub fn api_collection_save(app: AppHandle, mut collection: ApiCollection) -> Res
     }
     let mut store = read_store(&app)?;
     if let Some(existing) = store.api_collections.iter_mut().find(|c| c.id == collection.id) {
+        // Drop keychain entries no longer referenced (deleted request/folder).
+        let now = kc_refs(&collection.data);
+        for (owner, field) in kc_refs(&existing.data).difference(&now) {
+            let _ = set_secret("apireq", owner, field, None);
+        }
         *existing = collection.clone();
     } else {
         store.api_collections.push(collection.clone());
@@ -1134,8 +1138,49 @@ pub fn api_collection_save(app: AppHandle, mut collection: ApiCollection) -> Res
 #[tauri::command]
 pub fn api_collection_delete(app: AppHandle, id: String) -> Result<(), String> {
     let mut store = read_store(&app)?;
+    if let Some(c) = store.api_collections.iter().find(|c| c.id == id) {
+        for (owner, field) in kc_refs(&c.data) {
+            let _ = set_secret("apireq", &owner, &field, None);
+        }
+    }
     store.api_collections.retain(|c| c.id != id);
     write_store(&app, &store)
+}
+
+/// Every `{{$kc:<owner>:<field>}}` keychain reference in a collection tree.
+fn kc_refs(v: &serde_json::Value) -> std::collections::BTreeSet<(String, String)> {
+    let mut out = std::collections::BTreeSet::new();
+    fn walk(v: &serde_json::Value, out: &mut std::collections::BTreeSet<(String, String)>) {
+        match v {
+            serde_json::Value::String(s) => {
+                let mut rest = s.as_str();
+                while let Some(i) = rest.find("{{$kc:") {
+                    let after = &rest[i + 6..];
+                    let Some(end) = after.find("}}") else { break };
+                    if let Some((o, f)) = after[..end].split_once(':') {
+                        out.insert((o.to_string(), f.to_string()));
+                    }
+                    rest = &after[end + 2..];
+                }
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+            serde_json::Value::Object(m) => m.values().for_each(|x| walk(x, out)),
+            _ => {}
+        }
+    }
+    walk(v, &mut out);
+    out
+}
+
+/// Store a literal secret typed into a saved request's/folder's auth. The UI
+/// then keeps only the `{{$kc:<owner>:<field>}}` reference.
+#[tauri::command]
+pub fn api_secret_set(owner: String, field: String, value: String) -> Result<String, String> {
+    if owner.is_empty() || field.is_empty() || owner.contains(':') || field.contains(':') {
+        return Err("invalid secret slot".into());
+    }
+    set_secret("apireq", &owner, &field, Some(&value))?;
+    Ok(format!("{{{{$kc:{owner}:{field}}}}}"))
 }
 
 /// Upsert an environment. `secrets` maps a secret var's key to its new value
@@ -1354,6 +1399,11 @@ fn secret_accounts(store: &ProfileStore) -> Vec<String> {
         }
         for s in cred {
             a.push(keychain_account("ssh", &jump_owner(&p.id), s));
+        }
+    }
+    for c in &store.api_collections {
+        for (owner, field) in kc_refs(&c.data) {
+            a.push(keychain_account("apireq", &owner, &field));
         }
     }
     for e in &store.api_envs {

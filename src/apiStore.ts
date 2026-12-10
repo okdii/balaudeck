@@ -2,13 +2,15 @@
 // JSONPath reader for "Extract" rules.
 
 import type { ApiCollectionRec } from "./types";
-import { stripSecrets, type ApiDraft } from "./apiClient";
+import { stripSecrets, type ApiAuth, type ApiDraft } from "./apiClient";
 
 export interface ApiFolderNode {
   type: "folder";
   id: string;
   name: string;
   items: ApiNode[];
+  /** Auth inherited by requests inside (absent = inherit from parent). */
+  auth?: ApiAuth;
 }
 export interface ApiRequestNode {
   type: "request";
@@ -20,6 +22,7 @@ export type ApiNode = ApiFolderNode | ApiRequestNode;
 
 export interface CollectionData {
   items: ApiNode[];
+  auth?: ApiAuth;
 }
 
 export function collData(c: ApiCollectionRec): CollectionData {
@@ -169,4 +172,35 @@ export function extractValue(
   const v = jsonPath(parsed, s);
   if (v === undefined) return undefined;
   return typeof v === "string" ? v : JSON.stringify(v);
+}
+
+/** The auth a saved request inherits: nearest folder, then the collection.
+ *  Returns null when nothing up the chain sets one. */
+export function inheritedAuth(
+  colls: ApiCollectionRec[],
+  requestId: string | undefined,
+): { auth: ApiAuth; from: string } | null {
+  if (!requestId) return null;
+  for (const coll of colls) {
+    const data = collData(coll);
+    const chain: { auth?: ApiAuth; name: string }[] = [{ auth: data.auth, name: `collection "${coll.name}"` }];
+    const walk = (items: ApiNode[]): boolean => {
+      for (const n of items) {
+        if (n.type === "request" && n.id === requestId) return true;
+        if (n.type === "folder") {
+          chain.push({ auth: n.auth, name: `folder "${n.name}"` });
+          if (walk(n.items)) return true;
+          chain.pop();
+        }
+      }
+      return false;
+    };
+    if (!walk(data.items)) continue;
+    for (let i = chain.length - 1; i >= 0; i--) {
+      const a = chain[i].auth;
+      if (a && a.type !== "inherit") return { auth: a, from: chain[i].name };
+    }
+    return null;
+  }
+  return null;
 }

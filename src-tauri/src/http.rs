@@ -68,6 +68,8 @@ pub struct HttpRequest {
     /// Accept invalid / self-signed TLS certificates.
     #[serde(default)]
     pub insecure: bool,
+    #[serde(default)]
+    pub auth: Option<crate::http_auth::Auth>,
 }
 
 #[derive(Serialize, Debug)]
@@ -85,6 +87,8 @@ pub struct HttpResponse {
     pub size: usize,
     pub truncated: bool,
     pub time_ms: u128,
+    /// What the auth step did ("OAuth: cached token", "JWT signed", …).
+    pub auth_info: Option<String>,
 }
 
 static INFLIGHT: Lazy<Mutex<HashMap<String, oneshot::Sender<()>>>> = Lazy::new(|| Mutex::new(HashMap::new()));
@@ -226,6 +230,7 @@ async fn send(req: HttpRequest) -> Result<HttpResponse, String> {
         size,
         truncated,
         time_ms,
+        auth_info: None,
     })
 }
 
@@ -268,6 +273,11 @@ fn subst(text: &str, vars: &HashMap<String, String>, missing: &mut Vec<String>) 
             "$timestampMs" => Some(now.as_millis().to_string()),
             "$guid" => Some(uuid::Uuid::new_v4().to_string()),
             "$randomInt" => Some((now.subsec_nanos() % 1000).to_string()),
+            // A secret moved into the keychain from a saved request/folder:
+            // `{{$kc:<owner id>:<field>}}` (only the "apireq" namespace).
+            n if n.starts_with("$kc:") => n[4..]
+                .split_once(':')
+                .and_then(|(owner, field)| crate::profiles::get_secret("apireq", owner, field).ok().flatten()),
             _ => vars.get(name).cloned(),
         };
         match val {
@@ -315,9 +325,35 @@ fn resolve(mut r: HttpRequest, vars: &HashMap<String, String>) -> (HttpRequest, 
     (r, m)
 }
 
+fn missing_err(missing: &[String], env_name: &str, what: &str) -> String {
+    if missing.iter().any(|n| n.starts_with("$kc:")) {
+        return format!("A saved secret{what} is missing from the Keychain — re-enter it and save again");
+    }
+    let names = missing.iter().map(|n| format!("{{{{{n}}}}}")).collect::<Vec<_>>().join(", ");
+    if env_name.is_empty() {
+        format!("Undefined variable {names}{what} — pick an environment that defines it")
+    } else {
+        format!("Undefined variable {names}{what} in environment \"{env_name}\"")
+    }
+}
+
+/// Put the auth result onto the request (replacing same-named headers).
+fn with_auth(mut r: HttpRequest, a: &crate::http_auth::Applied) -> HttpRequest {
+    for (k, v) in &a.headers {
+        r.headers.retain(|h| !(h.enabled && h.key.trim().eq_ignore_ascii_case(k)));
+        r.headers.push(KeyValue { key: k.clone(), value: v.clone(), enabled: true });
+    }
+    for (k, v) in &a.query {
+        r.params.push(KeyValue { key: k.clone(), value: v.clone(), enabled: true });
+    }
+    r
+}
+
 /// Send one request. `id` lets `http_cancel` abort it mid-flight. With
 /// `env_id`, `{{variables}}` are filled from that environment here in Rust, so
-/// secret values (read from the keychain) never reach the webview.
+/// secret values (read from the keychain) never reach the webview. Auth is
+/// applied here too (see `http_auth`): OAuth tokens are fetched, cached and,
+/// on a 401, renewed and the request retried once.
 #[tauri::command]
 pub async fn http_send(
     app: tauri::AppHandle,
@@ -325,30 +361,64 @@ pub async fn http_send(
     request: HttpRequest,
     env_id: Option<String>,
 ) -> Result<HttpResponse, String> {
-    let (env_name, vars) = match env_id.as_deref().filter(|e| !e.is_empty()) {
-        Some(e) => crate::profiles::api_env_values(&app, e)?,
-        None => (String::new(), HashMap::new()),
-    };
-    let (request, missing) = resolve(request, &vars);
-    if !missing.is_empty() {
-        let names = missing.iter().map(|n| format!("{{{{{n}}}}}")).collect::<Vec<_>>().join(", ");
-        return Err(if env_name.is_empty() {
-            format!("Undefined variable {names} — pick an environment that defines it")
+    cancellable(id, async move {
+        let env = env_id.unwrap_or_default();
+        let (env_name, mut vars) = if env.is_empty() {
+            (String::new(), HashMap::new())
         } else {
-            format!("Undefined variable {names} in environment \"{env_name}\"")
-        });
-    }
-    send_cancellable(id, request).await
+            crate::profiles::api_env_values(&app, &env)?
+        };
+        let mut auth = request.auth.clone().unwrap_or_default();
+        let mut missing = Vec::new();
+        crate::http_auth::map_strings(&mut auth, &mut |t| subst(t, &vars, &mut missing));
+        if !missing.is_empty() {
+            return Err(missing_err(&missing, &env_name, " (in Auth)"));
+        }
+        let insecure = request.insecure;
+        let save = |applied: &crate::http_auth::Applied, vars: &mut HashMap<String, String>| {
+            for (k, v) in &applied.save {
+                if !env.is_empty() {
+                    let _ = crate::profiles::api_env_set_var(app.clone(), env.clone(), k.clone(), v.clone());
+                }
+                vars.insert(k.clone(), v.clone());
+            }
+        };
+        let applied = crate::http_auth::apply(&auth, &env, false, insecure).await?;
+        save(&applied, &mut vars);
+        let (request, missing) = resolve(request, &vars);
+        if !missing.is_empty() {
+            return Err(missing_err(&missing, &env_name, ""));
+        }
+        let mut r = send(with_auth(request.clone(), &applied)).await?;
+        r.auth_info = applied.note.clone();
+        if r.status == 401 && applied.oauth_cached {
+            let again = crate::http_auth::apply(&auth, &env, true, insecure).await?;
+            save(&again, &mut vars);
+            r = send(with_auth(request, &again)).await?;
+            let what = again.note.unwrap_or_default();
+            r.auth_info = Some(format!("401 with cached token → {} and retried", what.trim_start_matches("OAuth: ")));
+        }
+        Ok(r)
+    })
+    .await
 }
 
-async fn send_cancellable(id: String, request: HttpRequest) -> Result<HttpResponse, String> {
+async fn cancellable<F: std::future::Future<Output = Result<HttpResponse, String>>>(
+    id: String,
+    fut: F,
+) -> Result<HttpResponse, String> {
     let (tx, rx) = oneshot::channel();
     INFLIGHT.lock().unwrap().insert(id.clone(), tx);
     let _guard = Inflight(id);
     tokio::select! {
-        r = send(request) => r,
+        r = fut => r,
         _ = rx => Err("Request cancelled".into()),
     }
+}
+
+#[cfg(test)]
+async fn send_cancellable(id: String, request: HttpRequest) -> Result<HttpResponse, String> {
+    cancellable(id, send(request)).await
 }
 
 #[tauri::command]
@@ -379,6 +449,7 @@ mod tests {
             timeout_secs: 0,
             follow_redirects: true,
             insecure: false,
+            auth: None,
         };
         let (r, missing) = resolve(req, &vars);
         assert_eq!(r.url, "https://x.test/v1/{{ id }}");
@@ -439,6 +510,7 @@ mod tests {
                 timeout_secs: 5,
                 follow_redirects: true,
                 insecure: false,
+                auth: None,
             },
         )
         .await
@@ -458,6 +530,7 @@ mod tests {
                 timeout_secs: 0,
                 follow_redirects: true,
                 insecure: false,
+                auth: None,
             },
         ));
         tokio::time::sleep(Duration::from_millis(200)).await;

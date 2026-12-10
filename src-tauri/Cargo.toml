@@ -83,6 +83,8 @@ tauri-plugin-fs = "2"
 aes-gcm = "0.10"
 argon2 = "0.5"
 base64 = "0.22"
+# HTTP API pane auth: sign JWTs (HS/RS/PS/ES/EdDSA) and PKCE (S256).
+jsonwebtoken = "9"
 getrandom = "0.2"
 # Decode SQL dump files in non-UTF-8 encodings (latin1/windows-1252, gbk, big5, …).
 encoding_rs = "0.8"

@@ -7,6 +7,7 @@ mod engines;
 mod ext_import;
 mod gdrive;
 mod http;
+mod http_auth;
 mod local;
 mod localfs;
 mod mongo;
@@ -215,6 +216,8 @@ pub fn run() {
             storeupdate::store_latest_version,
             http::http_send,
             http::http_cancel,
+            http_auth::http_auth_clear,
+            profiles::api_secret_set,
             sftp::sftp_connect,
             sftp::sftp_home,
             sftp::sftp_list,
