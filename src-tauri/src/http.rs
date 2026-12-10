@@ -124,6 +124,28 @@ fn has_header(headers: &[KeyValue], name: &str) -> bool {
     headers.iter().any(|h| h.enabled && h.key.trim().eq_ignore_ascii_case(name))
 }
 
+/// Headers the HTTP client manages itself. Copied from a curl/Postman export
+/// they break HTTP/2 requests (e.g. Salesforce answers 400), so they're dropped.
+const HOP_BY_HOP: [&str; 7] =
+    ["connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te", "content-length"];
+
+/// What to do with a user `Host` header: `None` = drop it (it repeats the
+/// URL's host — HTTP/2 carries that as `:authority`), `Some(true)` = keep it as
+/// a virtual-host override, which needs HTTP/1.1.
+fn host_override(headers: &[KeyValue], url: &reqwest::Url) -> Option<bool> {
+    let h = headers.iter().find(|h| h.enabled && h.key.trim().eq_ignore_ascii_case("host"))?;
+    let want = h.value.trim().to_ascii_lowercase();
+    let host = url.host_str().unwrap_or("").to_ascii_lowercase();
+    let same = want == host
+        || url.port_or_known_default().map_or(false, |p| want == format!("{host}:{p}"));
+    if same { None } else { Some(true) }
+}
+
+fn skip_header(name: &str, keep_host: bool) -> bool {
+    let n = name.trim().to_ascii_lowercase();
+    HOP_BY_HOP.contains(&n.as_str()) || (n == "host" && !keep_host)
+}
+
 async fn send(req: HttpRequest) -> Result<HttpResponse, String> {
     let method = reqwest::Method::from_bytes(req.method.trim().to_uppercase().as_bytes())
         .map_err(|_| format!("Invalid method: {}", req.method))?;
@@ -143,10 +165,18 @@ async fn send(req: HttpRequest) -> Result<HttpResponse, String> {
     if let Some(p) = &req.proxy {
         cb = cb.proxy(reqwest::Proxy::all(p).map_err(|e| format!("proxy: {e}"))?);
     }
+    let keep_host = host_override(&req.headers, &url).is_some();
+    if keep_host {
+        cb = cb.http1_only();
+    }
     let client = cb.build().map_err(|e| format!("http client: {e}"))?;
 
     let mut rb = client.request(method, url);
-    for h in req.headers.iter().filter(|h| h.enabled && !h.key.trim().is_empty()) {
+    for h in req
+        .headers
+        .iter()
+        .filter(|h| h.enabled && !h.key.trim().is_empty() && !skip_header(&h.key, keep_host))
+    {
         rb = rb.header(h.key.trim(), h.value.as_str());
     }
     rb = match req.body {
@@ -573,6 +603,19 @@ mod tests {
         let u = build_url("example.com/api?a=1", &[kv("b", "x y", true), kv("c", "no", false), kv("", "z", true)]).unwrap();
         assert_eq!(u.as_str(), "http://example.com/api?a=1&b=x+y");
         assert!(build_url("https://", &[]).is_err());
+    }
+
+    #[test]
+    fn redundant_host_and_hop_by_hop_headers_are_dropped() {
+        let u = reqwest::Url::parse("https://api.example.com/x").unwrap();
+        assert_eq!(host_override(&[kv("Host", "api.example.com", true)], &u), None);
+        assert_eq!(host_override(&[kv("host", "API.example.com:443", true)], &u), None);
+        assert_eq!(host_override(&[kv("Host", "other.internal", true)], &u), Some(true));
+        assert_eq!(host_override(&[kv("Host", "other.internal", false)], &u), None);
+        assert!(skip_header("Connection", false));
+        assert!(skip_header("Host", false));
+        assert!(!skip_header("Host", true));
+        assert!(!skip_header("Accept", false));
     }
 
     /// Live round trip against a throwaway local server: method, query, headers,

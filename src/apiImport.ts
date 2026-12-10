@@ -73,6 +73,8 @@ export function shellWords(cmd: string): string[] {
 export const looksLikeCurl = (t: string) => /^\s*curl(\.exe)?\s/i.test(t);
 
 /** Parse a `curl …` command (as copied from browser devtools or docs). */
+const TRANSPORT_HEADERS = /^(host|connection|keep-alive|proxy-connection|transfer-encoding|upgrade|te|content-length)$/i;
+
 export function parseCurl(cmd: string): ApiDraft {
   const w = shellWords(cmd.trim());
   if (!w.length || !/^curl(\.exe)?$/i.test(w[0])) throw new Error("Not a curl command");
@@ -106,7 +108,10 @@ export function parseCurl(cmd: string): ApiDraft {
       case "--header": {
         const h = next();
         const c = h.indexOf(":");
-        if (c > 0) d.headers.push({ key: h.slice(0, c).trim(), value: h.slice(c + 1).trim(), enabled: true });
+        // Host/Connection & co. are set by the client; copied verbatim they
+        // break HTTP/2 (servers answer 400).
+        if (c > 0 && !TRANSPORT_HEADERS.test(h.slice(0, c).trim()))
+          d.headers.push({ key: h.slice(0, c).trim(), value: h.slice(c + 1).trim(), enabled: true });
         break;
       }
       case "-d":
