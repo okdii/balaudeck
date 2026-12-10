@@ -38,6 +38,7 @@ import { getSettings, subscribeSettings } from "./settings";
 import { LOGIN_TOKENS, applyExtracts, effectiveAuth as effAuth, fillDbTemplate, routeOf, sendDraft } from "./apiRun";
 import { TEST_OPS, newTest, runTests, type TestOp, type TestResult, type TestRule } from "./apiTests";
 import { ApiRunner, TestResults } from "./ApiRunner";
+import { SseCollector, SseView, WsView, type SseEvent } from "./ApiLive";
 import {
   BODY_MODES,
   METHODS,
@@ -53,6 +54,7 @@ import {
   stripSecrets,
   type ApiDraft,
   type ApiResponse,
+  type StreamEvent,
   type BodyMode,
   type FormField,
   type KV,
@@ -72,7 +74,7 @@ function loadDraft(paneId: string): ApiDraft {
 
 type ReqTab = "params" | "auth" | "headers" | "body" | "extract" | "tests" | "settings";
 
-type ResTab = "body" | "headers" | "cookies" | "tests";
+type ResTab = "body" | "headers" | "cookies" | "tests" | "events";
 
 /** Editable key/value rows with an always-present blank row at the end. */
 function KvTable<T extends KV>({
@@ -294,6 +296,9 @@ export function ApiPanel({
   const [jwtOpen, setJwtOpen] = useState<string | null>(null);
   const [authNote, setAuthNote] = useState("");
   const [tested, setTested] = useState<TestResult[]>([]);
+  // Server-sent events of the last response (text/event-stream), live while sending.
+  const [sse, setSse] = useState<{ events: SseEvent[]; live: boolean } | null>(null);
+  const isWs = d.method === "WS";
   // AI: explanation of a failure, and the body generator bar.
   const [explain, setExplain] = useState<{ busy: boolean; text: string; err: string } | null>(null);
   const [gen, setGen] = useState<{ text: string; busy: boolean; err: string; undo: string | null } | null>(null);
@@ -379,7 +384,7 @@ export function ApiPanel({
   }, [collectionId, visColls[0]?.id]);
 
   async function send() {
-    if (sending) return;
+    if (sending || isWs) return;
     if (!d.url.trim()) {
       setError("Enter a URL first.");
       return;
@@ -392,8 +397,24 @@ export function ApiPanel({
     setExplain(null);
     setDbNote("");
     setAuthNote("");
+    setSse(null);
+    const col = new SseCollector();
+    let streamed = false;
     try {
-      const r = await sendWithAuth(id);
+      const r = await sendWithAuth(id, (e) => {
+        if (e.kind === "open") {
+          streamed = true;
+          setRes(null);
+          setSse({ events: [], live: true });
+          setResTab("events");
+        } else if (e.kind === "chunk") {
+          col.push(e.text);
+          setSse({ events: [...col.events], live: true });
+        } else if (e.kind === "closed") {
+          setSse({ events: [...col.events], live: false });
+        }
+      });
+      if (streamed) setSse({ events: [...col.events], live: false });
       setRes(r);
       const t = runTests(d.tests, r);
       setTested(t);
@@ -412,8 +433,8 @@ export function ApiPanel({
 
   const effectiveAuth = (draft: ApiDraft, savedId?: string) => effAuth(collections, draft, savedId);
 
-  async function sendWithAuth(id: string): Promise<ApiResponse> {
-    const { res: r, note } = await sendDraft(id, d, collections, routeOf(routeColl));
+  async function sendWithAuth(id: string, onEvent?: (e: StreamEvent) => void): Promise<ApiResponse> {
+    const { res: r, note } = await sendDraft(id, d, collections, routeOf(routeColl), onEvent);
     if (note) setAuthNote(note);
     return r;
   }
@@ -647,11 +668,12 @@ export function ApiPanel({
           {METHODS.map((m) => (
             <option key={m}>{m}</option>
           ))}
+          <option value="WS">WS</option>
         </select>
         <input
           className={"api-url" + (hasSecret(d.url) ? " pv-input" : "")}
           value={d.url}
-          placeholder="https://api.example.com/v1/items"
+          placeholder={isWs ? "wss://echo.example.com/socket" : "https://api.example.com/v1/items"}
           onChange={(e) => update({ url: e.target.value })}
           onPaste={(e) => {
             // Pasting a whole curl command fills the request from it.
@@ -679,9 +701,9 @@ export function ApiPanel({
           autoCorrect="off"
           aria-label="URL"
         />
-        {sending ? (
+        {isWs ? null : sending ? (
           <button className="ghost" onClick={() => httpCancel(sending)}>
-            <Spinner size={13} /> Cancel
+            <Spinner size={13} /> {sse?.live ? "Stop" : "Cancel"}
           </button>
         ) : (
           <button className="primary api-send" onClick={send} title="Send (⌘↵)">
@@ -925,9 +947,15 @@ export function ApiPanel({
         </div>
       )}
 
-      <div className="api-res">
-        {!res && !sending && <p className="empty">Send a request to see the response here. ⌘↵ sends.</p>}
-        {sending && !res && (
+      {isWs && (
+        <div className="api-res">
+          <WsView key={paneId + (d.savedId ?? "")} draft={d} collections={collections} route={routeOf(routeColl)} viaName={viaName} />
+        </div>
+      )}
+      <div className="api-res" style={isWs ? { display: "none" } : undefined}>
+        {!res && !sending && !sse && <p className="empty">Send a request to see the response here. ⌘↵ sends.</p>}
+        {!res && sse && <SseView events={sse.events} live={sse.live} />}
+        {sending && !res && !sse && (
           <p className="empty">
             <Spinner size={14} /> Sending…
           </p>
@@ -1008,6 +1036,7 @@ export function ApiPanel({
                   ...(tested.length
                     ? ([["tests", `Tests ${tested.filter((t) => t.ok).length}/${tested.length}`]] as [ResTab, string][])
                     : []),
+                  ...(sse ? ([["events", `Events ${sse.events.length}`]] as [ResTab, string][]) : []),
                 ] as [ResTab, string][]
               ).map(([id, label]) => (
                 <button key={id} className={resTab === id ? "on" : ""} onClick={() => setResTab(id)}>
@@ -1054,6 +1083,7 @@ export function ApiPanel({
                 )}
               </>
             )}
+            {resTab === "events" && sse && <SseView events={sse.events} live={sse.live} />}
             {resTab === "headers" && (
               <table className="api-htable">
                 <tbody>

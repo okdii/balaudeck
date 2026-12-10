@@ -113,7 +113,7 @@ impl Drop for Inflight {
 }
 
 /// Add the enabled params to the URL's query string (keeping any already there).
-fn build_url(url: &str, params: &[KeyValue]) -> Result<reqwest::Url, String> {
+pub(crate) fn build_url(url: &str, params: &[KeyValue]) -> Result<reqwest::Url, String> {
     let raw = url.trim();
     let with_scheme = if raw.contains("://") { raw.to_string() } else { format!("http://{raw}") };
     let mut u = reqwest::Url::parse(&with_scheme).map_err(|e| format!("Invalid URL: {e}"))?;
@@ -153,7 +153,32 @@ fn skip_header(name: &str, keep_host: bool) -> bool {
     HOP_BY_HOP.contains(&n.as_str()) || (n == "host" && !keep_host)
 }
 
-async fn send(req: HttpRequest) -> Result<HttpResponse, String> {
+/// Live events for streamed responses (SSE) and WebSockets.
+#[derive(Serialize, Clone, Debug)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum StreamEvent {
+    /// Headers arrived (SSE) / handshake done (WebSocket).
+    Open { status: u16, headers: Vec<(String, String)> },
+    /// A piece of an event-stream body, as received.
+    Chunk { text: String },
+    /// A WebSocket message: text, or binary (base64 in `data`).
+    Message { text: Option<String>, data: Option<String>, size: usize, outgoing: bool },
+    Error { message: String },
+    Closed { code: Option<u16>, reason: String },
+}
+
+/// Where a streamed send reports to, and how it is stopped gracefully.
+pub(crate) struct Stream {
+    pub ch: tauri::ipc::Channel<StreamEvent>,
+    pub stop: std::sync::Arc<tokio::sync::Notify>,
+}
+
+/// Graceful stops for streams in flight (`http_cancel` also fires these, so a
+/// stopped event-stream still returns what it received).
+static STREAM_STOPS: Lazy<Mutex<HashMap<String, std::sync::Arc<tokio::sync::Notify>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+async fn send(req: HttpRequest, stream: Option<&Stream>) -> Result<HttpResponse, String> {
     let method = reqwest::Method::from_bytes(req.method.trim().to_uppercase().as_bytes())
         .map_err(|_| format!("Invalid method: {}", req.method))?;
     let url = build_url(&req.url, &req.params)?;
@@ -251,6 +276,46 @@ async fn send(req: HttpRequest) -> Result<HttpResponse, String> {
 
     let mut body: Vec<u8> = Vec::new();
     let mut truncated = false;
+    // An event-stream is shown live and runs until the server ends it or the
+    // user stops it; other bodies are read whole.
+    let live = stream.filter(|_| {
+        headers
+            .iter()
+            .any(|(k, v)| k.eq_ignore_ascii_case("content-type") && v.to_ascii_lowercase().contains("text/event-stream"))
+    });
+    if let Some(st) = live {
+        let _ = st.ch.send(StreamEvent::Open { status: status.as_u16(), headers: headers.clone() });
+        let mut pending: Vec<u8> = Vec::new();
+        loop {
+            let chunk = tokio::select! {
+                c = resp.chunk() => c,
+                _ = st.stop.notified() => break,
+            };
+            let chunk = match chunk {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(e) => {
+                    let _ = st.ch.send(StreamEvent::Error { message: describe_error(e) });
+                    break;
+                }
+            };
+            // Forward whole UTF-8 only (a multi-byte char may straddle chunks).
+            pending.extend_from_slice(&chunk);
+            let cut = match std::str::from_utf8(&pending) {
+                Ok(_) => pending.len(),
+                Err(e) => e.valid_up_to(),
+            };
+            if cut > 0 {
+                let text = String::from_utf8_lossy(&pending[..cut]).into_owned();
+                pending.drain(..cut);
+                let _ = st.ch.send(StreamEvent::Chunk { text });
+            }
+            let room = MAX_BODY.saturating_sub(body.len());
+            body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            truncated |= chunk.len() > room;
+        }
+        let _ = st.ch.send(StreamEvent::Closed { code: None, reason: String::new() });
+    } else {
     while let Some(chunk) = resp.chunk().await.map_err(describe_error)? {
         let room = MAX_BODY - body.len();
         if chunk.len() > room {
@@ -259,6 +324,7 @@ async fn send(req: HttpRequest) -> Result<HttpResponse, String> {
             break;
         }
         body.extend_from_slice(&chunk);
+    }
     }
     let time_ms = started.elapsed().as_millis();
 
@@ -302,7 +368,7 @@ fn describe_error(e: reqwest::Error) -> String {
 /// Replace `{{name}}` with its value. Built-ins: `{{$timestamp}}` (unix secs),
 /// `{{$timestampMs}}`, `{{$guid}}`, `{{$randomInt}}` (0–999). Unknown names
 /// are collected into `missing` and left as-is.
-fn subst(text: &str, vars: &HashMap<String, String>, missing: &mut Vec<String>) -> String {
+pub(crate) fn subst(text: &str, vars: &HashMap<String, String>, missing: &mut Vec<String>) -> String {
     if !text.contains("{{") {
         return text.to_string();
     }
@@ -345,7 +411,7 @@ fn subst(text: &str, vars: &HashMap<String, String>, missing: &mut Vec<String>) 
 }
 
 /// Apply `subst` to every user-editable part of the request.
-fn resolve(mut r: HttpRequest, vars: &HashMap<String, String>) -> (HttpRequest, Vec<String>) {
+pub(crate) fn resolve(mut r: HttpRequest, vars: &HashMap<String, String>) -> (HttpRequest, Vec<String>) {
     let mut m = Vec::new();
     r.url = subst(&r.url, vars, &mut m);
     for kv in r.params.iter_mut().chain(r.headers.iter_mut()).filter(|kv| kv.enabled) {
@@ -374,7 +440,7 @@ fn resolve(mut r: HttpRequest, vars: &HashMap<String, String>) -> (HttpRequest, 
     (r, m)
 }
 
-fn missing_err(missing: &[String], env_name: &str, what: &str) -> String {
+pub(crate) fn missing_err(missing: &[String], env_name: &str, what: &str) -> String {
     if missing.iter().any(|n| n.starts_with("$kc:")) {
         return format!("A saved secret{what} is missing from the Keychain — re-enter it and save again");
     }
@@ -387,7 +453,7 @@ fn missing_err(missing: &[String], env_name: &str, what: &str) -> String {
 }
 
 /// Put the auth result onto the request (replacing same-named headers).
-fn with_auth(mut r: HttpRequest, a: &crate::http_auth::Applied) -> HttpRequest {
+pub(crate) fn with_auth(mut r: HttpRequest, a: &crate::http_auth::Applied) -> HttpRequest {
     for (k, v) in &a.headers {
         r.headers.retain(|h| !(h.enabled && h.key.trim().eq_ignore_ascii_case(k)));
         r.headers.push(KeyValue { key: k.clone(), value: v.clone(), enabled: true });
@@ -411,24 +477,57 @@ pub async fn http_send(
     env_id: Option<String>,
     via_ssh: Option<String>,
 ) -> Result<HttpResponse, String> {
-    cancellable(id, async move {
+    send_routed(app, id, request, env_id, via_ssh, None).await
+}
+
+/// `http_send`, but a `text/event-stream` response is reported live on
+/// `on_event` and runs until the server closes it or `http_cancel` stops it
+/// (then the response holds what was received).
+#[tauri::command]
+pub async fn http_stream(
+    app: tauri::AppHandle,
+    id: String,
+    request: HttpRequest,
+    env_id: Option<String>,
+    via_ssh: Option<String>,
+    on_event: tauri::ipc::Channel<StreamEvent>,
+) -> Result<HttpResponse, String> {
+    let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+    STREAM_STOPS.lock().unwrap().insert(id.clone(), stop.clone());
+    let st = Stream { ch: on_event, stop };
+    let r = send_routed(app, id.clone(), request, env_id, via_ssh, Some(&st)).await;
+    STREAM_STOPS.lock().unwrap().remove(&id);
+    r
+}
+
+async fn send_routed(
+    app: tauri::AppHandle,
+    id: String,
+    request: HttpRequest,
+    env_id: Option<String>,
+    via_ssh: Option<String>,
+    stream: Option<&Stream>,
+) -> Result<HttpResponse, String> {
+    // A live stream is stopped gracefully (keeps the body); others are dropped.
+    let graceful = stream.is_some();
+    let fut = async move {
         let env = env_id.unwrap_or_default();
         let via = via_ssh.filter(|s| !s.trim().is_empty());
         let Some(profile) = via else {
             let net = crate::http_auth::Net { insecure: request.insecure, proxy: None, tls: None };
-            return run_once(&app, request, &env, &net).await;
+            return run_once(&app, request, &env, &net, stream).await;
         };
         // Through SSH: a SOCKS5 (ssh -D) tunnel, so host names — including the
         // server's own `localhost` — resolve on the far side.
         let (name, port) = ssh_proxy(&app, &profile, false).await?;
         let net = crate::http_auth::Net { insecure: request.insecure, proxy: Some(socks_url(port)), tls: None };
-        let first = run_once(&app, request.clone(), &env, &net).await;
+        let first = run_once(&app, request.clone(), &env, &net, stream).await;
         let mut r = match first {
             // The SSH session may have dropped (sleep, network change): reconnect once.
             Err(e) if looks_like_link_error(&e) => {
                 let (_, port) = ssh_proxy(&app, &profile, true).await?;
                 let net = crate::http_auth::Net { insecure: request.insecure, proxy: Some(socks_url(port)), tls: None };
-                run_once(&app, request, &env, &net)
+                run_once(&app, request, &env, &net, stream)
                     .await
                     .map_err(|e| format!("{e}\n(sent through SSH “{name}” — the address is resolved on that server)"))?
             }
@@ -442,16 +541,20 @@ pub async fn http_send(
         };
         r.via = Some(name);
         Ok(r)
-    })
-    .await
+    };
+    if graceful {
+        fut.await
+    } else {
+        cancellable(id, fut).await
+    }
 }
 
-fn socks_url(port: u16) -> String {
+pub(crate) fn socks_url(port: u16) -> String {
     format!("socks5h://127.0.0.1:{port}")
 }
 
 /// A transport failure (vs. an HTTP status), worth one reconnect of the tunnel.
-fn looks_like_link_error(e: &str) -> bool {
+pub(crate) fn looks_like_link_error(e: &str) -> bool {
     let l = e.to_lowercase();
     l.contains("error sending request") || l.contains("socks") || l.contains("connection refused") || l.contains("connection reset")
 }
@@ -462,7 +565,7 @@ static SSH_PROXIES: Lazy<tokio::sync::Mutex<HashMap<String, (String, u16)>>> =
 
 /// The local SOCKS port of a dynamic tunnel through the SSH profile `profile_id`,
 /// starting one if needed (or anew when `fresh`). Returns (profile name, port).
-async fn ssh_proxy(app: &tauri::AppHandle, profile_id: &str, fresh: bool) -> Result<(String, u16), String> {
+pub(crate) async fn ssh_proxy(app: &tauri::AppHandle, profile_id: &str, fresh: bool) -> Result<(String, u16), String> {
     use tauri::Manager;
     let store = crate::profiles::profile_store(app)?;
     let p = store
@@ -508,6 +611,7 @@ async fn run_once(
     mut request: HttpRequest,
     env: &str,
     net: &crate::http_auth::Net,
+    stream: Option<&Stream>,
 ) -> Result<HttpResponse, String> {
     let (env_name, mut vars) = if env.is_empty() {
         (String::new(), HashMap::new())
@@ -558,12 +662,12 @@ async fn run_once(
     if !missing.is_empty() {
         return Err(missing_err(&missing, &env_name, ""));
     }
-    let mut r = send(with_auth(request.clone(), &applied)).await?;
+    let mut r = send(with_auth(request.clone(), &applied), stream).await?;
     r.auth_info = applied.note.clone();
     if r.status == 401 && applied.oauth_cached {
         let again = crate::http_auth::apply(&auth, env, true, net).await?;
         save(&again, &mut vars);
-        r = send(with_auth(request, &again)).await?;
+        r = send(with_auth(request, &again), stream).await?;
         let what = again.note.unwrap_or_default();
         r.auth_info = Some(format!("401 with cached token → {} and retried", what.trim_start_matches("OAuth: ")));
     }
@@ -585,11 +689,14 @@ async fn cancellable<F: std::future::Future<Output = Result<HttpResponse, String
 
 #[cfg(test)]
 async fn send_cancellable(id: String, request: HttpRequest) -> Result<HttpResponse, String> {
-    cancellable(id, send(request)).await
+    cancellable(id, send(request, None)).await
 }
 
 #[tauri::command]
 pub fn http_cancel(id: String) {
+    if let Some(n) = STREAM_STOPS.lock().unwrap().get(&id) {
+        n.notify_one();
+    }
     if let Some(tx) = INFLIGHT.lock().unwrap().remove(&id) {
         let _ = tx.send(());
     }
@@ -786,7 +893,7 @@ mod tests {
             proxy: Some(format!("socks5h://{paddr}")),
             proxy_url: None,
             tls: None,
-        })
+        }, None)
         .await
         .expect("send via socks");
         assert_eq!(r.status, 200);
@@ -818,14 +925,72 @@ mod tests {
             tls,
         };
         // Unknown CA, no client cert: refused.
-        assert!(send(req(None)).await.is_err());
+        assert!(send(req(None), None).await.is_err());
         // CA only: the server still wants a client certificate.
         let ca_only = crate::http_auth::TlsCfg { ca_pem: rd("ca.pem"), ..Default::default() };
-        assert!(send(req(Some(ca_only))).await.is_err());
+        assert!(send(req(Some(ca_only)), None).await.is_err());
         // CA + client cert + separate key: accepted, server sees our CN.
         let full = crate::http_auth::TlsCfg { ca_pem: rd("ca.pem"), cert_pem: rd("client.pem"), key_pem: rd("client.key") };
-        let r = send(req(Some(full))).await.unwrap();
+        let r = send(req(Some(full)), None).await.unwrap();
         assert_eq!(r.status, 200);
         assert!(r.body_text.unwrap().contains("balaudeck-test-client"));
+    }
+
+    /// An event-stream is forwarded live; stopping returns what arrived.
+    #[tokio::test]
+    async fn sse_streams_and_stops() {
+        use tokio::io::AsyncWriteExt;
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut c, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let _ = tokio::io::AsyncReadExt::read(&mut c, &mut buf).await;
+            c.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n").await.unwrap();
+            for ev in ["data: one\n\n", "event: tick\ndata: two\n\n"] {
+                c.write_all(format!("{:x}\r\n{ev}\r\n", ev.len()).as_bytes()).await.unwrap();
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            // Keep the stream open until the client stops.
+            tokio::time::sleep(Duration::from_secs(10)).await;
+        });
+        let got = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let g = got.clone();
+        let ch = tauri::ipc::Channel::<StreamEvent>::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(j) = body {
+                g.lock().unwrap().push(j);
+            }
+            Ok(())
+        });
+        let stop = std::sync::Arc::new(tokio::sync::Notify::new());
+        let st = Stream { ch, stop: stop.clone() };
+        let stopper = stop.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            stopper.notify_one();
+        });
+        let r = send(
+            HttpRequest {
+                method: "GET".into(),
+                url: format!("http://{addr}/events"),
+                params: vec![],
+                headers: vec![],
+                body: HttpBody::None,
+                timeout_secs: 0,
+                follow_redirects: true,
+                insecure: false,
+                auth: None,
+                proxy: None,
+                proxy_url: None,
+                tls: None,
+            },
+            Some(&st),
+        )
+        .await
+        .unwrap();
+        let body = r.body_text.unwrap();
+        assert!(body.contains("data: one") && body.contains("data: two"), "{body}");
+        let ev = got.lock().unwrap().join("\n");
+        assert!(ev.contains("\"kind\":\"open\"") && ev.contains("event: tick") && ev.contains("\"kind\":\"closed\""), "{ev}");
     }
 }

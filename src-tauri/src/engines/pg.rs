@@ -431,6 +431,37 @@ pub(crate) mod tls {
         Ok(config)
     }
 
+    /// HTTP API WebSocket (wss://): Mozilla roots + extra CAs, or no checks
+    /// when `insecure`; optional client certificate (the key may sit in the
+    /// certificate PEM).
+    pub(crate) fn ws_client_config(
+        insecure: bool,
+        extra_ca: Option<&str>,
+        cert_pem: Option<&str>,
+        key_pem: Option<&str>,
+    ) -> Result<ClientConfig, String> {
+        let builder = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| e.to_string())?;
+        let verifier: Arc<dyn ServerCertVerifier> = if insecure {
+            Arc::new(NoVerify(provider()))
+        } else {
+            rustls::client::WebPkiServerVerifier::builder_with_provider(Arc::new(roots(extra_ca)?), provider())
+                .build()
+                .map_err(|e| e.to_string())?
+        };
+        let key_pem = key_pem
+            .filter(|k| !k.trim().is_empty())
+            .or_else(|| cert_pem.filter(|c| c.contains("PRIVATE KEY-----")));
+        let wants = builder.dangerous().with_custom_certificate_verifier(verifier);
+        Ok(match client_auth(cert_pem, key_pem)? {
+            None => wants.with_no_client_auth(),
+            Some((certs, key)) => wants
+                .with_client_auth_cert(certs, key)
+                .map_err(|e| format!("Client certificate/key: {e}"))?,
+        })
+    }
+
     fn provider() -> Arc<rustls::crypto::CryptoProvider> {
         Arc::new(rustls::crypto::ring::default_provider())
     }

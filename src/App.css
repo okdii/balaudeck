@@ -10993,3 +10993,98 @@ button.ghost.on {
   background: var(--card);
   color: var(--text);
 }
+
+/* HTTP API: live views (server-sent events, WebSocket) */
+.api-method.m-ws,
+.api-layout > :not(.pane-overlay) select.api-method.m-ws { color: #0d9488; }
+.api-mtag.m-ws { color: #0d9488; }
+.api-live {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  flex: 1;
+}
+.api-live-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.api-live-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  flex: 1;
+  min-height: 120px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+}
+.api-live-list > li {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  gap: 2px 8px;
+  align-items: baseline;
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.api-live-list > li.muted {
+  display: block;
+  color: var(--muted);
+}
+.api-live-list pre {
+  grid-column: 1 / -1;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+.api-live-time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.api-live-kind {
+  font-weight: 600;
+  color: var(--teal);
+}
+.api-live-id {
+  color: var(--muted);
+  justify-self: end;
+}
+.api-ws-out .api-live-kind { color: #ea8a2b; }
+.api-ws-err pre,
+.api-ws-err .api-live-kind { color: var(--err); }
+.api-ws-sys pre { color: var(--muted); }
+.api-ws-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.api-ws-dot.open { background: #16a34a; }
+.api-ws-dot.connecting { background: #ea8a2b; }
+.api-ws-compose {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+.api-layout > :not(.pane-overlay) .api-ws-compose textarea {
+  flex: 1;
+  min-width: 0;
+  height: 64px;
+  padding: 6px 9px;
+  resize: vertical;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+button.primary.small {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}

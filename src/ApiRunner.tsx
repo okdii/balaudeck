@@ -114,7 +114,8 @@ export function ApiRunner({
     try {
       for (const { node } of rows) {
         if (stopRef.current) break;
-        if (skip.has(node.id)) continue;
+        // WebSocket requests are interactive — not part of a run.
+        if (skip.has(node.id) || node.draft.method === "WS") continue;
         setCurrent(node.id);
         const d: ApiDraft = { ...emptyDraft(), ...node.draft, envId: envId || undefined, savedId: node.id };
         const id = crypto.randomUUID();

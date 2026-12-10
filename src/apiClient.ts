@@ -2,7 +2,7 @@
 // and the conversion to the backend's `http_send` wire format.
 
 import type { TestRule } from "./apiTests";
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 
 export interface KV {
   key: string;
@@ -302,21 +302,65 @@ export interface Route {
   keyPem?: string;
 }
 
-/** Send `d` with an already-resolved auth (inherit/login handled by the caller). */
-export const httpSend = (id: string, d: ApiDraft, auth?: ApiAuth, route?: Route | null) => {
-  const a = auth ?? d.auth;
-  const wireAuth = !a || a.type === "inherit" || a.type === "none" || a.type === "login" ? null : a;
-  const tls =
-    route && (route.caPem?.trim() || route.certPem?.trim())
-      ? { ca_pem: route.caPem ?? "", cert_pem: route.certPem ?? "", key_pem: route.keyPem ?? "" }
-      : null;
-  return invoke<ApiResponse>("http_send", {
+/** Live events of an event-stream response or a WebSocket (http.rs StreamEvent). */
+export type StreamEvent =
+  | { kind: "open"; status: number; headers: [string, string][] }
+  | { kind: "chunk"; text: string }
+  | { kind: "message"; text: string | null; data: string | null; size: number; outgoing: boolean }
+  | { kind: "error"; message: string }
+  | { kind: "closed"; code: number | null; reason: string };
+
+const wireAuthOf = (a?: ApiAuth) =>
+  !a || a.type === "inherit" || a.type === "none" || a.type === "login" ? null : a;
+const tlsOf = (route?: Route | null) =>
+  route && (route.caPem?.trim() || route.certPem?.trim())
+    ? { ca_pem: route.caPem ?? "", cert_pem: route.certPem ?? "", key_pem: route.keyPem ?? "" }
+    : null;
+
+/** Send `d` with an already-resolved auth (inherit/login handled by the caller).
+ *  With `onEvent`, a text/event-stream response is reported live and runs
+ *  until the server ends it or `httpCancel(id)` stops it. */
+export const httpSend = (
+  id: string,
+  d: ApiDraft,
+  auth?: ApiAuth,
+  route?: Route | null,
+  onEvent?: (e: StreamEvent) => void,
+) => {
+  const args = {
     id,
-    request: { ...toWire(d), auth: wireAuth, proxy_url: route?.proxy?.trim() || null, tls },
+    request: { ...toWire(d), auth: wireAuthOf(auth ?? d.auth), proxy_url: route?.proxy?.trim() || null, tls: tlsOf(route) },
     envId: d.envId || null,
     viaSsh: route?.viaSsh || null,
+  };
+  if (!onEvent) return invoke<ApiResponse>("http_send", args);
+  const ch = new Channel<StreamEvent>();
+  ch.onmessage = onEvent;
+  return invoke<ApiResponse>("http_stream", { ...args, onEvent: ch });
+};
+
+/** Open a WebSocket for draft `d` (URL, params, headers, auth, route). */
+export const wsConnect = (id: string, d: ApiDraft, auth: ApiAuth | undefined, route: Route | null, onEvent: (e: StreamEvent) => void) => {
+  const ch = new Channel<StreamEvent>();
+  ch.onmessage = onEvent;
+  return invoke<void>("ws_connect", {
+    id,
+    open: {
+      url: d.url,
+      params: d.params,
+      headers: d.headers,
+      insecure: d.insecure,
+      auth: wireAuthOf(auth ?? d.auth),
+      proxy_url: route?.proxy?.trim() || null,
+      tls: tlsOf(route),
+    },
+    envId: d.envId || null,
+    viaSsh: route?.viaSsh || null,
+    onEvent: ch,
   });
 };
+export const wsSend = (id: string, text: string) => invoke<void>("ws_send", { id, text });
+export const wsClose = (id: string) => invoke<void>("ws_close", { id });
 export const httpAuthClear = () => invoke<void>("http_auth_clear");
 export const httpCancel = (id: string) => invoke<void>("http_cancel", { id });
 

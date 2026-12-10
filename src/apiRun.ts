@@ -3,7 +3,7 @@
 
 import { api } from "./api";
 import { collData, extractValue, findRequest, inheritedAuth } from "./apiStore";
-import { emptyDraft, httpSend, type ApiAuth, type ApiDraft, type ApiResponse, type Route } from "./apiClient";
+import { emptyDraft, httpSend, type ApiAuth, type ApiDraft, type ApiResponse, type Route, type StreamEvent } from "./apiClient";
 import type { ApiCollectionRec } from "./types";
 
 /** Tokens from "Bearer from login request" auth, per login request + env.
@@ -48,6 +48,31 @@ export function routeOf(c: ApiCollectionRec | undefined | null): Route | null {
   return { viaSsh: c.via_ssh_profile_id || null, ...net };
 }
 
+type LoginAuth = Extract<ApiAuth, { type: "login" }>;
+
+/** Run the login request of "Bearer from login request" auth; caches the token. */
+async function loginToken(id: string, a: LoginAuth, d: ApiDraft, colls: ApiCollectionRec[]): Promise<string> {
+  const hit = findRequest(colls, a.request_id);
+  if (!hit) throw new Error("Login request not found — pick it again in the Auth tab");
+  const ld: ApiDraft = { ...emptyDraft(), ...hit.node.draft, envId: d.envId };
+  let la = effectiveAuth(colls, ld, hit.node.id);
+  if (la.type === "login") la = { type: "none" };
+  const r = await httpSend(id, ld, la, routeOf(hit.coll));
+  if (r.status >= 400) throw new Error(`Login request "${hit.node.name}" failed: ${r.status} ${r.status_text}`);
+  const v = extractValue(a.path || "$.token", r.body_text, r.headers);
+  if (!v) throw new Error(`Login response has no ${a.path || "$.token"}`);
+  LOGIN_TOKENS.set(`${a.request_id}|${d.envId ?? ""}`, v);
+  return v;
+}
+
+/** The auth to open a WebSocket with: login auth becomes its Bearer token. */
+export async function socketAuth(id: string, d: ApiDraft, colls: ApiCollectionRec[]): Promise<ApiAuth> {
+  const a = effectiveAuth(colls, d, d.savedId);
+  if (a.type !== "login") return a;
+  const token = LOGIN_TOKENS.get(`${a.request_id}|${d.envId ?? ""}`) ?? (await loginToken(id, a, d, colls));
+  return { type: "bearer", token, prefix: a.prefix };
+}
+
 /** Send, handling "Bearer from login request": run the login request for a
  *  token (cached in memory), and on a 401 log in again and retry once.
  *  `note` describes what happened with login auth ("" otherwise). */
@@ -56,31 +81,20 @@ export async function sendDraft(
   d: ApiDraft,
   colls: ApiCollectionRec[],
   route: Route | null,
+  onEvent?: (e: StreamEvent) => void,
 ): Promise<{ res: ApiResponse; note: string }> {
   const a = effectiveAuth(colls, d, d.savedId);
-  if (a.type !== "login") return { res: await httpSend(id, d, a, route), note: "" };
+  if (a.type !== "login") return { res: await httpSend(id, d, a, route, onEvent), note: "" };
   const key = `${a.request_id}|${d.envId ?? ""}`;
-  const login = async (): Promise<string> => {
-    const hit = findRequest(colls, a.request_id);
-    if (!hit) throw new Error("Login request not found — pick it again in the Auth tab");
-    const ld: ApiDraft = { ...emptyDraft(), ...hit.node.draft, envId: d.envId };
-    let la = effectiveAuth(colls, ld, hit.node.id);
-    if (la.type === "login") la = { type: "none" };
-    const r = await httpSend(id, ld, la, routeOf(hit.coll));
-    if (r.status >= 400) throw new Error(`Login request "${hit.node.name}" failed: ${r.status} ${r.status_text}`);
-    const v = extractValue(a.path || "$.token", r.body_text, r.headers);
-    if (!v) throw new Error(`Login response has no ${a.path || "$.token"}`);
-    LOGIN_TOKENS.set(key, v);
-    return v;
-  };
+  const login = () => loginToken(id, a, d, colls);
   const bearer = (token: string): ApiAuth => ({ type: "bearer", token, prefix: a.prefix });
   let token = LOGIN_TOKENS.get(key);
   const cached = !!token;
   if (!token) token = await login();
-  let res = await httpSend(id, d, bearer(token), route);
+  let res = await httpSend(id, d, bearer(token), route, onEvent);
   if (res.status === 401 && cached) {
     token = await login();
-    res = await httpSend(id, d, bearer(token), route);
+    res = await httpSend(id, d, bearer(token), route, onEvent);
     return { res, note: "401 with cached token → logged in again and retried" };
   }
   return { res, note: cached ? "Login: cached token" : "Login: new token" };
