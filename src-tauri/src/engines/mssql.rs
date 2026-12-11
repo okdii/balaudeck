@@ -46,7 +46,7 @@ async fn connect(p: &DbConnectParams, dbname: Option<&str>) -> Result<SqlClient,
     tcp.set_nodelay(true).ok();
     Client::connect(config, tcp.compat_write())
         .await
-        .map_err(|e| format!("connect failed: {e}"))
+        .map_err(|e| format!("connect failed: {}", tls_hint(&e.to_string())))
 }
 
 /// Encryption + certificate trust from the profile's ssl mode:
@@ -76,6 +76,32 @@ fn apply_tls(config: &mut Config, p: &DbConnectParams) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// tiberius 0.13 explains a rejected server certificate with advice for Rust
+/// callers (`Config::trust_cert()` …). Replace it with what to change in the
+/// connection's SSL mode / CA field; other errors pass through unchanged.
+fn tls_hint(err: &str) -> String {
+    const MARK: &str = "the server's certificate was rejected during the TLS handshake: ";
+    let Some(i) = err.find(MARK) else { return err.to_string() };
+    let rest = &err[i + MARK.len()..];
+    let reason = rest.split(". ").next().unwrap_or(rest).trim_end_matches('.');
+    let advice = if reason.contains("UnsupportedCertVersion") {
+        "it is SQL Server's auto-generated self-signed certificate, which can't be verified. \
+         Use SSL mode \"Require\" (encrypts without checking the certificate), or install a \
+         CA-signed certificate on the server"
+    } else if reason.contains("UnknownIssuer") || reason.contains("BadSignature") {
+        "it isn't signed by a trusted CA. Paste the server's CA certificate into \
+         \"CA certificate\", or use SSL mode \"Require\" to encrypt without checking it"
+    } else if reason.contains("NotValidForName") {
+        "it doesn't match the host you connect to. Use the host name the certificate \
+         was issued for, or SSL mode \"Require\""
+    } else if reason.contains("Expired") || reason.contains("NotValidYet") {
+        "it is expired or not yet valid. Renew the server certificate, or use SSL mode \"Require\""
+    } else {
+        "Check the CA certificate, or use SSL mode \"Require\" to encrypt without checking it"
+    };
+    format!("the server's TLS certificate was rejected ({reason}) — {advice}.")
 }
 
 /// The profile's CA PEM, checked up front for a clear error. tiberius 0.13
@@ -1067,8 +1093,67 @@ mod tls_tests {
         assert_eq!(enc(Some("disable")).await.unwrap(), "FALSE");
         let e = enc(Some("verify-full")).await.unwrap_err();
         println!("verify-full on self-signed: {e}");
+        assert!(e.contains("Require") && !e.contains("Config::"), "{e}");
         let mut bad = p(Some("verify-full"));
         bad.ssl_ca = Some("not a pem".into());
         assert!(query(&bad, "SELECT 1", None).await.err().unwrap_or_default().contains("CA certificate"));
+    }
+
+    #[test]
+    fn tls_hint_rewrites_cert_errors() {
+        let raw = |r: &str| format!("Error forming TLS connection: the server's certificate was rejected during the TLS handshake: {r}. To connect anyway you can: (1) trust a specific CA certificate with `Config::trust_cert_ca(path)` …");
+        let self_signed = tls_hint(&raw("Other(OtherError(UnsupportedCertVersion))"));
+        assert!(self_signed.contains("self-signed") && self_signed.contains("Require") && !self_signed.contains("Config::"), "{self_signed}");
+        assert!(tls_hint(&raw("UnknownIssuer")).contains("CA certificate"));
+        assert!(tls_hint(&raw("NotValidForName")).contains("host"));
+        assert_eq!(tls_hint("Login failed for user 'sa'"), "Login failed for user 'sa'");
+    }
+
+    /// Live (BD_MSSQL_TLS): a statement running past tiberius 0.13's default
+    /// 30 s command timeout must still complete.
+    #[tokio::test]
+    #[ignore]
+    async fn mssql_long_query_live() {
+        let env = std::env::var("BD_MSSQL_TLS").expect("BD_MSSQL_TLS");
+        let (port, pass) = env.split_once(':').unwrap();
+        let p = DbConnectParams {
+            engine: "mssql".into(), host: "127.0.0.1".into(), port: port.parse().unwrap(),
+            user: "sa".into(), password: Some(pass.into()), database: None, file: None,
+            profile_id: None, region: None, path_style: None, tls: None,
+            ssl_mode: Some("require".into()), ssl_ca: None, tls_host: None, ssl_cert: None, ssl_key: None,
+        };
+        let t = std::time::Instant::now();
+        let r = query(&p, "WAITFOR DELAY '00:00:35'; SELECT 42 AS answer", None).await.expect("long query");
+        assert!(t.elapsed().as_secs() >= 35);
+        assert_eq!(r.rows[0][0].as_deref(), Some("42"));
+    }
+
+    /// Live: `BD_MSSQL_CA="<port>:<sa password>:<ca.pem>:<other-ca.pem>"` against
+    /// a SQL Server whose certificate (SAN localhost + 127.0.0.1) is signed by
+    /// ca.pem. The CA goes to tiberius from memory, and a multi-cert bundle is
+    /// accepted (0.12 needed a file holding exactly one certificate).
+    #[tokio::test]
+    #[ignore]
+    async fn mssql_verify_ca_live() {
+        let env = std::env::var("BD_MSSQL_CA").expect("BD_MSSQL_CA");
+        let v: Vec<&str> = env.splitn(4, ':').collect();
+        let ca = std::fs::read_to_string(v[2]).unwrap();
+        let other = std::fs::read_to_string(v[3]).unwrap();
+        let p = |mode: &str, pem: &str| DbConnectParams {
+            engine: "mssql".into(), host: "127.0.0.1".into(), port: v[0].parse().unwrap(),
+            user: "sa".into(), password: Some(v[1].into()), database: None, file: None,
+            profile_id: None, region: None, path_style: None, tls: None,
+            ssl_mode: Some(mode.into()), ssl_ca: Some(pem.into()), tls_host: None, ssl_cert: None, ssl_key: None,
+        };
+        let enc = "SELECT encrypt_option FROM sys.dm_exec_connections WHERE session_id = @@SPID";
+        for mode in ["verify-ca", "verify-full"] {
+            let r = query(&p(mode, &ca), enc, None).await.unwrap_or_else(|e| panic!("{mode}: {e}"));
+            assert_eq!(r.rows[0][0].as_deref(), Some("TRUE"), "{mode}");
+        }
+        let bundle = format!("{other}\n{ca}");
+        query(&p("verify-full", &bundle), "SELECT 1", None).await.expect("CA bundle");
+        let e = query(&p("verify-full", &other), "SELECT 1", None).await.err().expect("wrong CA must fail");
+        println!("wrong CA: {e}");
+        assert!(e.contains("UnknownIssuer") && e.contains("CA certificate") && !e.contains("Config::"), "{e}");
     }
 }
