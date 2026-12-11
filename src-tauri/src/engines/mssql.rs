@@ -23,6 +23,10 @@ async fn connect(p: &DbConnectParams, dbname: Option<&str>) -> Result<SqlClient,
     config.port(p.port);
     config.authentication(AuthMethod::sql_server(&p.user, crate::db::resolve_password(p)));
     apply_tls(&mut config, p)?;
+    // tiberius 0.13 added a 30 s default deadline per server round-trip, which
+    // would fail any long-running query, procedure or bulk statement. Keep the
+    // pre-0.13 behaviour (no deadline); the 15 s default handshake timeout stays.
+    config.command_timeout(None);
     let db = dbname
         .map(|s| s.to_string())
         .or_else(|| p.database.clone().filter(|s| !s.is_empty()));
@@ -67,34 +71,26 @@ fn apply_tls(config: &mut Config, p: &DbConnectParams) -> Result<(), String> {
         Mode::VerifyCa | Mode::VerifyFull => {
             config.encryption(EncryptionLevel::Required);
             if let Some(ca) = p.ssl_ca.as_deref().filter(|s| !s.trim().is_empty()) {
-                config.trust_cert_ca(ca_file(ca)?.display());
+                config.trust_cert_ca_bundle(ca_bundle(ca)?);
             }
         }
     }
     Ok(())
 }
 
-/// tiberius reads a trusted CA from a file holding exactly one certificate;
-/// write the profile's PEM to a temp file named by its content hash.
-fn ca_file(pem: &str) -> Result<std::path::PathBuf, String> {
+/// The profile's CA PEM, checked up front for a clear error. tiberius 0.13
+/// takes it from memory and trusts every certificate in it (a full chain or a
+/// bundle such as AWS RDS's), so no temp file and no one-certificate limit.
+fn ca_bundle(pem: &str) -> Result<Vec<u8>, String> {
     use rustls::pki_types::{pem::PemObject, CertificateDer};
-    use std::hash::{Hash, Hasher};
     let n = CertificateDer::pem_slice_iter(pem.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("CA certificate: {e}"))?
         .len();
-    match n {
-        0 => return Err("CA certificate: no PEM \"BEGIN CERTIFICATE\" block found".into()),
-        1 => {}
-        _ => return Err("CA certificate: SQL Server takes a single CA certificate — keep only the root CA".into()),
+    if n == 0 {
+        return Err("CA certificate: no PEM \"BEGIN CERTIFICATE\" block found".into());
     }
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    pem.hash(&mut h);
-    let path = std::env::temp_dir().join(format!("balaudeck-mssql-ca-{:x}.pem", h.finish()));
-    if !path.exists() {
-        std::fs::write(&path, pem).map_err(|e| format!("CA certificate: {e}"))?;
-    }
-    Ok(path)
+    Ok(pem.as_bytes().to_vec())
 }
 
 fn cell_to_string(d: ColumnData<'static>) -> Option<String> {

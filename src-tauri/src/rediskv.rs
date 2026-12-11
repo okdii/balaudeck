@@ -7,17 +7,25 @@ use crate::db::DbConnectParams;
 use serde::Serialize;
 
 async fn conn(p: &DbConnectParams) -> Result<redis::aio::MultiplexedConnection, String> {
+    use redis::{ConnectionAddr, IntoConnectionInfo, RedisConnectionInfo};
     let pass = crate::db::resolve_password(p);
-    let db = match p.database.as_deref().map(str::trim) {
-        Some(s) if !s.is_empty() => s,
-        _ => "0",
+    let db: i64 = match p.database.as_deref().map(str::trim) {
+        Some(s) if !s.is_empty() => s
+            .parse()
+            .map_err(|_| format!("connect failed: Redis database must be a number, got \"{s}\""))?,
+        _ => 0,
     };
-    let url = if pass.is_empty() {
-        format!("redis://{}:{}/{}", p.host, p.port, db)
-    } else {
-        format!("redis://:{}@{}:{}/{}", pass, p.host, p.port, db)
-    };
-    let client = redis::Client::open(url).map_err(|e| format!("connect failed: {e}"))?;
+    // Structured, not a redis:// URL: a password holding '@', '/', ':' or '#'
+    // broke the URL (it was never percent-encoded).
+    let mut settings = RedisConnectionInfo::default().set_db(db);
+    if !pass.is_empty() {
+        settings = settings.set_password(pass);
+    }
+    let info = ConnectionAddr::Tcp(p.host.clone(), p.port)
+        .into_connection_info()
+        .map_err(|e| format!("connect failed: {e}"))?
+        .set_redis_settings(settings);
+    let client = redis::Client::open(info).map_err(|e| format!("connect failed: {e}"))?;
     client
         .get_multiplexed_async_connection()
         .await
@@ -242,6 +250,25 @@ mod tests {
             path_style: None,
             tls: None, ssl_mode: None, ssl_ca: None, tls_host: None, ssl_cert: None, ssl_key: None,
         }
+    }
+
+    /// Live: BD_REDIS_AUTH="<port>:<password>" against a redis started with
+    /// `--requirepass` set to a password holding URL-reserved characters.
+    #[tokio::test]
+    #[ignore]
+    async fn redis_password_special_chars() {
+        let env = std::env::var("BD_REDIS_AUTH").expect("BD_REDIS_AUTH");
+        let (port, pass) = env.split_once(':').unwrap();
+        let mut p = params();
+        p.port = port.parse().unwrap();
+        p.password = Some(pass.into());
+        p.database = Some("2".into());
+        let r = redis_command(p.clone(), vec!["PING".into()]).await.expect("auth with special chars");
+        println!("PING: {r:?}");
+        p.password = Some("wrong".into());
+        assert!(redis_command(p.clone(), vec!["PING".into()]).await.is_err());
+        p.database = Some("abc".into());
+        assert!(redis_command(p, vec!["PING".into()]).await.unwrap_err().contains("must be a number"));
     }
 
     // cargo test --lib redis -- --ignored --nocapture
