@@ -95,8 +95,20 @@ rust_xlsxwriter = "0.105.0"
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 
 # Keychain backend per platform.
-[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
-keyring = { version = "3", default-features = false, features = ["apple-native"] }
+[target.'cfg(not(target_os = "android"))'.dependencies]
+keyring-core = "1.1"
+
+# Keychain backend per platform (keyring 4 split: keyring-core + one store crate each).
+# Same item layout as keyring 3, so secrets saved by older builds still resolve:
+# macOS legacy keychain, iOS generic password (service+account), Windows
+# "account.service" generic credential, Linux Secret Service (service+username).
+[target.'cfg(target_os = "macos")'.dependencies.apple-native-keyring-store]
+version = "1"
+features = ["keychain"]
+
+[target.'cfg(target_os = "ios")'.dependencies.apple-native-keyring-store]
+version = "1"
+features = ["protected"]
 
 # Desktop idle lock: unlock with Touch ID / the login password (LocalAuthentication).
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -106,10 +118,10 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 objc2-local-authentication = { version = "0.3", default-features = false, features = ["std", "block2", "LAContext", "LAError"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-keyring = { version = "3", default-features = false, features = ["windows-native"] }
+windows-native-keyring-store = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3", default-features = false, features = ["sync-secret-service"] }
+dbus-secret-service-keyring-store = "1"
 
 # Biometric (Face ID / Touch ID) app lock is mobile-only.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]

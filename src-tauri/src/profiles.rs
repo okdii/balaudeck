@@ -417,18 +417,37 @@ fn keychain_account(kind: &str, id: &str, slot: &str) -> String {
     format!("{kind}:{id}:{slot}")
 }
 
+/// The platform credential store, registered once as keyring-core's default.
+#[cfg(not(target_os = "android"))]
+fn keychain_entry(account: &str) -> Result<keyring_core::Entry, String> {
+    use std::sync::LazyLock;
+    static STORE: LazyLock<Result<(), String>> = LazyLock::new(|| {
+        #[cfg(target_os = "macos")]
+        let store = apple_native_keyring_store::keychain::Store::new();
+        #[cfg(target_os = "ios")]
+        let store = apple_native_keyring_store::protected::Store::new();
+        #[cfg(target_os = "windows")]
+        let store = windows_native_keyring_store::Store::new();
+        #[cfg(all(unix, not(any(target_os = "macos", target_os = "ios"))))]
+        let store = dbus_secret_service_keyring_store::Store::new();
+        keyring_core::set_default_store(store.map_err(|e| format!("keychain store: {e}"))?);
+        Ok(())
+    });
+    STORE.clone()?;
+    keyring_core::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| format!("keychain: {e}"))
+}
+
 /// Store a secret by its full keychain account string, or delete when None.
 fn set_secret_raw(account: &str, value: Option<&str>) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
     {
-        let entry =
-            keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| format!("keychain: {e}"))?;
+        let entry = keychain_entry(account)?;
         match value {
             Some(v) if !v.is_empty() => {
                 entry.set_password(v).map_err(|e| format!("keychain set: {e}"))
             }
             _ => match entry.delete_credential() {
-                Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
+                Ok(_) | Err(keyring_core::Error::NoEntry) => Ok(()),
                 Err(e) => Err(format!("keychain delete: {e}")),
             },
         }
@@ -443,11 +462,10 @@ fn set_secret_raw(account: &str, value: Option<&str>) -> Result<(), String> {
 fn get_secret_raw(account: &str) -> Result<Option<String>, String> {
     #[cfg(not(target_os = "android"))]
     {
-        let entry =
-            keyring::Entry::new(KEYCHAIN_SERVICE, account).map_err(|e| format!("keychain: {e}"))?;
+        let entry = keychain_entry(account)?;
         match entry.get_password() {
             Ok(p) => Ok(Some(p)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(e) => Err(format!("keychain get: {e}")),
         }
     }
