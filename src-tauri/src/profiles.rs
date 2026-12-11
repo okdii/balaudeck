@@ -492,7 +492,7 @@ pub fn get_secret(kind: &str, id: &str, slot: &str) -> Result<Option<String>, St
 /// `SecretCrypto` Kotlin helper, reached over JNI. Initialized at startup with
 /// the data-dir path (see lib.rs setup).
 #[cfg(target_os = "android")]
-mod android_secrets {
+pub(crate) mod android_secrets {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
     use std::sync::{Mutex, OnceLock};
@@ -510,6 +510,8 @@ mod android_secrets {
         OnceLock::new();
     /// `LocalNetwork` (Android 17 ACCESS_LOCAL_NETWORK helper), cached the same way.
     static LOCALNET_CLASS: OnceLock<jni::objects::Global<jni::objects::JClass<'static>>> =
+        OnceLock::new();
+    static APPICON_CLASS: OnceLock<jni::objects::Global<jni::objects::JClass<'static>>> =
         OnceLock::new();
 
     /// Header on the encrypted store. Legacy plaintext `secrets.json` files lack
@@ -533,6 +535,8 @@ mod android_secrets {
                 let _ = CRYPTO_CLASS.set(env.new_global_ref(class)?);
                 let class = env.find_class(jni::jni_str!("com/okdii/balaudeck/LocalNetwork"))?;
                 let _ = LOCALNET_CLASS.set(env.new_global_ref(class)?);
+                let class = env.find_class(jni::jni_str!("com/okdii/balaudeck/AppIcon"))?;
+                let _ = APPICON_CLASS.set(env.new_global_ref(class)?);
                 Ok(())
             });
         }
@@ -591,6 +595,27 @@ mod android_secrets {
             .i()
         })
         .map_err(|e| format!("jni {method}: {e}"))
+    }
+
+    /// Supporter app icons: `AppIcon.current()` → alias index, `AppIcon.set(i)` → 1/0.
+    pub fn appicon_current() -> Result<i32, String> {
+        let class = APPICON_CLASS.get().ok_or("AppIcon class not found")?;
+        let vm = jni::JavaVM::singleton().map_err(|e| format!("jni vm: {e}"))?;
+        vm.attach_current_thread(|env| -> jni::errors::Result<i32> {
+            env.call_static_method(class, jni::jni_str!("current"), jni::jni_sig!("()I"), &[])?
+                .i()
+        })
+        .map_err(|e| format!("jni AppIcon.current: {e}"))
+    }
+    pub fn appicon_set(index: i32) -> Result<i32, String> {
+        use jni::objects::JValue;
+        let class = APPICON_CLASS.get().ok_or("AppIcon class not found")?;
+        let vm = jni::JavaVM::singleton().map_err(|e| format!("jni vm: {e}"))?;
+        vm.attach_current_thread(|env| -> jni::errors::Result<i32> {
+            env.call_static_method(class, jni::jni_str!("set"), jni::jni_sig!("(I)I"), &[JValue::Int(index)])?
+                .i()
+        })
+        .map_err(|e| format!("jni AppIcon.set: {e}"))
     }
 
     fn load() -> BTreeMap<String, String> {

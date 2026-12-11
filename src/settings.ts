@@ -3,15 +3,29 @@
 // subscribe (mirrors broadcast.ts) so live terminals and the app chrome react
 // without a restart.
 
+import { isSupporter, onSupporterChange } from "./supporter";
+
 export type ThemeMode = "system" | "light" | "dark";
-export type Accent = "teal" | "blue" | "purple" | "green" | "orange" | "pink";
+export type Accent =
+  | "teal" | "blue" | "purple" | "green" | "orange" | "pink"
+  // Supporter extras (cosmetic, see supporter.ts).
+  | "gold" | "ruby" | "indigo" | "graphite";
 export type TermScheme =
   | "default"
   | "solarized"
   | "dracula"
   | "nord"
   | "onelight"
-  | "monokai";
+  | "monokai"
+  // Supporter extras.
+  | "balaugold"
+  | "midnight"
+  | "gruvbox"
+  | "tokyonight"
+  | "catppuccin";
+
+/** App icon choice (supporter perk; see src-tauri/src/appicon.rs). */
+export type AppIconId = "default" | "gold" | "midnight" | "light" | "mono";
 
 /** Which on-screen sections privacy mode blurs. Both the master on/off
  *  (`privacyOn`) and which sections to hide persist across restarts. */
@@ -80,6 +94,9 @@ export interface Settings {
   /** 0 = Auto (responsive default); otherwise a fixed px size in [10, 20]. */
   termFontSize: number;
   termScheme: TermScheme;
+  /** App icon (supporters). Desktop re-applies it on launch; iOS/Android
+   *  remember it themselves. */
+  appIcon: AppIconId;
   /** Terminal font family (an installed font's name). Empty = the built-in
    *  monospace stack. A Nerd Font here is what makes powerlevel10k / agnoster
    *  prompt glyphs render instead of boxes. */
@@ -133,6 +150,7 @@ const DEFAULTS: Settings = {
   accent: "teal",
   termFontSize: 0,
   termScheme: "default",
+  appIcon: "default",
   termFont: "",
   privacyOn: false,
   privacy: { folders: true, names: true, endpoints: true, data: true },
@@ -171,20 +189,32 @@ export function sanitizeTmuxSession(v: string): string {
   return v.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 64);
 }
 
-export const ACCENTS: { id: Accent; label: string; swatch: string }[] = [
+export const ACCENTS: { id: Accent; label: string; swatch: string; supporter?: boolean }[] = [
   { id: "teal", label: "Teal", swatch: "#14a596" },
   { id: "blue", label: "Blue", swatch: "#2f6fed" },
   { id: "purple", label: "Purple", swatch: "#9333ea" },
   { id: "green", label: "Green", swatch: "#16a34a" },
   { id: "orange", label: "Orange", swatch: "#ef8a45" },
   { id: "pink", label: "Pink", swatch: "#db2777" },
+  { id: "gold", label: "Gold", swatch: "#c8901a", supporter: true },
+  { id: "ruby", label: "Ruby", swatch: "#c8283f", supporter: true },
+  { id: "indigo", label: "Indigo", swatch: "#4f46e5", supporter: true },
+  { id: "graphite", label: "Graphite", swatch: "#5b6470", supporter: true },
+];
+
+export const APP_ICONS: { id: AppIconId; label: string }[] = [
+  { id: "default", label: "Classic" },
+  { id: "gold", label: "Gold" },
+  { id: "midnight", label: "Midnight" },
+  { id: "light", label: "Light" },
+  { id: "mono", label: "Mono" },
 ];
 
 /** xterm ITheme presets. Kept loose (string map) to avoid coupling to xterm's
  *  type; the panels pass this straight to `new Terminal({ theme })`. */
 type TermTheme = Record<string, string>;
 
-export const TERM_SCHEMES: { id: TermScheme; label: string; theme: TermTheme }[] = [
+export const TERM_SCHEMES: { id: TermScheme; label: string; theme: TermTheme; supporter?: boolean }[] = [
   {
     id: "default",
     label: "Default (dark)",
@@ -257,6 +287,72 @@ export const TERM_SCHEMES: { id: TermScheme; label: string; theme: TermTheme }[]
       brightBlue: "#61afef", brightMagenta: "#c678dd", brightCyan: "#56b6c2", brightWhite: "#ffffff",
     },
   },
+  // Supporter extras -------------------------------------------------------
+  {
+    id: "balaugold",
+    label: "Balau Gold",
+    supporter: true,
+    theme: {
+      background: "#14110c", foreground: "#eadfc8", cursor: "#e0a526", cursorAccent: "#14110c",
+      selectionBackground: "#3b2f17",
+      black: "#14110c", red: "#e0675a", green: "#a7c46a", yellow: "#e9b949", blue: "#6fa3d6",
+      magenta: "#c98bd0", cyan: "#6fc2b0", white: "#eadfc8",
+      brightBlack: "#6b5f4a", brightRed: "#f0857a", brightGreen: "#c3dc88", brightYellow: "#f7d27a",
+      brightBlue: "#93c0ef", brightMagenta: "#dcaae2", brightCyan: "#93dccc", brightWhite: "#fffaf0",
+    },
+  },
+  {
+    id: "midnight",
+    label: "Midnight",
+    supporter: true,
+    theme: {
+      background: "#0b1020", foreground: "#c9d4f0", cursor: "#5ad1e8", cursorAccent: "#0b1020",
+      selectionBackground: "#1f2c52",
+      black: "#0b1020", red: "#f07178", green: "#7fd99a", yellow: "#f2c879", blue: "#6aa8ff",
+      magenta: "#b69cf5", cyan: "#5ad1e8", white: "#c9d4f0",
+      brightBlack: "#4a5578", brightRed: "#ff8f96", brightGreen: "#a0ebb6", brightYellow: "#ffdc9c",
+      brightBlue: "#93c1ff", brightMagenta: "#cdb8ff", brightCyan: "#8de3f2", brightWhite: "#ffffff",
+    },
+  },
+  {
+    id: "gruvbox",
+    label: "Gruvbox Dark",
+    supporter: true,
+    theme: {
+      background: "#282828", foreground: "#ebdbb2", cursor: "#ebdbb2", cursorAccent: "#282828",
+      selectionBackground: "#504945",
+      black: "#282828", red: "#cc241d", green: "#98971a", yellow: "#d79921", blue: "#458588",
+      magenta: "#b16286", cyan: "#689d6a", white: "#a89984",
+      brightBlack: "#928374", brightRed: "#fb4934", brightGreen: "#b8bb26", brightYellow: "#fabd2f",
+      brightBlue: "#83a598", brightMagenta: "#d3869b", brightCyan: "#8ec07c", brightWhite: "#ebdbb2",
+    },
+  },
+  {
+    id: "tokyonight",
+    label: "Tokyo Night",
+    supporter: true,
+    theme: {
+      background: "#1a1b26", foreground: "#c0caf5", cursor: "#c0caf5", cursorAccent: "#1a1b26",
+      selectionBackground: "#33467c",
+      black: "#15161e", red: "#f7768e", green: "#9ece6a", yellow: "#e0af68", blue: "#7aa2f7",
+      magenta: "#bb9af7", cyan: "#7dcfff", white: "#a9b1d6",
+      brightBlack: "#414868", brightRed: "#f7768e", brightGreen: "#9ece6a", brightYellow: "#e0af68",
+      brightBlue: "#7aa2f7", brightMagenta: "#bb9af7", brightCyan: "#7dcfff", brightWhite: "#c0caf5",
+    },
+  },
+  {
+    id: "catppuccin",
+    label: "Catppuccin Mocha",
+    supporter: true,
+    theme: {
+      background: "#1e1e2e", foreground: "#cdd6f4", cursor: "#f5e0dc", cursorAccent: "#1e1e2e",
+      selectionBackground: "#585b70",
+      black: "#45475a", red: "#f38ba8", green: "#a6e3a1", yellow: "#f9e2af", blue: "#89b4fa",
+      magenta: "#f5c2e7", cyan: "#94e2d5", white: "#bac2de",
+      brightBlack: "#585b70", brightRed: "#f38ba8", brightGreen: "#a6e3a1", brightYellow: "#f9e2af",
+      brightBlue: "#89b4fa", brightMagenta: "#f5c2e7", brightCyan: "#94e2d5", brightWhite: "#a6adc8",
+    },
+  },
 ];
 
 // The old built-in default was pinned to claude-opus-4-8, so a new Claude
@@ -327,7 +423,7 @@ export function isDark(s: Settings = current): boolean {
 export function applyAppTheme(s: Settings = current): void {
   const root = document.documentElement;
   root.dataset.theme = isDark(s) ? "dark" : "light";
-  root.dataset.accent = s.accent;
+  root.dataset.accent = effectiveAccent(s);
   // Privacy master + which sections are armed. Applied here (at load + on every
   // change) so a persisted "on" blurs before first paint — no unblurred flash.
   root.dataset.privacy = s.privacyOn ? "on" : "off";
@@ -397,8 +493,28 @@ export function fontInstalled(name: string): boolean {
 }
 
 export function termTheme(s: Settings = current): TermTheme {
-  return (TERM_SCHEMES.find((x) => x.id === s.termScheme) ?? TERM_SCHEMES[0]).theme;
+  const sc = TERM_SCHEMES.find((x) => x.id === s.termScheme);
+  // Supporter schemes fall back to the default once the purchase is gone
+  // (refund / another device); the saved pick comes back if it's restored.
+  return (sc && (!sc.supporter || isSupporter()) ? sc : TERM_SCHEMES[0]).theme;
 }
+
+/** The accent actually shown: supporter accents fall back to teal for others. */
+export function effectiveAccent(s: Settings = current): Accent {
+  const a = ACCENTS.find((x) => x.id === s.accent);
+  return a && (!a.supporter || isSupporter()) ? a.id : "teal";
+}
+
+/** The app icon that should be showing (supporter perk; default otherwise). */
+export function effectiveAppIcon(s: Settings = current): AppIconId {
+  return isSupporter() && APP_ICONS.some((i) => i.id === s.appIcon) ? s.appIcon : "default";
+}
+
+// Re-apply perks when the supporter state changes (purchase / restore / refund).
+onSupporterChange(() => {
+  applyAppTheme();
+  notify();
+});
 
 // Follow the OS when the user picked "system".
 if (typeof window !== "undefined") {

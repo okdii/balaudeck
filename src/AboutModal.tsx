@@ -3,6 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import licenseText from "../LICENSE?raw";
 import { Icon } from "./Icon";
+import { setSupporterTier, supporterPreview, useSupporter } from "./supporter";
 import { api } from "./api";
 import { check, relaunch, updaterEnabled, DESKTOP_PLATFORMS, type Update } from "./updater";
 
@@ -36,6 +37,7 @@ export function AboutModal({
   initialUpdate?: Update | null;
 }) {
   const [version, setVersion] = useState("");
+  const supporter = useSupporter();
   const [isDesktop, setIsDesktop] = useState(false);
   const [upd, setUpd] = useState<UpdatePhase>(
     initialUpdate
@@ -121,6 +123,21 @@ export function AboutModal({
               {version ? `Version ${version}` : " "}
               <span className="about-build"> · build {__BUILD_HASH__}</span>
             </div>
+            {supporter && (
+              <div className="supporter-pill" title="Thank you for backing BalauDeck!">
+                <Icon name="crown" size={13} />
+                {supporter === "patron" ? "Patron" : "Supporter"}
+              </div>
+            )}
+            {supporterPreview && (
+              <button
+                className="ghost sm"
+                style={{ marginTop: 6 }}
+                onClick={() => setSupporterTier(supporter ? null : "supporter")}
+              >
+                Test build: {supporter ? "turn supporter off" : "turn supporter on"}
+              </button>
+            )}
           </div>
           <button className="icon about-close" title="Close" onClick={onClose}>
             <Icon name="x" size={16} />

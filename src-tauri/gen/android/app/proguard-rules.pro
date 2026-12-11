@@ -23,5 +23,9 @@
 # SecretCrypto is invoked only over JNI (no Java/Kotlin caller), so R8 would
 # otherwise strip or rename it. Keep the class and all its methods — including
 # the @JvmStatic encrypt/decrypt resolved by signature from native code.
--keep class com.okdii.balaudeck.SecretCrypto { *; }# Android 17 local-network helper, reached from Rust over JNI by name.
+-keep class com.okdii.balaudeck.SecretCrypto { *; }
+# Android 17 local-network helper, reached from Rust over JNI by name.
 -keep class com.okdii.balaudeck.LocalNetwork { *; }
+
+# Supporter app-icon switcher, reached from Rust over JNI by name.
+-keep class com.okdii.balaudeck.AppIcon { *; }

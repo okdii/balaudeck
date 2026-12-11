@@ -12,6 +12,7 @@ import { NotePane } from "./NotePane";
 import { ApiPanel } from "./ApiPanel";
 import { ApiConnEditor } from "./ApiConnEditor";
 import { Sidebar } from "./Sidebar";
+import { useSupporter } from "./supporter";
 import { ProfileEditor } from "./ProfileEditor";
 import { SyncModal } from "./SyncModal";
 import { AboutModal } from "./AboutModal";
@@ -42,7 +43,7 @@ import { StoreAiChat } from "./StoreAi";
 import type { StoreAiCtx } from "./ai/tools/stores";
 import { Icon, Spinner, type IconName } from "./Icon";
 import { isSyncOn, toggleSync, subscribeSync } from "./broadcast";
-import { getSettings, setSettings, subscribeSettings } from "./settings";
+import { effectiveAppIcon, getSettings, setSettings, subscribeSettings, type AppIconId } from "./settings";
 import { maskText } from "./privacy";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api } from "./api";
@@ -448,6 +449,32 @@ function App() {
   const [extImportOpen, setExtImportOpen] = useState(false);
   // The Local (PTY) terminal has no mobile backend, so hide its launcher there.
   const [isDesktop, setIsDesktop] = useState(true);
+  const supporter = useSupporter();
+
+  // Supporter app icon. Desktop can only change the running app's icon, so
+  // re-apply the saved pick on every launch. iOS/Android remember it; there we
+  // just reconcile: a refunded/missing purchase goes back to the default icon,
+  // and an icon changed elsewhere is reflected in Settings.
+  useEffect(() => {
+    let off = false;
+    api
+      .appIconGet()
+      .then((cur) => {
+        if (off) return;
+        const want = effectiveAppIcon();
+        if (cur === null) {
+          if (want !== "default") api.appIconSet(want).catch(() => {});
+        } else if (!supporter && cur !== "default") {
+          api.appIconSet("default").catch(() => {});
+        } else if (supporter && cur !== getSettings().appIcon) {
+          setSettings({ appIcon: cur as AppIconId });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      off = true;
+    };
+  }, [supporter]);
   // Privacy mode master. Persisted in settings and applied at load via
   // applyAppTheme (before first paint, so a persisted "on" never flashes the
   // content unblurred). Which sections it blurs is configured in Settings.
@@ -1801,6 +1828,11 @@ function App() {
           <rect x="13" y="13.4" width="5.6" height="2.4" rx="1.2" fill="#4ba4e3" />
         </svg>
         <span className="brand">BalauDeck</span>
+        {supporter && (
+          <span className="supporter-crown" title="Supporter — thank you for backing BalauDeck!">
+            <Icon name="crown" size={15} />
+          </span>
+        )}
         <span className="brand-sub">SSH · SFTP · Tunnel · DB</span>
         <button
           className="topbar-search"

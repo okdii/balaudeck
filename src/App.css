@@ -98,6 +98,30 @@ svg {
   display: block;
   border-radius: 6px;
 }
+/* Supporter crown (cosmetic thank-you, see supporter.ts). Gold in both themes. */
+.supporter-crown {
+  display: inline-flex;
+  align-items: center;
+  margin-left: -4px;
+  color: #e0a526;
+  filter: drop-shadow(0 0 3px rgba(224, 165, 38, 0.35));
+}
+.supporter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 4px;
+  padding: 1px 8px 1px 6px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #9a6b06;
+  background: rgba(224, 165, 38, 0.14);
+  border: 1px solid rgba(224, 165, 38, 0.4);
+}
+:root[data-theme="dark"] .supporter-pill {
+  color: #f0c050;
+}
 .brand-sub {
   font-size: 12px;
   color: var(--faint);
@@ -5950,6 +5974,76 @@ button.ghost.danger-btn:hover {
   border-color: var(--card);
   box-shadow: 0 0 0 2px var(--text);
 }
+/* Supporter perks (settings.ts / supporter.ts): a crown marks them; locked
+   ones stay visible but dimmed for non-supporters. */
+.swatch-row {
+  flex-wrap: wrap;
+}
+.swatch.perk {
+  position: relative;
+}
+.swatch.perk .perk-crown {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+}
+.swatch.locked,
+.scheme-card.locked,
+.appicon-card.locked {
+  opacity: 0.55;
+}
+.perk-crown {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  vertical-align: middle;
+  color: #fff;
+  background: #d4991f;
+  box-shadow: 0 0 0 1.5px var(--card);
+}
+.scheme-card {
+  position: relative;
+}
+.scheme-card .perk-crown,
+.appicon-card .perk-crown {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+}
+.appicon-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+  gap: 8px;
+}
+.appicon-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 10px 4px 8px;
+  background: var(--card);
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.appicon-card:hover {
+  border-color: var(--border-strong);
+}
+.appicon-card.active {
+  border-color: var(--teal);
+  background: var(--teal-soft);
+}
+.appicon-card img {
+  display: block;
+  border-radius: 11px;
+}
 /* Font-size row */
 .fontsize-row {
   display: flex;
@@ -6653,6 +6747,15 @@ button.ghost.danger-btn:hover {
 [data-theme="dark"][data-accent="green"] { --teal: #22c55e; --teal-dark: #4ade80; --teal-soft: #10301c; }
 [data-theme="dark"][data-accent="orange"] { --teal: #f59e5a; --teal-dark: #f7ad74; --teal-soft: #33220f; }
 [data-theme="dark"][data-accent="pink"] { --teal: #ec4899; --teal-dark: #f472b6; --teal-soft: #33121f; }
+/* Supporter accents (cosmetic; settings.ts falls back to teal for others). */
+[data-accent="gold"] { --teal: #b7830f; --teal-dark: #946a0a; --teal-soft: #fbf1dc; }
+[data-accent="ruby"] { --teal: #c8283f; --teal-dark: #a51f33; --teal-soft: #fbe8eb; }
+[data-accent="indigo"] { --teal: #4f46e5; --teal-dark: #4338ca; --teal-soft: #ecebfd; }
+[data-accent="graphite"] { --teal: #5b6470; --teal-dark: #474f59; --teal-soft: #eceef1; }
+[data-theme="dark"][data-accent="gold"] { --teal: #e0a526; --teal-dark: #ecbd52; --teal-soft: #33270d; }
+[data-theme="dark"][data-accent="ruby"] { --teal: #f0566b; --teal-dark: #f47b8c; --teal-soft: #361219; }
+[data-theme="dark"][data-accent="indigo"] { --teal: #818cf8; --teal-dark: #a5adfa; --teal-soft: #1c1b3d; }
+[data-theme="dark"][data-accent="graphite"] { --teal: #8f98a5; --teal-dark: #a9b1bc; --teal-soft: #23272c; }
 
 /* ---- MongoDB + Redis panels ---- */
 .mongo-meta {

@@ -81,6 +81,9 @@ export const api = {
   /** Android 17 local-network permission (0 n/a, 1 granted, 2 denied). "request"
    *  returns 0 when Android won't show the dialog again (use "openSettings"). */
   localNetwork: (action: "status" | "request" | "openSettings") => invoke<number>("local_network", { action }),
+  /** Supporter app icon. Get: the OS's current icon on iOS/Android, null on desktop. */
+  appIconGet: () => invoke<string | null>("app_icon_get"),
+  appIconSet: (id: string) => invoke<void>("app_icon_set", { id }),
   /** Read a text file the user picked. Android's picker returns a SAF
    *  `content://` URI and iOS a security-scoped `file://` URL, which std::fs
    *  can't open — plugin-fs can. Plain desktop paths go through Rust. */

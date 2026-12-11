@@ -1,0 +1,50 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2b2b2b"/>
+      <stop offset="1" stop-color="#0e0e0e"/>
+    </linearGradient>
+    <linearGradient id="wood" x1="0" y1="712" x2="0" y2="788" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#d9d9d9"/>
+      <stop offset="0.16" stop-color="#b3b3b3"/>
+      <stop offset="1" stop-color="#7f7f7f"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1024" height="1024" rx="224" fill="url(#bg)"/>
+
+  <rect x="212" y="246" width="600" height="452" rx="30"
+        fill="#ffffff" fill-opacity="0.03" stroke="#6a6a6a" stroke-width="3" stroke-opacity="0.7"/>
+
+  <circle cx="280" cy="314" r="15" fill="#d0d0d0"/>
+  <circle cx="332" cy="314" r="15" fill="#a0a0a0"/>
+  <circle cx="384" cy="314" r="15" fill="#707070"/>
+
+  <path d="M300 430 L396 488 L300 546" fill="none" stroke="#f2f2f2" stroke-width="38"
+        stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="424" y="470" width="118" height="36" rx="18" fill="#bdbdbd"/>
+  <rect x="300" y="600" width="250" height="30" rx="15" fill="#7d7d7d"/>
+
+  <rect x="176" y="712" width="672" height="76" rx="12" fill="url(#wood)"/>
+  <rect x="176" y="712" width="672" height="10" rx="7" fill="#f0f0f0" fill-opacity="0.45"/>
+  <g stroke="#555555" stroke-width="3" stroke-opacity="0.65" stroke-linecap="round">
+    <line x1="344" y1="718" x2="344" y2="782"/>
+    <line x1="512" y1="718" x2="512" y2="782"/>
+    <line x1="680" y1="718" x2="680" y2="782"/>
+  </g>
+  <g stroke="#4a4a4a" stroke-width="2" stroke-opacity="0.28" stroke-linecap="round">
+    <line x1="200" y1="740" x2="320" y2="740"/>
+    <line x1="372" y1="762" x2="488" y2="762"/>
+    <line x1="540" y1="744" x2="656" y2="744"/>
+    <line x1="708" y1="760" x2="824" y2="760"/>
+  </g>
+
+  <g>
+    <path d="M615 568 L603 478 L650 518 L690 446 L730 518 L777 478 L765 568 Z"
+          fill="#e6e6e6" stroke="#a8a8a8" stroke-width="6" stroke-linejoin="round"/>
+    <rect x="613" y="580" width="154" height="22" rx="11" fill="#a8a8a8"/>
+    <circle cx="603" cy="478" r="12" fill="#ffffff"/>
+    <circle cx="690" cy="446" r="13" fill="#ffffff"/>
+    <circle cx="777" cy="478" r="12" fill="#ffffff"/>
+  </g>
+</svg>

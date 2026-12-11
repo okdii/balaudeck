@@ -1,5 +1,6 @@
 mod ai;
 mod applock;
+mod appicon;
 mod blobs;
 mod bridge;
 mod db;
@@ -114,6 +115,8 @@ pub fn run() {
             staging::stage_cleanup,
             staging::stage_picked,
             profiles::local_network,
+            appicon::app_icon_get,
+            appicon::app_icon_set,
             db::db_query,
             db::db_query_multi,
             db::db_exec_batch,

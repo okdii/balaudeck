@@ -4,8 +4,15 @@ import { Icon, type IconName } from "./Icon";
 import { api } from "./api";
 import { KnownHostsSection } from "./HostKeys";
 import { updaterEnabled, storeBuild } from "./updater";
+import { useSupporter } from "./supporter";
+import iconDefault from "./assets/app-icons/default.png";
+import iconGold from "./assets/app-icons/gold.png";
+import iconMidnight from "./assets/app-icons/midnight.png";
+import iconLight from "./assets/app-icons/light.png";
+import iconMono from "./assets/app-icons/mono.png";
 import {
   ACCENTS,
+  APP_ICONS,
   AI_ANTHROPIC_MODELS,
   AI_ANTHROPIC_AUTO,
   PRIVACY_SECTIONS,
@@ -21,10 +28,28 @@ import {
   type Accent,
   type AiProvider,
   type AiSettings,
+  type AppIconId,
   type Settings,
   type TermScheme,
   type ThemeMode,
 } from "./settings";
+
+const ICON_PREVIEWS: Record<AppIconId, string> = {
+  default: iconDefault,
+  gold: iconGold,
+  midnight: iconMidnight,
+  light: iconLight,
+  mono: iconMono,
+};
+
+/** Small gold crown on supporter-only choices. */
+function PerkCrown() {
+  return (
+    <span className="perk-crown" aria-hidden="true">
+      <Icon name="crown" size={10} />
+    </span>
+  );
+}
 
 const THEMES: { id: ThemeMode; label: string }[] = [
   { id: "system", label: "System" },
@@ -63,6 +88,7 @@ export function SettingsModal({
 }) {
   const [s, setS] = useState<Settings>(getSettings());
   const [tab, setTab] = useState<SectionId>("appearance");
+  useEffect(() => setPerkNote(""), [tab]);
   // Shells actually installed here, for the Local terminal picker (desktop).
   const [shells, setShells] = useState<{ path: string; label: string }[]>([]);
   const update = (patch: Partial<Settings>) => {
@@ -70,6 +96,33 @@ export function SettingsModal({
     setS(getSettings());
   };
   const updateAi = (patch: Partial<AiSettings>) => update({ ai: { ...s.ai, ...patch } });
+
+  // Supporter perks: extra accents, terminal schemes and app icons. Others see
+  // them (with a crown) but can't pick them; everything else stays free.
+  const supporter = useSupporter() !== null;
+  const [perkNote, setPerkNote] = useState("");
+  const [iconBusy, setIconBusy] = useState(false);
+  const lockedPerk = () =>
+    setPerkNote("Crowned choices are a thank-you for supporters of BalauDeck. Everything else stays free.");
+  async function pickAppIcon(id: AppIconId) {
+    if (!supporter) return lockedPerk();
+    if (iconBusy || id === s.appIcon) return;
+    const prev = s.appIcon;
+    update({ appIcon: id });
+    setIconBusy(true);
+    setPerkNote("");
+    try {
+      await api.appIconSet(id);
+      const p = await api.currentPlatform().catch(() => "");
+      if (p === "android") setPerkNote("The home-screen icon updates in a few seconds.");
+      else if (p === "macos") setPerkNote("Shown in the Dock while BalauDeck runs.");
+    } catch (e) {
+      update({ appIcon: prev });
+      setPerkNote(`Couldn't change the icon: ${e}`);
+    } finally {
+      setIconBusy(false);
+    }
+  }
 
   // AI API key entry: the user pastes their own key (never returned to the UI);
   // we only track whether one is stored for the current provider.
@@ -259,17 +312,51 @@ export function SettingsModal({
 
                 <div className="settings-label">Accent</div>
                 <div className="swatch-row" role="group" aria-label="Accent colour">
-                  {ACCENTS.map((a: { id: Accent; label: string; swatch: string }) => (
-                    <button
-                      key={a.id}
-                      className={"swatch" + (s.accent === a.id ? " active" : "")}
-                      title={a.label}
-                      aria-label={a.label}
-                      style={{ background: a.swatch }}
-                      onClick={() => update({ accent: a.id })}
-                    />
-                  ))}
+                  {ACCENTS.map((a: { id: Accent; label: string; swatch: string; supporter?: boolean }) => {
+                    const locked = !!a.supporter && !supporter;
+                    return (
+                      <button
+                        key={a.id}
+                        className={
+                          "swatch" +
+                          (a.supporter ? " perk" : "") +
+                          (locked ? " locked" : "") +
+                          (s.accent === a.id && !locked ? " active" : "")
+                        }
+                        title={a.supporter ? `${a.label} — supporter perk` : a.label}
+                        aria-label={a.label}
+                        aria-disabled={locked}
+                        style={{ background: a.swatch }}
+                        onClick={() => (locked ? lockedPerk() : update({ accent: a.id }))}
+                      >
+                        {a.supporter && <PerkCrown />}
+                      </button>
+                    );
+                  })}
                 </div>
+
+                <div className="settings-label">
+                  App icon <PerkCrown />
+                </div>
+                <div className="appicon-grid" role="group" aria-label="App icon">
+                  {APP_ICONS.map((ic) => {
+                    const locked = ic.id !== "default" && !supporter;
+                    const on = (supporter ? s.appIcon : "default") === ic.id;
+                    return (
+                      <button
+                        key={ic.id}
+                        className={"appicon-card" + (on ? " active" : "") + (locked ? " locked" : "")}
+                        aria-disabled={locked || iconBusy}
+                        onClick={() => (locked ? lockedPerk() : pickAppIcon(ic.id))}
+                      >
+                        <img src={ICON_PREVIEWS[ic.id]} alt="" width={48} height={48} />
+                        <span>{ic.label}</span>
+                        {locked && <PerkCrown />}
+                      </button>
+                    );
+                  })}
+                </div>
+                {perkNote && <p className="settings-hint">{perkNote}</p>}
               </>
             )}
 
@@ -335,11 +422,18 @@ export function SettingsModal({
                 <div className="settings-label">Colour scheme</div>
                 <div className="scheme-grid" role="group" aria-label="Terminal colour scheme">
                   {TERM_SCHEMES.map(
-                    (sc: { id: TermScheme; label: string; theme: Record<string, string> }) => (
+                    (sc: { id: TermScheme; label: string; theme: Record<string, string>; supporter?: boolean }) => (
                       <button
                         key={sc.id}
-                        className={"scheme-card" + (s.termScheme === sc.id ? " active" : "")}
-                        onClick={() => update({ termScheme: sc.id })}
+                        className={
+                          "scheme-card" +
+                          (s.termScheme === sc.id && (!sc.supporter || supporter) ? " active" : "") +
+                          (sc.supporter && !supporter ? " locked" : "")
+                        }
+                        aria-disabled={!!sc.supporter && !supporter}
+                        onClick={() =>
+                          sc.supporter && !supporter ? lockedPerk() : update({ termScheme: sc.id })
+                        }
                       >
                         <span className="scheme-preview" style={{ background: sc.theme.background }}>
                           {["green", "yellow", "blue", "magenta", "cyan"].map((k) => (
@@ -347,10 +441,12 @@ export function SettingsModal({
                           ))}
                         </span>
                         <span className="scheme-name">{sc.label}</span>
+                        {sc.supporter && <PerkCrown />}
                       </button>
                     ),
                   )}
                 </div>
+                {perkNote && <p className="settings-hint">{perkNote}</p>}
 
                 <div className="settings-label">Copy &amp; paste</div>
                 <button
