@@ -29,6 +29,13 @@ export default defineConfig(async () => ({
     __UPDATER_ENABLED__: JSON.stringify(process.env.BALAUDECK_STORE_BUILD !== "1"),
   },
 
+  // The app's floor is iOS 15 / macOS 12 WKWebView (Safari 15) and Android
+  // System WebView. Vite 8's default target (Safari 16.4 / Chrome 111) would let
+  // newer syntax through untranspiled, so pin it to what we actually support.
+  build: {
+    target: ["es2020", "safari15", "chrome100"],
+  },
+
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
   // 1. prevent Vite from obscuring rust errors

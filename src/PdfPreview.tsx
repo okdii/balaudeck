@@ -31,9 +31,12 @@ export function PdfPreview({ data, name }: { data: string; name: string }) {
     setError("");
     (async () => {
       try {
-        const pdfjs = await import("pdfjs-dist");
+        // The LEGACY build: the modern one calls Promise.withResolvers & co.
+        // unpolyfilled (Safari 17.4+ / Chrome 119+), so PDF preview failed on
+        // iOS 15-17.3 and macOS 12 WebKit. Legacy ships core-js polyfills.
+        const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
         // Vite's ?url import points the worker at the emitted asset file.
-        const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
+        const worker = await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url");
         pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
         // pdf.js transfers (detaches) the buffer it's given — pass a copy so
         // the memoised bytes stay usable for a re-mount.
