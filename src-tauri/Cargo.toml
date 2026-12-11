@@ -127,7 +127,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 windows-native-keyring-store = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-dbus-secret-service-keyring-store = "1"
+# dbus-secret-service 4 refuses to build without a crypto backend (keyring 3 did not
+# ask). crypto-rust = pure-Rust session encryption, no OpenSSL to link or ship.
+dbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 # Biometric (Face ID / Touch ID) app lock is mobile-only.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
