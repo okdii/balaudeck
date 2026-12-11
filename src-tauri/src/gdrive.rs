@@ -1015,7 +1015,7 @@ mod imp {
     // ---- Helpers ------------------------------------------------------------
 
     fn http_client() -> Result<reqwest::Client, String> {
-        reqwest::Client::builder()
+        crate::netclient::builder()
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| format!("http client: {e}"))

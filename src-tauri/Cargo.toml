@@ -134,11 +134,20 @@ tauri-plugin-process = "2"
 # of the stack, SHA-256 for the PKCE challenge, and percent-encoding for the
 # OAuth authorization URL.
 [dependencies.reqwest]
-version = "0.12"
+version = "0.13"
 default-features = false
 # `stream` lets the AI assistant read the provider SSE body incrementally.
 # `socks` routes HTTP API requests through an SSH dynamic (-D) tunnel.
-features = ["rustls-tls", "json", "stream", "multipart", "gzip", "brotli", "deflate", "http2", "socks"]
+# `rustls-no-provider`: rustls on the ring provider lib.rs installs (no
+# aws-lc-rs). Trust roots come from netclient.rs, not the platform verifier
+# (which needs JNI setup on Android and can't take extra CAs there).
+# `form`/`query` are opt-in since 0.13 (OAuth token requests, Drive).
+features = ["rustls-no-provider", "json", "form", "query", "stream", "multipart", "gzip", "brotli", "deflate", "http2", "socks"]
+
+# Mozilla's root certificates as DER, for reqwest's tls_certs_only (see
+# netclient.rs) — the same roots reqwest 0.12's `rustls-tls` used.
+[dependencies.webpki-root-certs]
+version = "1"
 
 [dependencies.sha2]
 version = "0.10"

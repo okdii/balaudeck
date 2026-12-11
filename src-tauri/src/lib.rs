@@ -10,6 +10,7 @@ mod http;
 mod http_auth;
 mod http_ws;
 mod local;
+mod netclient;
 mod localfs;
 mod mongo;
 mod rediskv;

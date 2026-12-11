@@ -1,4 +1,5 @@
 import { invoke, Channel } from "@tauri-apps/api/core";
+import { readTextFile as fsReadTextFile } from "@tauri-apps/plugin-fs";
 import type { AiCompleteReq, AiEvent, AiProvider, AiTurn } from "./ai/types";
 import type { TableSchemaInfo } from "./ddl";
 import type {
@@ -77,7 +78,11 @@ const fileCmd = (id: string, op: string) => (id.startsWith("ftp:") ? `ftp_${op}`
 
 export const api = {
   profilesLoad: () => invoke<ProfileStore>("profiles_load"),
-  readTextFile: (path: string) => invoke<string>("read_text_file", { path }),
+  /** Read a text file the user picked. Android's picker returns a SAF
+   *  `content://` URI and iOS a security-scoped `file://` URL, which std::fs
+   *  can't open — plugin-fs can. Plain desktop paths go through Rust. */
+  readTextFile: (path: string) =>
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(path) ? fsReadTextFile(path) : invoke<string>("read_text_file", { path }),
 
   /** Read one sheet of a spreadsheet (.xlsx/.xls/.xlsb/.ods) for the Import
    *  Wizard: header + data rows as strings, plus all sheet names. */

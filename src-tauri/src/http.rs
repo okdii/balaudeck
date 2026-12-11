@@ -302,7 +302,7 @@ async fn send(req: HttpRequest, stream: Option<&Stream>) -> Result<HttpResponse,
         .map_err(|_| format!("Invalid method: {}", req.method))?;
     let url = build_url(&req.url, &req.params)?;
 
-    let mut cb = reqwest::Client::builder()
+    let mut cb = crate::netclient::builder()
         .user_agent(concat!("BalauDeck/", env!("CARGO_PKG_VERSION")))
         .danger_accept_invalid_certs(req.insecure)
         .redirect(if req.follow_redirects {
@@ -1317,6 +1317,62 @@ mod tests {
         let r = send(req(Some(full)), None).await.unwrap();
         assert_eq!(r.status, 200);
         assert!(r.body_text.unwrap().contains("balaudeck-test-client"));
+    }
+
+    /// A server whose certificate comes from a private CA, no client cert
+    /// (needs one running; same files as mtls_local_server):
+    /// openssl s_server -accept 8444 -cert server.pem -key server.key -www
+    /// BD_MTLS_DIR=<dir> cargo test --lib custom_ca_live -- --ignored
+    #[tokio::test]
+    #[ignore]
+    async fn custom_ca_live() {
+        let dir = std::env::var("BD_MTLS_DIR").expect("BD_MTLS_DIR");
+        let ca = std::fs::read_to_string(format!("{dir}/ca.pem")).unwrap();
+        let req = |tls: Option<crate::http_auth::TlsCfg>, insecure: bool| HttpRequest {
+            method: "GET".into(),
+            url: "https://localhost:8444/".into(),
+            params: vec![],
+            headers: vec![],
+            body: HttpBody::None,
+            timeout_secs: 5,
+            follow_redirects: true,
+            insecure,
+            auth: None,
+            proxy: None,
+            proxy_url: None,
+            tls,
+        };
+        // Not in Mozilla's roots: refused.
+        assert!(send(req(None, false), None).await.is_err());
+        // The pasted CA is trusted on top of the built-in roots.
+        let with_ca = crate::http_auth::TlsCfg { ca_pem: ca, ..Default::default() };
+        assert_eq!(send(req(Some(with_ca), false), None).await.unwrap().status, 200);
+        // "Skip certificate verification" still works.
+        assert_eq!(send(req(None, true), None).await.unwrap().status, 200);
+    }
+
+    /// Public HTTPS through the built-in (Mozilla) roots — reaches the internet:
+    /// cargo test --lib public_roots_live -- --ignored
+    #[tokio::test]
+    #[ignore]
+    async fn public_roots_live() {
+        let r = send(HttpRequest {
+            method: "GET".into(),
+            url: "https://www.google.com/generate_204".into(),
+            params: vec![],
+            headers: vec![],
+            body: HttpBody::None,
+            timeout_secs: 10,
+            follow_redirects: false,
+            insecure: false,
+            auth: None,
+            proxy: None,
+            proxy_url: None,
+            tls: None,
+        }, None)
+        .await
+        .expect("public HTTPS");
+        assert_eq!(r.status, 204);
     }
 
     /// An event-stream is forwarded live; stopping returns what arrived.

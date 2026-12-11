@@ -313,7 +313,7 @@ pub async fn ai_openai_models(base_url: Option<String>) -> Result<Vec<String>, S
         .ok()
         .flatten()
         .filter(|s| !s.is_empty());
-    let mut rb = reqwest::Client::builder()
+    let mut rb = crate::netclient::builder()
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|e| format!("http client: {e}"))?
@@ -350,7 +350,7 @@ fn parse_openai_models(v: &Value) -> Vec<String> {
 }
 
 fn client() -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
+    crate::netclient::builder()
         .timeout(std::time::Duration::from_secs(300))
         .build()
         .map_err(|e| format!("http client: {e}"))

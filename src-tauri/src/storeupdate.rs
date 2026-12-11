@@ -34,7 +34,7 @@ pub async fn store_latest_version(platform: String) -> Result<Option<StoreUpdate
 }
 
 async fn fetch(platform: &str) -> Result<Option<StoreUpdate>, reqwest::Error> {
-    let client = reqwest::Client::builder()
+    let client = crate::netclient::builder()
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
     match platform {

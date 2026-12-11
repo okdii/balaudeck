@@ -49,9 +49,7 @@ impl TlsCfg {
             if certs.is_empty() {
                 return Err("CA certificate: no PEM certificate found".into());
             }
-            for c in certs {
-                cb = cb.add_root_certificate(c);
-            }
+            cb = cb.tls_certs_merge(certs);
         }
         let cert = self.cert_pem.trim();
         if !cert.is_empty() {
@@ -74,7 +72,7 @@ impl TlsCfg {
 
 impl Net {
     pub fn client(&self, timeout: Duration) -> Result<reqwest::Client, String> {
-        let mut cb = reqwest::Client::builder()
+        let mut cb = crate::netclient::builder()
             .user_agent(concat!("BalauDeck/", env!("CARGO_PKG_VERSION")))
             .danger_accept_invalid_certs(self.insecure)
             .timeout(timeout);
@@ -782,7 +780,7 @@ mod tls_tests {
 
     #[test]
     fn tls_cfg_errors_are_clear() {
-        let cb = || reqwest::Client::builder();
+        let cb = || crate::netclient::builder();
         assert!(TlsCfg::default().apply(cb()).is_ok());
         let e = TlsCfg { ca_pem: "not a pem".into(), ..Default::default() }.apply(cb()).err().unwrap();
         assert!(e.starts_with("CA certificate"), "{e}");
