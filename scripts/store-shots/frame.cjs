@@ -19,6 +19,8 @@ const CAP = {
   erdt: ["See your schema at a glance.", "ER diagrams with a tidy auto-layout — export PNG, PDF, SQL or docs."],
   erdk: ["See your schema at a glance.", "ER diagrams of any database — pinch, pan and export."],
   termai: ["Just say what you need.", "AI turns plain words into the right shell command. You press Enter."],
+  supporter: ["Free. Every feature.", "Like it? Back it — supporters get a crown, app icons and extra themes."],
+  supporterand: ["Free. Every feature.", "Like it? Back it — supporters get a crown, app icons and extra themes."],
   redis: ["Redis keys at a glance.", "Scan, inspect, set TTLs — plus a MongoDB document browser."],
 };
 

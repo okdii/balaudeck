@@ -9,6 +9,8 @@ const SC = {
   redis: ["s_open.cjs", { ITEM: "sessions", STEPS: 'await page.getByText("cart:1004").first().click(); await page.waitForTimeout(800);' }],
   mongo: ["s_open.cjs", { ITEM: "events", STEPS: 'await page.getByText("events", {exact:true}).last().click().catch(()=>{}); await page.waitForTimeout(600); await page.getByText("activity").first().click(); await page.waitForTimeout(900);' }],
   termai: ["s_termai.cjs", {}], erd: ["s_erd.cjs", {}], erdt: ["s_erd.cjs", { ERMODE: "Keys" }], erdk: ["s_erd.cjs", { ERMODE: "Keys" }],
+  support: ["s_support.cjs", {}], supporter: ["s_support.cjs", { OWNED: "1", PRICES: "usd" }],
+  supporterand: ["s_support.cjs", { OWNED: "1", PRICES: "usd", PLATFORM: "android" }],
   schema: ["s_sd.cjs", { MODE: "compare" }], xfer: ["s_sd.cjs", { MODE: "xfer" }],
 };
 const [dev, scenes] = process.argv.slice(2);

@@ -274,13 +274,13 @@
       }
       case "store_latest_version": return null;
       // In-app purchases (SupportModal) — sample store prices.
-      case "plugin:iap|products": return { products: [
-        { id: "com.okdii.balaudeck.supporter", title: "Supporter", description: "", price: "RM 19.90" },
-        { id: "com.okdii.balaudeck.patron", title: "Patron", description: "", price: "RM 44.90" },
+      case "plugin:iap|products": if (window.__iapPrices) return { products: window.__iapPrices }; return { products: [
+        { id: "com.okdii.balaudeck.supporter", title: "Supporter", description: "", price: "RM 21.99" },
+        { id: "com.okdii.balaudeck.patron", title: "Patron", description: "", price: "RM 44.99" },
         { id: "com.okdii.balaudeck.monthly", title: "Monthly Supporter", description: "", price: "RM 8.99" },
-        { id: "com.okdii.balaudeck.tip.small", title: "Small tip", description: "", price: "RM 4.90" },
-        { id: "com.okdii.balaudeck.tip.medium", title: "Medium tip", description: "", price: "RM 9.90" },
-        { id: "com.okdii.balaudeck.tip.large", title: "Large tip", description: "", price: "RM 19.90" },
+        { id: "com.okdii.balaudeck.tip.small", title: "Small tip", description: "", price: "RM 4.49" },
+        { id: "com.okdii.balaudeck.tip.medium", title: "Medium tip", description: "", price: "RM 8.99" },
+        { id: "com.okdii.balaudeck.tip.large", title: "Large tip", description: "", price: "RM 21.99" },
       ] };
       case "plugin:iap|entitlements": case "plugin:iap|restore": return { owned: window.__owned || [] };
       case "plugin:iap|purchase": if (!a.consumable) (window.__owned = window.__owned || []).push(a.id); return { status: "purchased" };
