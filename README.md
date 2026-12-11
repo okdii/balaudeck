@@ -104,7 +104,7 @@ exactly what was sent
 - **Shell:** Tauri 2.
 
 ## Prerequisites
-- **Node 22** via nvm — `nvm use` (an `.nvmrc` pins it). Node 16 is too old.
+- **Node 26** (LTS, needs macOS 13.5+) — Homebrew `node`, or `nvm use` (`.nvmrc` pins it; CI reads the same file).
 - Rust stable, Xcode (for iOS), CocoaPods.
 
 ## Run
