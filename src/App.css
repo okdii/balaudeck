@@ -5757,7 +5757,8 @@ button.ghost.danger-btn:hover {
   position: fixed;
   right: 18px;
   bottom: calc(18px + env(safe-area-inset-bottom, 0px));
-  z-index: 900;
+  /* Below .modal-backdrop (100): a notice must never cover a dialog's buttons. */
+  z-index: 99;
   display: flex;
   align-items: center;
   gap: 12px;

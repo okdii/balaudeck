@@ -566,6 +566,22 @@ function App() {
   async function reload() {
     setStore(await api.profilesLoad());
   }
+  // Android 17+ (targetSdk 37): LAN hosts need the local-network permission.
+  // Without it a connect just times out, so say why. Re-checked when the app
+  // comes back to the foreground (e.g. from the Settings page).
+  const [localNetDenied, setLocalNetDenied] = useState(false);
+  const [localNetHidden, setLocalNetHidden] = useState(false);
+  useEffect(() => {
+    const check = () => api.localNetwork("status").then((s) => setLocalNetDenied(s === 2)).catch(() => {});
+    check();
+    const onVis = () => document.visibilityState === "visible" && check();
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+  async function allowLocalNetwork() {
+    const asked = await api.localNetwork("request").catch(() => 0);
+    if (!asked) await api.localNetwork("openSettings").catch(() => {});
+  }
   // Detect desktop vs mobile once, to hide launchers whose backend is desktop-only.
   useEffect(() => {
     api
@@ -2192,6 +2208,24 @@ function App() {
 
       {aboutOpen && (
         <AboutModal onClose={() => setAboutOpen(false)} initialUpdate={updateReady} />
+      )}
+
+      {localNetDenied && !localNetHidden && !showNotice && (
+        <div className="update-notice" role="status">
+          <Icon name="broadcast" size={18} className="update-notice-icon" />
+          <div className="update-notice-text">
+            <b>Local network access is off</b>
+            <span>Servers on your Wi-Fi or LAN (192.168.x, 10.x, .local) will time out until you allow it.</span>
+          </div>
+          <div className="update-notice-actions">
+            <button className="ghost sm" onClick={() => setLocalNetHidden(true)}>
+              Later
+            </button>
+            <button className="primary sm" onClick={allowLocalNetwork}>
+              Allow
+            </button>
+          </div>
+        </div>
       )}
 
       {showNotice && noticeVersion && (

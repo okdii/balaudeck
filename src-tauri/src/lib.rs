@@ -113,6 +113,7 @@ pub fn run() {
             staging::stage_mkdir,
             staging::stage_cleanup,
             staging::stage_picked,
+            profiles::local_network,
             db::db_query,
             db::db_query_multi,
             db::db_exec_batch,

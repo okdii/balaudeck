@@ -78,6 +78,9 @@ const fileCmd = (id: string, op: string) => (id.startsWith("ftp:") ? `ftp_${op}`
 
 export const api = {
   profilesLoad: () => invoke<ProfileStore>("profiles_load"),
+  /** Android 17 local-network permission (0 n/a, 1 granted, 2 denied). "request"
+   *  returns 0 when Android won't show the dialog again (use "openSettings"). */
+  localNetwork: (action: "status" | "request" | "openSettings") => invoke<number>("local_network", { action }),
   /** Read a text file the user picked. Android's picker returns a SAF
    *  `content://` URI and iOS a security-scoped `file://` URL, which std::fs
    *  can't open — plugin-fs can. Plain desktop paths go through Rust. */

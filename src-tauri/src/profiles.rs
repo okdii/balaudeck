@@ -508,6 +508,9 @@ mod android_secrets {
     /// set by `JavaVM::from_raw` in [`JNI_OnLoad`].
     static CRYPTO_CLASS: OnceLock<jni::objects::Global<jni::objects::JClass<'static>>> =
         OnceLock::new();
+    /// `LocalNetwork` (Android 17 ACCESS_LOCAL_NETWORK helper), cached the same way.
+    static LOCALNET_CLASS: OnceLock<jni::objects::Global<jni::objects::JClass<'static>>> =
+        OnceLock::new();
 
     /// Header on the encrypted store. Legacy plaintext `secrets.json` files lack
     /// it and are migrated to the encrypted store on first read.
@@ -528,6 +531,8 @@ mod android_secrets {
             let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
                 let class = env.find_class(jni::jni_str!("com/okdii/balaudeck/SecretCrypto"))?;
                 let _ = CRYPTO_CLASS.set(env.new_global_ref(class)?);
+                let class = env.find_class(jni::jni_str!("com/okdii/balaudeck/LocalNetwork"))?;
+                let _ = LOCALNET_CLASS.set(env.new_global_ref(class)?);
                 Ok(())
             });
         }
@@ -568,6 +573,22 @@ mod android_secrets {
                 .l()?;
             let out = env.cast_local::<JByteArray>(out)?;
             env.convert_byte_array(&out)
+        })
+        .map_err(|e| format!("jni {method}: {e}"))
+    }
+
+    /// Call a static `()I` method on the `LocalNetwork` Kotlin helper.
+    pub fn localnet(method: &str) -> Result<i32, String> {
+        let class = LOCALNET_CLASS.get().ok_or("LocalNetwork class not found")?;
+        let vm = jni::JavaVM::singleton().map_err(|e| format!("jni vm: {e}"))?;
+        vm.attach_current_thread(|env| -> jni::errors::Result<i32> {
+            env.call_static_method(
+                class,
+                jni::strings::JNIString::new(method),
+                jni::jni_sig!("()I"),
+                &[],
+            )?
+            .i()
         })
         .map_err(|e| format!("jni {method}: {e}"))
     }
@@ -709,6 +730,25 @@ pub fn profiles_load(app: AppHandle) -> Result<ProfileStore, String> {
 #[tauri::command]
 pub fn secret_exists(kind: String, id: String, slot: String) -> bool {
     matches!(get_secret(&kind, &id, &slot), Ok(Some(v)) if !v.is_empty())
+}
+
+/// Android 17 local-network permission: 0 = not applicable (other platforms,
+/// Android 16 or older), 1 = granted, 2 = denied. `action` is "status",
+/// "request" (system dialog; 0 back = Android won't ask again) or "openSettings".
+#[tauri::command]
+pub fn local_network(action: String) -> i32 {
+    #[cfg(target_os = "android")]
+    {
+        if matches!(action.as_str(), "status" | "request" | "openSettings") {
+            return android_secrets::localnet(&action).unwrap_or(0);
+        }
+        0
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = action;
+        0
+    }
 }
 
 /// Read a local text file (used to import a private key file picked via dialog).

@@ -32,10 +32,9 @@ android {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.okdii.balaudeck"
         minSdk = 24
-        // Stays 36 until Android 17's local-network permission
-        // (ACCESS_LOCAL_NETWORK — LAN SSH/DB/SFTP) is handled and tested on a
-        // device. Play hasn't required API 37 yet. compileSdk 37 is safe.
-        targetSdk = 36
+        // API 37: Android 17's local-network protection applies — LAN hosts
+        // need ACCESS_LOCAL_NETWORK (manifest + LocalNetwork.kt runtime ask).
+        targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
