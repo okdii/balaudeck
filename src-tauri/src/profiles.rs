@@ -1436,8 +1436,8 @@ fn encrypt_bundle(passphrase: &str, plaintext: &[u8]) -> Result<String, String> 
     use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
     let mut salt = [0u8; 16];
     let mut nonce = [0u8; 12];
-    getrandom::getrandom(&mut salt).map_err(|e| format!("rng: {e}"))?;
-    getrandom::getrandom(&mut nonce).map_err(|e| format!("rng: {e}"))?;
+    getrandom::fill(&mut salt).map_err(|e| format!("rng: {e}"))?;
+    getrandom::fill(&mut nonce).map_err(|e| format!("rng: {e}"))?;
     let key = derive_key(passphrase, &salt)?;
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "cipher init".to_string())?;
     // The header (magic + salt + nonce) is bound as associated data so any
@@ -1448,7 +1448,7 @@ fn encrypt_bundle(passphrase: &str, plaintext: &[u8]) -> Result<String, String> 
     out.extend_from_slice(&nonce);
     let ct = cipher
         .encrypt(
-            Nonce::from_slice(&nonce),
+            &Nonce::from(nonce),
             Payload {
                 msg: plaintext,
                 aad: &out,
@@ -1481,7 +1481,7 @@ fn decrypt_bundle(passphrase: &str, armored: &str) -> Result<Vec<u8>, String> {
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "cipher init".to_string())?;
     cipher
         .decrypt(
-            Nonce::from_slice(nonce),
+            &Nonce::try_from(nonce).map_err(|_| "bad nonce".to_string())?,
             Payload {
                 msg: ct,
                 aad: &raw[..head],
@@ -1810,6 +1810,15 @@ mod tests {
         let login_req = d.data["items"][0]["items"][0]["id"].as_str().unwrap().to_string();
         assert_eq!(d.data["items"][1]["draft"]["auth"]["request_id"], login_req.as_str());
         assert_eq!(kc_refs(&d.data).len(), 2);
+    }
+
+    /// A bundle made by 0.8.5 (aes-gcm 0.10, argon2 0.5) must still open:
+    /// users restore backups across versions and devices.
+    #[test]
+    fn bundle_from_older_build_decrypts() {
+        const OLD: &str = "QkRLMdgFnIamZj+fdlk/Rx69PHbIRjypEemY5Baovb2sfuisDx73hMCxJJJE4UB6oVVwBAQSm476MMYbN/EvJtc/9D4BxGSw";
+        assert_eq!(decrypt_bundle("correct horse", OLD).unwrap(), br#"{"hello":"world","n":42}"#);
+        assert!(decrypt_bundle("battery staple", OLD).is_err());
     }
 
     #[test]

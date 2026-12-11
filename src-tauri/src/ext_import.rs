@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
-use aes::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+use aes::cipher::{block_padding::Pkcs7, BlockModeDecrypt, KeyIvInit};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -89,7 +89,7 @@ fn non_empty(s: Option<&str>) -> Option<String> {
 fn aes_cbc_decrypt(key: &[u8; 16], iv: &[u8; 16], data: &[u8]) -> Option<Vec<u8>> {
     let mut buf = data.to_vec();
     let out = Aes128CbcDec::new(key.into(), iv.into())
-        .decrypt_padded_mut::<Pkcs7>(&mut buf)
+        .decrypt_padded::<Pkcs7>(&mut buf)
         .ok()?;
     Some(out.to_vec())
 }
@@ -673,15 +673,32 @@ pub fn ext_import_read_key(path: String) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aes::cipher::BlockEncryptMut;
+    use aes::cipher::BlockModeEncrypt;
 
     type Enc = cbc::Encryptor<aes::Aes128>;
+
+    /// Fixed vectors made with `openssl enc -aes-128-cbc` (not this crate), so a
+    /// cipher upgrade can't pass by agreeing with itself.
+    #[test]
+    fn openssl_vectors_decrypt() {
+        assert_eq!(navicat_password("F1B21382F531D6043BC81D5009CBBAA9").as_deref(), Some("Navicat-P@ss"));
+        use base64::Engine;
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode("ABEiM0RVZneImaq7zN3u/5WKpolMl5aT+rEJ0a9G29zGLgRLg7OhogBfUj8kgWqjM2oLhtbqgU45QYZqlagBcW7QLRVzbLuyPRwED3eQoTgR8t2qhfQokCVP9ITaFpfW")
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!("bd-dbeaver-vec-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("credentials-config.json"), raw).unwrap();
+        let creds = dbeaver_credentials(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(creds["mysql-1"]["#connection"]["password"], "Dbeaver-P@ss");
+    }
 
     #[test]
     fn navicat_password_roundtrip() {
         let mut buf = [0u8; 32];
         let ct = Enc::new(NAVICAT_KEY.into(), NAVICAT_IV.into())
-            .encrypt_padded_b2b_mut::<Pkcs7>(b"s3cret", &mut buf)
+            .encrypt_padded_b2b::<Pkcs7>(b"s3cret", &mut buf)
             .unwrap();
         let hex_ct = hex::encode_upper(ct);
         assert_eq!(navicat_password(&hex_ct).as_deref(), Some("s3cret"));
@@ -692,7 +709,7 @@ mod tests {
     fn navicat_ncx_parses() {
         let mut buf = [0u8; 32];
         let ct = Enc::new(NAVICAT_KEY.into(), NAVICAT_IV.into())
-            .encrypt_padded_b2b_mut::<Pkcs7>(b"pw1", &mut buf)
+            .encrypt_padded_b2b::<Pkcs7>(b"pw1", &mut buf)
             .unwrap();
         let xml = format!(
             r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -735,7 +752,7 @@ mod tests {
         let iv = [7u8; 16];
         let mut buf = vec![0u8; creds.len() + 16];
         let ct = Enc::new(&DBEAVER_KEY.into(), &iv.into())
-            .encrypt_padded_b2b_mut::<Pkcs7>(creds, &mut buf)
+            .encrypt_padded_b2b::<Pkcs7>(creds, &mut buf)
             .unwrap()
             .to_vec();
         let mut file = iv.to_vec();

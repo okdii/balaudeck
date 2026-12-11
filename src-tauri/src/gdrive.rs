@@ -1045,7 +1045,7 @@ mod imp {
         use base64::Engine;
         let mut buf = vec![0u8; len];
         // getrandom is already a dependency and is used for the bundle nonce.
-        let _ = getrandom::getrandom(&mut buf);
+        let _ = getrandom::fill(&mut buf);
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(buf)
     }
 

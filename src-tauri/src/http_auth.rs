@@ -560,7 +560,7 @@ async fn authorize(o: &OAuth2Cfg) -> Result<(String, String, Option<String>), St
         let state = b64url(uuid::Uuid::new_v4().as_bytes());
         let verifier = o.pkce.then(|| {
             let mut b = [0u8; 48];
-            let _ = getrandom::getrandom(&mut b);
+            let _ = getrandom::fill(&mut b);
             b64url(&b)
         });
         let mut url = reqwest::Url::parse(o.auth_url.trim()).map_err(|e| format!("Auth URL: {e}"))?;
@@ -712,6 +712,14 @@ mod tests {
             assert_eq!(d.claims["sub"], "u1");
             println!("OK   {alg}");
         }
+    }
+
+    /// S256 code challenge; expected value from
+    /// `printf <verifier> | openssl dgst -sha256 -binary | base64url`.
+    #[test]
+    fn pkce_s256_matches_openssl() {
+        let c = b64url(&Sha256::digest(b"dBjftJeZ4CVP-mBkG3uRfQ8hFBAFdQ6P93ff9FUXPJk"));
+        assert_eq!(c, "eC9xPJ1YCBrfCml8h4M3odoi5FPbjr1ug6KhXxLoj7w");
     }
 
     #[test]

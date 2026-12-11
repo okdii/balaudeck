@@ -25,12 +25,12 @@ tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Importing connections from other clients (DBeaver / Navicat / TablePlus).
-aes = "0.8"
-cbc = { version = "0.1", features = ["alloc"] }
+aes = "0.9"
+cbc = { version = "0.2", features = ["alloc"] }
 # fwknop SPA (spa.rs): OpenSSL key derivation + HMAC.
-md-5 = "0.10"
-hmac = "0.12"
-sha1 = "0.10"
+md-5 = "0.11"
+hmac = "0.13"
+sha1 = "0.11"
 quick-xml = "0.42"
 plist = "1"
 dirs = "7"
@@ -80,13 +80,13 @@ tauri-plugin-clipboard-manager = "2"
 # security-scoped URLs (backup Save/Load to file on mobile).
 tauri-plugin-fs = "2"
 # Encrypted connection-backup bundle (cross-device export/import).
-aes-gcm = "0.10"
-argon2 = "0.5"
+aes-gcm = "0.11"
+argon2 = "0.6"
 base64 = "0.23"
 # HTTP API pane auth: sign JWTs (HS/RS/PS/ES/EdDSA) and PKCE (S256).
 # 10+ needs an explicit crypto backend: aws-lc-rs is already in the build (russh).
 jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
-getrandom = "0.2"
+getrandom = "0.4"
 # Decode SQL dump files in non-UTF-8 encodings (latin1/windows-1252, gbk, big5, …).
 encoding_rs = "0.8"
 rust_xlsxwriter = "0.105.0"
@@ -151,7 +151,7 @@ features = ["rustls-no-provider", "json", "form", "query", "stream", "multipart"
 version = "1"
 
 [dependencies.sha2]
-version = "0.10"
+version = "0.11"
 
 [dependencies.urlencoding]
 version = "2.1"

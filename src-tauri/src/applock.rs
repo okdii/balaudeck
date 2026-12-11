@@ -2,7 +2,7 @@
 //! or a BalauDeck PIN. The PIN is stored only as an Argon2id hash, in the OS
 //! keychain like every other secret.
 
-use argon2::password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use argon2::password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
 
 use crate::profiles::{get_secret, set_secret};
@@ -19,9 +19,9 @@ pub fn applock_pin_set(pin: Option<String>) -> Result<(), String> {
             if p.chars().count() < 4 {
                 return Err("use at least 4 characters".into());
             }
-            let salt = SaltString::generate(&mut OsRng);
+            // Random salt from the OS (password-hash's getrandom feature).
             let hash = Argon2::default()
-                .hash_password(p.as_bytes(), &salt)
+                .hash_password(p.as_bytes())
                 .map_err(|e| e.to_string())?
                 .to_string();
             set_secret(KIND, ID, SLOT, Some(&hash))
@@ -102,5 +102,19 @@ pub async fn applock_os_unlock(reason: String) -> Result<bool, String> {
     {
         let _ = reason;
         Err("OS unlock isn't available on this platform — use the PIN".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A PIN hash stored by 0.8.5 (argon2 0.5) must still verify after upgrades.
+    #[test]
+    fn pin_hash_from_older_build_verifies() {
+        const OLD: &str = "$argon2id$v=19$m=19456,t=2,p=1$wRvVRmehyjsOsQos+5mSiA$6M+cOvnk9Rerr/ClUO3YHTqDHvcsIDdNqBA+X0m7ck8";
+        let h = PasswordHash::new(OLD).unwrap();
+        assert!(Argon2::default().verify_password(b"482913", &h).is_ok());
+        assert!(Argon2::default().verify_password(b"000000", &h).is_err());
     }
 }

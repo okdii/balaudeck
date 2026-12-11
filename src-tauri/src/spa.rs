@@ -19,7 +19,7 @@
 //! Every b64 here is the standard alphabet with the trailing '=' stripped.
 //! Verified against fwknopd 2.6.10 (see the ignored live test).
 
-use aes::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
+use aes::cipher::{block_padding::Pkcs7, BlockModeEncrypt, KeyIvInit};
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use md5::{Digest as _, Md5};
@@ -148,7 +148,7 @@ fn bytes_to_key(pass: &[u8], salt: &[u8; 8]) -> ([u8; 32], [u8; 16]) {
 fn hmac_b64(kind: HmacType, key: &[u8], data: &[u8]) -> Result<String, String> {
     macro_rules! mac {
         ($d:ty) => {{
-            let mut m = <Hmac<$d> as Mac>::new_from_slice(key).map_err(|e| format!("SPA HMAC: {e}"))?;
+            let mut m = <Hmac<$d> as hmac::KeyInit>::new_from_slice(key).map_err(|e| format!("SPA HMAC: {e}"))?;
             m.update(data);
             b64(&m.finalize().into_bytes())
         }};
@@ -169,7 +169,7 @@ pub fn build_packet_with(req: &SpaRequest, rand16: &str, now: u64, salt: [u8; 8]
     let plain = encode_message(req, rand16, now);
     let (key, iv) = bytes_to_key(req.enc_key, &salt);
     let ct = cbc::Encryptor::<aes::Aes256>::new(&key.into(), &iv.into())
-        .encrypt_padded_vec_mut::<Pkcs7>(plain.as_bytes());
+        .encrypt_padded_vec::<Pkcs7>(plain.as_bytes());
     let mut blob = Vec::with_capacity(16 + ct.len());
     blob.extend_from_slice(b"Salted__");
     blob.extend_from_slice(&salt);
@@ -186,7 +186,7 @@ pub fn build_packet_with(req: &SpaRequest, rand16: &str, now: u64, salt: [u8; 8]
 /// 16 random decimal digits (libfko's rand_val), no leading zero.
 fn random_digits() -> Result<String, String> {
     let mut buf = [0u8; 16];
-    getrandom::getrandom(&mut buf).map_err(|e| format!("SPA random: {e}"))?;
+    getrandom::fill(&mut buf).map_err(|e| format!("SPA random: {e}"))?;
     Ok(buf
         .iter()
         .enumerate()
@@ -199,7 +199,7 @@ fn random_digits() -> Result<String, String> {
 
 pub fn build_packet(req: &SpaRequest) -> Result<String, String> {
     let mut salt = [0u8; 8];
-    getrandom::getrandom(&mut salt).map_err(|e| format!("SPA random: {e}"))?;
+    getrandom::fill(&mut salt).map_err(|e| format!("SPA random: {e}"))?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| format!("SPA clock: {e}"))?
@@ -227,7 +227,7 @@ pub async fn send(host: &str, port: u16, packet: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aes::cipher::BlockDecryptMut;
+    use aes::cipher::BlockModeDecrypt;
 
     fn req<'a>(enc: &'a [u8], hk: &'a [u8], timeout: u32) -> SpaRequest<'a> {
         SpaRequest {
@@ -252,7 +252,7 @@ mod tests {
         let salt: [u8; 8] = blob[8..16].try_into().unwrap();
         let (key, iv) = bytes_to_key(enc, &salt);
         let pt = cbc::Decryptor::<aes::Aes256>::new(&key.into(), &iv.into())
-            .decrypt_padded_vec_mut::<Pkcs7>(&blob[16..])
+            .decrypt_padded_vec::<Pkcs7>(&blob[16..])
             .unwrap();
         String::from_utf8(pt).unwrap()
     }
