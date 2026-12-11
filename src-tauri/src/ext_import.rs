@@ -265,16 +265,19 @@ pub fn scan_navicat(path: String) -> Result<ExtScan, String> {
         match reader.read_event() {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => {
                 let tag = e.name();
-                if tag.as_ref() == b"Connections" {
+                if tag.as_ref() == "Connections" {
                     saw_root = true;
                 }
-                if tag.as_ref() != b"Connection" {
+                if tag.as_ref() != "Connection" {
                     continue;
                 }
                 let mut a: HashMap<String, String> = HashMap::new();
                 for attr in e.attributes().flatten() {
-                    let k = String::from_utf8_lossy(attr.key.as_ref()).to_string();
-                    let v = attr.decode_and_unescape_value(&reader).map(|v| v.to_string()).unwrap_or_default();
+                    let k = attr.key.as_ref().to_string();
+                    let v = attr
+                        .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                        .map(|v| v.to_string())
+                        .unwrap_or_default();
                     a.insert(k, v);
                 }
                 let g = |k: &str| a.get(k).map(String::as_str);

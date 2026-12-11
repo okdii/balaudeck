@@ -271,7 +271,7 @@ pub fn sign_jwt(cfg: &JwtCfg, defaults: &[(&str, serde_json::Value)]) -> Result<
             if cfg.secret_base64 {
                 EncodingKey::from_base64_secret(secret).map_err(|e| format!("JWT secret is not valid base64: {e}"))?
             } else {
-                EncodingKey::from_secret(cfg.secret.as_bytes())
+                EncodingKey::from_secret(cfg.secret.as_bytes()).map_err(|e| format!("JWT secret: {e}"))?
             }
         }
         Algorithm::RS256 | Algorithm::RS384 | Algorithm::RS512 | Algorithm::PS256 | Algorithm::PS384 | Algorithm::PS512 => {
@@ -283,6 +283,8 @@ pub fn sign_jwt(cfg: &JwtCfg, defaults: &[(&str, serde_json::Value)]) -> Result<
         Algorithm::EdDSA => {
             EncodingKey::from_ed_pem(pem(secret).as_bytes()).map_err(|e| format!("Ed25519 private key (PEM): {e}"))?
         }
+        // `Algorithm` is #[non_exhaustive] since jsonwebtoken 10.
+        other => return Err(format!("Unsupported JWT algorithm {other:?}")),
     };
     jsonwebtoken::encode(&header, &claims, &key).map_err(|e| format!("JWT sign: {e}"))
 }
@@ -677,6 +679,41 @@ pub async fn apply(auth: &Auth, env_id: &str, force: bool, net: &Net) -> Result<
 mod tests {
     use super::*;
 
+    /// Asymmetric JWTs sign and verify with the crypto backend. Keys come from
+    /// openssl (not checked in):
+    /// BD_JWT_KEYS=<dir with rsa/ec256/ec384/ed.key + .pub.pem> cargo test --lib jwt_asymmetric -- --ignored
+    #[test]
+    #[ignore]
+    fn jwt_asymmetric_live() {
+        use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+        let dir = std::env::var("BD_JWT_KEYS").expect("BD_JWT_KEYS");
+        let rd = |f: &str| std::fs::read_to_string(format!("{dir}/{f}")).unwrap();
+        for (alg, key, a) in [
+            ("RS256", "rsa", Algorithm::RS256),
+            ("RS512", "rsa", Algorithm::RS512),
+            ("PS256", "rsa", Algorithm::PS256),
+            ("ES256", "ec256", Algorithm::ES256),
+            ("ES384", "ec384", Algorithm::ES384),
+            ("EdDSA", "ed", Algorithm::EdDSA),
+        ] {
+            let cfg = JwtCfg { alg: alg.into(), secret: rd(&format!("{key}.key")), payload: r#"{"sub":"u1"}"#.into(), ..Default::default() };
+            let t = sign_jwt(&cfg, &[]).unwrap_or_else(|e| panic!("{alg} sign: {e}"));
+            let pubk = rd(&format!("{key}.pub.pem"));
+            let dk = match a {
+                Algorithm::RS256 | Algorithm::RS512 | Algorithm::PS256 => DecodingKey::from_rsa_pem(pubk.as_bytes()),
+                Algorithm::ES256 | Algorithm::ES384 => DecodingKey::from_ec_pem(pubk.as_bytes()),
+                _ => DecodingKey::from_ed_pem(pubk.as_bytes()),
+            }
+            .unwrap();
+            let mut v = Validation::new(a);
+            v.required_spec_claims.clear();
+            v.validate_exp = false;
+            let d = jsonwebtoken::decode::<serde_json::Value>(&t, &dk, &v).unwrap_or_else(|e| panic!("{alg} verify: {e}"));
+            assert_eq!(d.claims["sub"], "u1");
+            println!("OK   {alg}");
+        }
+    }
+
     #[test]
     fn hs256_sign_and_claims() {
         let cfg = JwtCfg {
@@ -691,7 +728,7 @@ mod tests {
         let t = sign_jwt(&cfg, &[("aud", "x".into()), ("sub", "ignored".into())]).unwrap();
         let mut v = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
         v.set_audience(&["x"]);
-        let d = jsonwebtoken::decode::<serde_json::Value>(&t, &jsonwebtoken::DecodingKey::from_secret(b"s3cret"), &v).unwrap();
+        let d = jsonwebtoken::decode::<serde_json::Value>(&t, &jsonwebtoken::DecodingKey::from_secret(b"s3cret").unwrap(), &v).unwrap();
         assert_eq!(d.claims["sub"], "u1", "payload wins over defaults");
         assert!(d.claims["jti"].is_string());
         assert!(d.claims["exp"].as_u64().unwrap() > d.claims["iat"].as_u64().unwrap());

@@ -31,9 +31,9 @@ cbc = { version = "0.1", features = ["alloc"] }
 md-5 = "0.10"
 hmac = "0.12"
 sha1 = "0.10"
-quick-xml = "0.31"
+quick-xml = "0.42"
 plist = "1"
-dirs = "6"
+dirs = "7"
 hex = "0.4"
 tokio = { version = "1.52.3", features = ["rt-multi-thread", "macros", "io-util", "net", "sync", "time", "fs", "process"] }
 russh = "0.66.1"
@@ -46,7 +46,7 @@ mysql_async = { version = "0.37.1", default-features = false, features = ["defau
 # libs) so they cross-compile for iOS/Android like mysql_async. SQLite is a
 # self-contained C amalgamation (bundled), no external native dependency.
 tokio-postgres = "0.7"
-tokio-postgres-rustls = "0.13"
+tokio-postgres-rustls = "0.14"
 # Postgres sslmode=require/verify-full: rustls (ring provider, picked explicitly
 # because both ring and aws-lc-rs are compiled in) + Mozilla roots.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
@@ -57,7 +57,7 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 async-trait = "0.1"
 # Import Wizard: read Excel/ODS spreadsheets (pure-Rust; cross-compiles like the
 # rest). `dates` decodes serial date cells to real datetimes via chrono.
-calamine = { version = "0.38", features = ["dates"] }
+calamine = { version = "0.40", features = ["dates"] }
 chrono = "0.4"
 # NoSQL engines — pure-Rust + rustls (no native-tls, no C compression).
 mongodb = { version = "3", default-features = false, features = ["rustls-tls", "bson-3", "compat-3-3-0"] }
@@ -82,13 +82,14 @@ tauri-plugin-fs = "2"
 # Encrypted connection-backup bundle (cross-device export/import).
 aes-gcm = "0.10"
 argon2 = "0.5"
-base64 = "0.22"
+base64 = "0.23"
 # HTTP API pane auth: sign JWTs (HS/RS/PS/ES/EdDSA) and PKCE (S256).
-jsonwebtoken = "9"
+# 10+ needs an explicit crypto backend: aws-lc-rs is already in the build (russh).
+jsonwebtoken = { version = "12", features = ["aws_lc_rs"] }
 getrandom = "0.2"
 # Decode SQL dump files in non-UTF-8 encodings (latin1/windows-1252, gbk, big5, …).
 encoding_rs = "0.8"
-rust_xlsxwriter = "0.104.0"
+rust_xlsxwriter = "0.105.0"
 
 # HTTP API WebSocket mode (rustls; our own ClientConfig with the ring provider).
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
