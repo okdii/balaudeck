@@ -538,10 +538,12 @@ platform :android do
   # pill was dead-code-eliminated and Play users were never told about updates.
   desc "Build the signed release .aab (Tauri; needs release signing in build.gradle)"
   lane :build do
-    # Gradle 8.14 can't run on Android Studio's bundled JBR (Java 25), and
-    # macOS has no system Java — default to Homebrew's JDK 17 when unset.
-    jdk17 = "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home"
-    ENV["JAVA_HOME"] ||= jdk17 if File.exist?("#{jdk17}/bin/java")
+    # macOS has no system Java. Gradle 9.9 runs on Android Studio's bundled
+    # JBR (Java 25); Homebrew's JDK 17 is the fallback when Studio is absent.
+    ENV["JAVA_HOME"] ||= [
+      "/Applications/Android Studio.app/Contents/jbr/Contents/Home",
+      "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home",
+    ].find { |j| File.exist?("#{j}/bin/java") }
     sh("cd .. && BALAUDECK_STORE_BUILD=1 npm run tauri -- android build --aab")
   end
 

@@ -26,12 +26,12 @@ APK="src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-d
 
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
 export NDK_HOME="${NDK_HOME:-$ANDROID_HOME/ndk/27.0.12077973}"
-# JDK 17 first: Gradle 8.14 (gen/android) can't run on Android Studio's bundled
-# JBR (Java 25 — ":buildSrc" fails to configure). The JBR is only a fallback.
+# Android Studio's bundled JBR (Java 25) first — gen/android is on Gradle 9.9,
+# which runs on 17-25 (AGP 9.5 needs >= 17). Homebrew JDK 17 is the fallback.
 if [ -z "${JAVA_HOME:-}" ]; then
-  for j in /opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
-           "$(/usr/libexec/java_home -v 17 2>/dev/null)" \
-           "/Applications/Android Studio.app/Contents/jbr/Contents/Home"; do
+  for j in "/Applications/Android Studio.app/Contents/jbr/Contents/Home" \
+           /opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home \
+           "$(/usr/libexec/java_home -v 17 2>/dev/null)"; do
     [ -n "$j" ] && [ -x "$j/bin/java" ] && { JAVA_HOME="$j"; break; }
   done
 fi
