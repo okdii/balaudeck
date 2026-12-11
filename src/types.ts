@@ -509,6 +509,10 @@ export interface QueryResult {
  *  trimmed statement text shown in the execution Summary. */
 export interface StmtResult extends QueryResult {
   statement: string;
+  /** Set on the statement a Stop interrupted (its grid is empty). */
+  cancelled?: boolean;
+  /** On the cancelled entry: how many statements after it never ran. */
+  not_run?: number;
 }
 
 /** Progress messages streamed from db_dump over a Tauri channel. */

@@ -204,11 +204,50 @@ pub async fn query(
     sql: &str,
     max_rows: Option<usize>,
 ) -> Result<QueryResult, String> {
+    query_inner(p, sql, max_rows, None).await
+}
+
+/// `query` that a Stop can cancel through SQLite's own interrupt
+/// (sqlite3_interrupt), which makes the running statement fail with
+/// SQLITE_INTERRUPT. `None` when cancelled.
+pub async fn query_ctl(
+    p: &DbConnectParams,
+    sql: &str,
+    max_rows: Option<usize>,
+    ctl: &JobCtl,
+) -> Result<Option<QueryResult>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel::<rusqlite::InterruptHandle>();
+    let (r, cancelled) = crate::db::race_cancel(
+        query_inner(p, sql, max_rows, Some(tx)),
+        Some(ctl),
+        || async move {
+            if let Ok(h) = rx.await {
+                h.interrupt();
+            }
+        },
+        Duration::from_secs(5),
+    )
+    .await;
+    if cancelled {
+        return Ok(None);
+    }
+    r.expect("finished without cancel").map(Some)
+}
+
+async fn query_inner(
+    p: &DbConnectParams,
+    sql: &str,
+    max_rows: Option<usize>,
+    on_open: Option<tokio::sync::oneshot::Sender<rusqlite::InterruptHandle>>,
+) -> Result<QueryResult, String> {
     let path = file_path(p)?;
     let sql = sql.to_string();
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
         let conn = Connection::open(&path).map_err(|e| format!("open failed: {e}"))?;
+        if let Some(tx) = on_open {
+            let _ = tx.send(conn.get_interrupt_handle());
+        }
         // rusqlite 0.35+ rejects comment-only SQL (Error::Empty). The editor's
         // statement splitter yields such chunks for e.g. "SELECT 1; -- note", so
         // treat them as a no-op rather than failing the whole script.

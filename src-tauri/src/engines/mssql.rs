@@ -186,7 +186,57 @@ pub async fn query(
 ) -> Result<QueryResult, String> {
     let started = std::time::Instant::now();
     let mut client = connect(p, None).await?;
-    let rows = rows_of(&mut client, sql).await?;
+    run_query(&mut client, p, sql, max_rows, started).await
+}
+
+/// `query` that a Stop can cancel. tiberius has no TDS attention (cancel)
+/// request, so the session is ended server-side with `KILL <spid>` from a
+/// second connection (needs ALTER ANY CONNECTION); dropping our connection is
+/// the fallback either way. The connection is per-call, so nothing else is lost.
+/// `None` when cancelled.
+pub async fn query_ctl(
+    p: &DbConnectParams,
+    sql: &str,
+    max_rows: Option<usize>,
+    ctl: &JobCtl,
+) -> Result<Option<QueryResult>, String> {
+    let started = std::time::Instant::now();
+    let mut client = match crate::db::race_cancel(connect(p, None), Some(ctl), || async {}, Duration::ZERO).await {
+        (Some(c), false) => c?,
+        _ => return Ok(None),
+    };
+    let spid = rows_of(&mut client, "SELECT @@SPID")
+        .await?
+        .first()
+        .and_then(|r| r.get::<i16, _>(0));
+    let (r, cancelled) = crate::db::race_cancel(
+        run_query(&mut client, p, sql, max_rows, started),
+        Some(ctl),
+        || async move {
+            if let Some(spid) = spid {
+                if let Ok(mut c) = connect(p, None).await {
+                    let _ = c.simple_query(format!("KILL {spid}")).await;
+                }
+            }
+        },
+        Duration::ZERO,
+    )
+    .await;
+    drop(client);
+    if cancelled {
+        return Ok(None);
+    }
+    r.expect("finished without cancel").map(Some)
+}
+
+async fn run_query(
+    client: &mut SqlClient,
+    p: &DbConnectParams,
+    sql: &str,
+    max_rows: Option<usize>,
+    started: std::time::Instant,
+) -> Result<QueryResult, String> {
+    let rows = rows_of(client, sql).await?;
 
     let mut columns: Vec<String> = Vec::new();
     let mut out: Vec<Vec<Option<String>>> = Vec::new();

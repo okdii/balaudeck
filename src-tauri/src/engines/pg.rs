@@ -673,6 +673,63 @@ pub async fn query(
 ) -> Result<QueryResult, String> {
     let started = std::time::Instant::now();
     let client = connect(p, None).await?;
+    run_query(&client, p, sql, max_rows, started).await
+}
+
+/// `query` that a Stop can cancel: the server is told to cancel the backend
+/// through the connection's CancelToken (same host and TLS settings), so the
+/// statement really stops. `None` when cancelled.
+pub async fn query_ctl(
+    p: &DbConnectParams,
+    sql: &str,
+    max_rows: Option<usize>,
+    ctl: &crate::db::JobCtl,
+) -> Result<Option<QueryResult>, String> {
+    let started = std::time::Instant::now();
+    let client = match crate::db::race_cancel(connect(p, None), Some(ctl), || async {}, std::time::Duration::ZERO).await {
+        (Some(c), false) => c?,
+        _ => return Ok(None),
+    };
+    let token = client.cancel_token();
+    let (r, cancelled) = crate::db::race_cancel(
+        run_query(&client, p, sql, max_rows, started),
+        Some(ctl),
+        || async move {
+            let _ = cancel_backend(p, &token).await;
+        },
+        std::time::Duration::from_secs(5),
+    )
+    .await;
+    if cancelled {
+        return Ok(None);
+    }
+    r.expect("finished without cancel").map(Some)
+}
+
+/// Send a cancel request for the backend behind `token`, over a new connection
+/// using the same TLS settings as `connect_to`.
+async fn cancel_backend(p: &DbConnectParams, token: &tokio_postgres::CancelToken) -> Result<(), String> {
+    let mode = tls::Mode::parse(p.ssl_mode.as_deref())?;
+    let r = if mode == tls::Mode::Disable {
+        token.cancel_query(NoTls).await
+    } else {
+        let verify = matches!(mode, tls::Mode::VerifyCa | tls::Mode::VerifyFull);
+        let client_key = crate::db::resolve_ssl_key(p);
+        let client = tls::client_auth(p.ssl_cert.as_deref(), client_key.as_deref())?;
+        let connector =
+            tls::connector(verify, mode == tls::Mode::VerifyFull, p.ssl_ca.as_deref(), p.tls_host.as_deref(), client)?;
+        token.cancel_query(connector).await
+    };
+    r.map_err(|e| format!("cancel failed: {}", describe(&e)))
+}
+
+async fn run_query(
+    client: &tokio_postgres::Client,
+    p: &DbConnectParams,
+    sql: &str,
+    max_rows: Option<usize>,
+    started: std::time::Instant,
+) -> Result<QueryResult, String> {
     let msgs = client
         .simple_query(sql)
         .await

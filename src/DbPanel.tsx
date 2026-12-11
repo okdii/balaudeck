@@ -664,6 +664,9 @@ export function DbPanel({
   const [error, setError] = useState("");
   const [lastError, setLastError] = useState("");
   const [busy, setBusy] = useState(false);
+  /** Job id of the editor Run in flight (stoppable), and whether Stop was hit. */
+  const [runJob, setRunJob] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
 
   const [connected, setConnected] = useState(false);
   const [connParams, setConnParams] = useState<DbParams | null>(null);
@@ -3696,16 +3699,21 @@ export function DbPanel({
     // is read-only there — see `editable`).
     const inTx = txRef.current != null && isMysql;
     const lim = rowLimit > 0 ? rowLimit : null;
+    // Stop (the Run button while running) cancels this job on the server.
+    const jobId = crypto.randomUUID();
+    setRunJob(jobId);
+    setStopping(false);
     try {
       // The editor may hold several ;-separated statements. In a manual
       // transaction the whole buffer stays on the pinned connection (one call);
       // otherwise run them all as a script and collect one grid per statement.
       const list: StmtResult[] = inTx
-        ? [{ ...(await api.dbTxExec(txRef.current!, ranSql, lim)), statement: ranSql }]
+        ? (await api.dbTxExec(txRef.current!, ranSql, lim, jobId)).map((r) => ({ ...r, statement: ranSql }))
         : await api.dbQueryMulti(
             { ...baseParams(), database: db ?? selectedDb ?? (database || null) },
             ranSql,
             lim,
+            jobId,
           );
       if (list.length === 0) {
         deliverToTab(tab, { result: null, results: [], resultSel: 0 });
@@ -3716,16 +3724,21 @@ export function DbPanel({
       // A multi-statement Run shows the first statement that returned a grid, or
       // the execution Summary (resultSel = -1) when none did (e.g. a DML script).
       // The tab bar reaches every result and the Summary.
+      const stopped = list[list.length - 1].cancelled === true;
       let sel: number;
       if (list.length === 1) {
         sel = 0;
+      } else if (stopped) {
+        // Show the Summary, which lists what ran and where the Stop landed.
+        sel = -1;
       } else {
         const firstGrid = list.findIndex((r) => r.columns.length > 0);
         sel = firstGrid >= 0 ? firstGrid : -1;
       }
       const res = sel >= 0 ? list[sel] : null;
       deliverToTab(tab, { result: res, results: list, resultSel: sel });
-      pushHistory(histKey(), ranSql, true);
+      pushHistory(histKey(), ranSql, !stopped);
+      if (stopped) return;
       // A single hand-written SELECT from one unaliased table stays editable:
       // look up its primary key and, if those columns are in the grid, arm
       // editing — but only if no newer query has since replaced this result.
@@ -3748,7 +3761,17 @@ export function DbPanel({
       if (activeTabRef.current === tab) setError(String(e));
     } finally {
       setBusy(false);
+      setRunJob(null);
+      setStopping(false);
     }
+  }
+
+  /** Stop the editor Run in flight: the backend cancels the running statement
+   *  on the server (KILL QUERY / pg cancel request / …) and skips the rest. */
+  function stopRun() {
+    if (!runJob || stopping) return;
+    setStopping(true);
+    api.dbJobControl(runJob, "cancel").catch(() => {});
   }
 
   // ---- Manual transactions (MySQL) -----------------------------------------
@@ -4200,9 +4223,20 @@ export function DbPanel({
               title="Drag to resize editor"
             />
             <div className="form-row">
-              <button onClick={() => guardLeave(() => run())} disabled={busy || savingEdits}>
-                {busy ? <Spinner size={14} /> : <Icon name="play" size={14} />} {busy ? "Running…" : "Run"}
-              </button>
+              {runJob ? (
+                <button
+                  className="danger"
+                  onClick={stopRun}
+                  disabled={stopping}
+                  title="Cancel the running query on the server"
+                >
+                  {stopping ? <Spinner size={14} /> : <Icon name="stop" size={14} />} {stopping ? "Stopping…" : "Stop"}
+                </button>
+              ) : (
+                <button onClick={() => guardLeave(() => run())} disabled={busy || savingEdits}>
+                  {busy ? <Spinner size={14} /> : <Icon name="play" size={14} />} {busy ? "Running…" : "Run"}
+                </button>
+              )}
               <span className="tb-sep" />
               <button className="ghost" onClick={beautify} disabled={!sql.trim()} title="Beautify (format) SQL">
                 <Icon name="alignLeft" size={13} /> Beautify
@@ -4938,10 +4972,12 @@ export function DbPanel({
                       <tr key={i}>
                         <td className="summary-n">{i + 1}</td>
                         <td className="summary-q" title={r.statement}>{r.statement}</td>
-                        <td>
-                          {r.columns.length > 0
-                            ? `${r.rows.length} row(s) returned${r.truncated ? " (capped)" : ""}`
-                            : `Affected rows: ${r.rows_affected}`}
+                        <td className={r.cancelled ? "summary-cancelled" : undefined}>
+                          {r.cancelled
+                            ? `Cancelled by Stop${r.not_run ? ` · ${r.not_run} later statement(s) not run` : ""}`
+                            : r.columns.length > 0
+                              ? `${r.rows.length} row(s) returned${r.truncated ? " (capped)" : ""}`
+                              : `Affected rows: ${r.rows_affected}`}
                         </td>
                         <td className="summary-t">{r.elapsed_ms} ms</td>
                       </tr>
@@ -4953,7 +4989,22 @@ export function DbPanel({
             {/* A non-SELECT (UPDATE/INSERT/DELETE/DDL) has no columns, so the
                 grid below would render as an empty box — indistinguishable from
                 "nothing happened". Report the outcome instead. */}
-            {!users && !designer && ddl === null && result && result.columns.length === 0 && (
+            {!users && !designer && ddl === null && result && (result as StmtResult).cancelled && (
+              <div className="result-ok result-cancelled">
+                <Icon name="stop" size={18} />
+                <div>
+                  <div className="result-ok-title">Query cancelled</div>
+                  <div className="muted">
+                    Stopped on the server after {result.elapsed_ms} ms
+                    {(result as StmtResult).not_run
+                      ? ` · ${(result as StmtResult).not_run} later statement(s) not run`
+                      : ""}
+                    {txId ? " · transaction still open" : ""}
+                  </div>
+                </div>
+              </div>
+            )}
+            {!users && !designer && ddl === null && result && !(result as StmtResult).cancelled && result.columns.length === 0 && (
               <div className="result-ok">
                 <Icon name="check" size={18} />
                 <div>

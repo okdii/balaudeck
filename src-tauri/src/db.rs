@@ -91,12 +91,71 @@ static JOBS: Lazy<Mutex<HashMap<String, Arc<JobCtl>>>> =
 /// Register a pause/cancel-able job under `id`; the control entry is removed
 /// when the returned guard drops.
 pub(crate) fn register_job(id: &str) -> (Arc<JobCtl>, CtlGuard) {
+    // A cancel that arrived before the job registered (the user hit Stop while
+    // the invoke was still in flight) starts the job already cancelled.
+    let pre = {
+        let mut pc = PRE_CANCELLED.lock().unwrap();
+        pc.retain(|_, at| at.elapsed() < Duration::from_secs(60));
+        pc.remove(id).is_some()
+    };
     let ctl = Arc::new(JobCtl {
-        cancelled: AtomicBool::new(false),
+        cancelled: AtomicBool::new(pre),
         paused: AtomicBool::new(false),
     });
     JOBS.lock().unwrap().insert(id.to_string(), ctl.clone());
     (ctl, CtlGuard(id.to_string()))
+}
+
+/// Cancels for job ids not registered (yet), kept briefly — see `register_job`.
+static PRE_CANCELLED: Lazy<Mutex<HashMap<String, Instant>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// Run `fut`, but if the job is cancelled first, fire `cancel` (the engine's
+/// server-side cancel) and give `fut` a few seconds to wind down so its
+/// connection is left in a clean state (`grace`; zero drops it at once).
+/// Returns the output (None if it never
+/// finished) and whether the job was cancelled. Without a job it just awaits.
+pub(crate) async fn race_cancel<F, C, CF>(
+    fut: F,
+    ctl: Option<&JobCtl>,
+    cancel: C,
+    grace: Duration,
+) -> (Option<F::Output>, bool)
+where
+    F: std::future::Future,
+    C: FnOnce() -> CF,
+    CF: std::future::Future<Output = ()>,
+{
+    let Some(ctl) = ctl else {
+        return (Some(fut.await), false);
+    };
+    tokio::pin!(fut);
+    tokio::select! {
+        biased;
+        r = &mut fut => return (Some(r), false),
+        _ = wait_cancelled(ctl) => {}
+    }
+    let _ = tokio::time::timeout(Duration::from_secs(5), cancel()).await;
+    if grace.is_zero() {
+        return (None, true);
+    }
+    match tokio::time::timeout(grace, &mut fut).await {
+        Ok(r) => (Some(r), true),
+        Err(_) => (None, true),
+    }
+}
+
+/// `KILL QUERY <id>` from a separate connection: aborts the statement running
+/// on connection `id` but leaves that connection (and any open transaction)
+/// alive. Bounded so a dead network can't hang the Stop itself.
+async fn kill_query(opts: Opts, id: u32) {
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        if let Ok(mut c) = Conn::new(opts).await {
+            let _ = c.query_drop(format!("KILL QUERY {id}")).await;
+            let _ = c.disconnect().await;
+        }
+    })
+    .await;
 }
 
 /// Resolves once the job is cancelled (polled — the flag is a plain atomic).
@@ -193,6 +252,8 @@ pub fn db_job_control(job_id: String, action: String) -> Result<(), String> {
             "resume" => ctl.paused.store(false, Ordering::Relaxed),
             _ => {}
         }
+    } else if action == "cancel" {
+        PRE_CANCELLED.lock().unwrap().insert(job_id, Instant::now());
     }
     Ok(())
 }
@@ -270,6 +331,36 @@ pub struct StmtResult {
     pub statement: String,
     #[serde(flatten)]
     pub result: QueryResult,
+    /// Set on the statement a Stop interrupted (its grid is empty).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
+    /// On the cancelled entry: how many statements after it never ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_run: Option<usize>,
+}
+
+impl StmtResult {
+    fn done(statement: String, result: QueryResult) -> Self {
+        StmtResult { statement, result, cancelled: false, not_run: None }
+    }
+    /// The entry for a statement a Stop interrupted (or never started).
+    fn stopped(statement: String, started: Instant, not_run: usize) -> Self {
+        StmtResult {
+            statement,
+            result: QueryResult {
+                columns: vec![],
+                binary_cols: vec![],
+                rows: vec![],
+                rows_affected: 0,
+                elapsed_ms: started.elapsed().as_millis(),
+                truncated: false,
+                source_db: None,
+                source_table: None,
+            },
+            cancelled: true,
+            not_run: Some(not_run),
+        }
+    }
 }
 
 /// One-line, length-capped statement text for the Summary's Query column.
@@ -431,38 +522,82 @@ pub async fn db_query_multi(
     params: DbConnectParams,
     sql: String,
     max_rows: Option<usize>,
+    job_id: Option<String>,
 ) -> Result<Vec<StmtResult>, String> {
     let stmts = split_statements(&sql);
     if stmts.is_empty() {
         return Ok(Vec::new());
     }
+    // With a job id the Run is stoppable (db_job_control "cancel"): the running
+    // statement is cancelled on the server, later statements are skipped, and
+    // the result lists what ran plus a `cancelled` entry for the stopped one.
+    let job = job_id.as_deref().map(register_job);
+    let ctl = job.as_ref().map(|(c, _)| c.as_ref());
+    let total = stmts.len();
+    let is_cancelled = || ctl.is_some_and(|c| c.cancelled.load(Ordering::Relaxed));
     if crate::engines::handles(&params.engine) {
         // pg/mssql/sqlite connect per call, so each statement runs on its own
         // connection — fine for editor scripts (session-local state isn't shared
         // across statements on these engines, matching their single-query path).
-        let mut out = Vec::with_capacity(stmts.len());
+        let mut out = Vec::with_capacity(total);
         for (i, s) in stmts.iter().enumerate() {
-            let result = crate::engines::query(&params, s, max_rows)
+            let started = Instant::now();
+            if is_cancelled() {
+                out.push(StmtResult::stopped(summarize_stmt(s), started, total - i - 1));
+                break;
+            }
+            match crate::engines::query_ctl(&params, s, max_rows, ctl)
                 .await
-                .map_err(|e| format!("statement {}: {e}", i + 1))?;
-            out.push(StmtResult { statement: summarize_stmt(s), result });
+                .map_err(|e| format!("statement {}: {e}", i + 1))?
+            {
+                Some(result) => out.push(StmtResult::done(summarize_stmt(s), result)),
+                None => {
+                    out.push(StmtResult::stopped(summarize_stmt(s), started, total - i - 1));
+                    break;
+                }
+            }
         }
         return Ok(out);
     }
     let pool = get_pool(&params).await?;
-    let mut conn = pool
-        .get_conn()
-        .await
-        .map_err(|e| format!("connect failed: {e}"))?;
-    let mut out = Vec::with_capacity(stmts.len());
+    let conn = race_cancel(pool.get_conn(), ctl, || async {}, Duration::ZERO).await;
+    let mut conn = match conn {
+        (Some(Ok(c)), false) => c,
+        (Some(Err(e)), false) => return Err(format!("connect failed: {e}")),
+        _ => return Ok(vec![StmtResult::stopped(summarize_stmt(&stmts[0]), Instant::now(), total - 1)]),
+    };
+    // CONNECTION_ID() of this session, from the handshake: the target of
+    // KILL QUERY when the user hits Stop.
+    let conn_id = conn.id();
+    let opts = conn.opts().clone();
+    let mut out = Vec::with_capacity(total);
     for (i, s) in stmts.into_iter().enumerate() {
         let statement = summarize_stmt(&s);
-        match run_query_on_conn(&mut conn, s, max_rows).await {
-            Ok(result) => out.push(StmtResult { statement, result }),
-            Err(e) => {
-                drop(conn);
-                return Err(format!("statement {}: {e}", i + 1));
+        let started = Instant::now();
+        if is_cancelled() {
+            out.push(StmtResult::stopped(statement, started, total - i - 1));
+            break;
+        }
+        let (r, cancelled) = race_cancel(
+            run_query_on_conn(&mut conn, s, max_rows),
+            ctl,
+            || kill_query(opts.clone(), conn_id),
+            Duration::from_secs(5),
+        )
+        .await;
+        if cancelled {
+            if r.is_none() {
+                // The statement never wound down after KILL QUERY: the session
+                // is in an unknown state, so don't hand it back to the pool.
+                kill_connection(&pool, conn_id).await;
+                let _ = conn.disconnect().await;
             }
+            out.push(StmtResult::stopped(statement, started, total - i - 1));
+            return Ok(out);
+        }
+        match r.expect("finished without cancel") {
+            Ok(result) => out.push(StmtResult::done(statement, result)),
+            Err(e) => return Err(format!("statement {}: {e}", i + 1)),
         }
     }
     drop(conn);
@@ -595,15 +730,33 @@ pub async fn db_tx_exec(
     session_id: String,
     sql: String,
     max_rows: Option<usize>,
-) -> Result<QueryResult, String> {
+    job_id: Option<String>,
+) -> Result<Vec<StmtResult>, String> {
     let sess = TX_SESSIONS
         .lock()
         .unwrap()
         .get(&session_id)
         .cloned()
         .ok_or_else(|| "no open transaction (it may have been committed or rolled back)".to_string())?;
+    let job = job_id.as_deref().map(register_job);
+    let ctl = job.as_ref().map(|(c, _)| c.as_ref());
+    let statement = summarize_stmt(&sql);
+    let started = Instant::now();
     let mut conn = sess.lock().await;
-    run_query_on_conn(&mut conn, sql, max_rows).await
+    let (conn_id, opts) = (conn.id(), conn.opts().clone());
+    // KILL QUERY stops only the statement: the transaction stays open, so the
+    // user can still Commit or Roll back what ran before it.
+    let (r, cancelled) = race_cancel(
+        run_query_on_conn(&mut conn, sql, max_rows),
+        ctl,
+        || kill_query(opts.clone(), conn_id),
+        Duration::from_secs(5),
+    )
+    .await;
+    if cancelled {
+        return Ok(vec![StmtResult::stopped(statement, started, 0)]);
+    }
+    Ok(vec![StmtResult::done(statement, r.expect("finished without cancel")?)])
 }
 
 /// Commit an open manual transaction and return its connection to the pool.
@@ -3788,6 +3941,146 @@ mod tests {
         );
     }
 
+    fn live_params(engine: &str, port_var: &str, pw_var: &str) -> DbConnectParams {
+        DbConnectParams {
+            engine: engine.into(),
+            host: "127.0.0.1".into(),
+            port: std::env::var(port_var).expect(port_var).parse().unwrap(),
+            user: if engine == "postgres" { "postgres" } else { "root" }.into(),
+            password: Some(std::env::var(pw_var).expect(pw_var)),
+            database: None,
+            file: None,
+            profile_id: None,
+            region: None,
+            path_style: None,
+            tls: None,
+            ssl_mode: Some("disable".into()),
+            ssl_ca: None,
+            tls_host: None,
+            ssl_cert: None,
+            ssl_key: None,
+        }
+    }
+
+    /// Run `sql` as a stoppable script, hit Stop after 1s, and check it came
+    /// back fast with the right per-statement report; then the server must show
+    /// no sleeping statement and the next Run must work.
+    async fn stop_script(p: DbConnectParams, sleep_sql: &str, active_sql: &str) {
+        let script = format!("SELECT 1; {sleep_sql}; SELECT 2");
+        let job = format!("test-{}", p.engine);
+        let run = tokio::spawn(db_query_multi(p.clone(), script, None, Some(job.clone())));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let t = Instant::now();
+        db_job_control(job, "cancel".into()).unwrap();
+        let out = run.await.unwrap().expect("stopped run is Ok");
+        let took = t.elapsed();
+        println!("{}: stop took {took:?}", p.engine);
+        assert!(took < Duration::from_millis(1500), "stop took {took:?}");
+        assert_eq!(out.len(), 2, "statement 1 ran, statement 2 stopped");
+        assert!(!out[0].cancelled && out[0].result.rows.len() == 1);
+        assert!(out[1].cancelled && out[1].not_run == Some(1));
+        let left = db_query(p.clone(), active_sql.into(), None).await.unwrap();
+        assert_eq!(left.rows[0][0].as_deref(), Some("0"), "sleep still running on the server");
+        let next = db_query_multi(p, "SELECT 42".into(), None, Some("test-next".into())).await.unwrap();
+        assert_eq!(next[0].result.rows[0][0].as_deref(), Some("42"));
+    }
+
+    /// `BDK_MYSQL_PORT=… BDK_MYSQL_PW=… cargo test --lib stop_mysql -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn stop_mysql_query() {
+        let mut p = live_params("mysql", "BDK_MYSQL_PORT", "BDK_MYSQL_PW");
+        // Own pool key: a pool cached by another #[tokio::test] belongs to that
+        // test's (now dropped) runtime.
+        p.database = Some("mysql".into());
+        stop_script(
+            p,
+            "SELECT SLEEP(60)",
+            "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE INFO LIKE 'SELECT SLEEP(60)%'",
+        )
+        .await;
+    }
+
+    /// Stop inside a manual transaction: KILL QUERY ends the statement only, so
+    /// the transaction (and the row inserted before it) is still there to roll back.
+    #[tokio::test]
+    #[ignore]
+    async fn stop_mysql_in_transaction() {
+        let mut p = live_params("mysql", "BDK_MYSQL_PORT", "BDK_MYSQL_PW");
+        db_query(p.clone(), "CREATE DATABASE IF NOT EXISTS bdk_cancel".into(), None).await.unwrap();
+        p.database = Some("bdk_cancel".into());
+        db_query(p.clone(), "CREATE TABLE IF NOT EXISTS t(id INT)".into(), None).await.unwrap();
+        db_query(p.clone(), "DELETE FROM t".into(), None).await.unwrap();
+        db_tx_begin(p.clone(), "tx1".into()).await.unwrap();
+        db_tx_exec("tx1".into(), "INSERT INTO t VALUES (1)".into(), None, None).await.unwrap();
+        let run = tokio::spawn(db_tx_exec("tx1".into(), "SELECT SLEEP(61)".into(), None, Some("tx-job".into())));
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let t = Instant::now();
+        db_job_control("tx-job".into(), "cancel".into()).unwrap();
+        let out = run.await.unwrap().unwrap();
+        assert!(t.elapsed() < Duration::from_millis(1500));
+        assert!(out[0].cancelled);
+        let seen = db_tx_exec("tx1".into(), "SELECT COUNT(*) FROM t".into(), None, None).await.unwrap();
+        assert_eq!(seen[0].result.rows[0][0].as_deref(), Some("1"), "tx still open with its row");
+        db_tx_rollback("tx1".into()).await.unwrap();
+        let after = db_query(p, "SELECT COUNT(*) FROM t".into(), None).await.unwrap();
+        assert_eq!(after.rows[0][0].as_deref(), Some("0"));
+    }
+
+    /// `BDK_PG_PORT=… BDK_PG_PW=… cargo test --lib stop_pg -- --ignored --nocapture`
+    #[tokio::test]
+    #[ignore]
+    async fn stop_pg_query() {
+        let p = live_params("postgres", "BDK_PG_PORT", "BDK_PG_PW");
+        stop_script(
+            p,
+            "SELECT pg_sleep(60)",
+            "SELECT COUNT(*) FROM pg_stat_activity WHERE state = 'active' AND query LIKE 'SELECT pg_sleep(60)%'",
+        )
+        .await;
+    }
+
+    /// SQLite: sqlite3_interrupt stops a long recursive CTE.
+    #[tokio::test]
+    async fn stop_sqlite_query() {
+        let dir = std::env::temp_dir().join(format!("bdk-cancel-{}.sqlite", std::process::id()));
+        let mut p = live_params_sqlite();
+        p.file = Some(dir.to_string_lossy().into_owned());
+        let long = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c) SELECT COUNT(*) FROM c";
+        let run = tokio::spawn(db_query_multi(p.clone(), format!("SELECT 1; {long}; SELECT 2"), None, Some("test-sqlite".into())));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let t = Instant::now();
+        db_job_control("test-sqlite".into(), "cancel".into()).unwrap();
+        let out = run.await.unwrap().unwrap();
+        assert!(t.elapsed() < Duration::from_millis(1000), "stop took {:?}", t.elapsed());
+        assert_eq!(out.len(), 2);
+        assert!(out[1].cancelled && out[1].not_run == Some(1));
+        let next = db_query_multi(p, "SELECT 42".into(), None, None).await.unwrap();
+        assert_eq!(next[0].result.rows[0][0].as_deref(), Some("42"));
+        let _ = std::fs::remove_file(dir);
+    }
+
+    fn live_params_sqlite() -> DbConnectParams {
+        DbConnectParams { engine: "sqlite".into(), host: String::new(), port: 0, user: String::new(), ..live_params_blank() }
+    }
+    fn live_params_blank() -> DbConnectParams {
+        DbConnectParams {
+            engine: String::new(), host: String::new(), port: 0, user: String::new(), password: None,
+            database: None, file: None, profile_id: None, region: None, path_style: None, tls: None,
+            ssl_mode: None, ssl_ca: None, tls_host: None, ssl_cert: None, ssl_key: None,
+        }
+    }
+
+    /// A Stop that lands before the job registers still cancels it.
+    #[test]
+    fn cancel_before_register_is_kept() {
+        db_job_control("early".into(), "cancel".into()).unwrap();
+        let (ctl, _g) = register_job("early");
+        assert!(ctl.cancelled.load(Ordering::Relaxed));
+        let (ctl2, _g2) = register_job("early");
+        assert!(!ctl2.cancelled.load(Ordering::Relaxed), "used once");
+    }
+
     /// Live check against the docker MariaDB that the throttle genuinely paces a
     /// streaming read — 50% should take markedly longer than 100% for the same
     /// table — using the exact loop shape the dump uses (pace() every 200 rows).
@@ -4181,6 +4474,7 @@ mod tests {
             params,
             "select * from audits where id = 1; select * from audits where id = 3;".into(),
             Some(1000),
+            None,
         )
         .await
         .expect("multi query");
@@ -4766,20 +5060,20 @@ mod tests {
 
         // Rollback path: insert inside a tx, unseen outside, gone after rollback.
         db_tx_begin(params(Some(db)), "s-roll".into()).await.unwrap();
-        db_tx_exec("s-roll".into(), "INSERT INTO t VALUES (1,'a')".into(), None).await.unwrap();
+        db_tx_exec("s-roll".into(), "INSERT INTO t VALUES (1,'a')".into(), None, None).await.unwrap();
         assert_eq!(count(db).await, 0, "uncommitted insert must be invisible to other conns");
         db_tx_rollback("s-roll".into()).await.unwrap();
         assert_eq!(count(db).await, 0, "rollback must discard the insert");
 
         // Commit path: insert inside a tx, then it persists after commit.
         db_tx_begin(params(Some(db)), "s-commit".into()).await.unwrap();
-        db_tx_exec("s-commit".into(), "INSERT INTO t VALUES (2,'b')".into(), None).await.unwrap();
+        db_tx_exec("s-commit".into(), "INSERT INTO t VALUES (2,'b')".into(), None, None).await.unwrap();
         assert_eq!(count(db).await, 0, "still invisible before commit");
         db_tx_commit("s-commit".into()).await.unwrap();
         assert_eq!(count(db).await, 1, "commit must persist the insert");
 
         // Exec after finish must error (session removed).
-        assert!(db_tx_exec("s-commit".into(), "SELECT 1".into(), None).await.is_err());
+        assert!(db_tx_exec("s-commit".into(), "SELECT 1".into(), None, None).await.is_err());
 
         get_pool(&params(None)).await.unwrap().get_conn().await.unwrap()
             .query_drop(format!("DROP DATABASE {db}")).await.unwrap();

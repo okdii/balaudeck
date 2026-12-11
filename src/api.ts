@@ -199,7 +199,10 @@ export const api = {
     maxRows?: number | null,
   ) => invoke<QueryResult>("db_query", { params, sql, maxRows: maxRows ?? null }),
 
-  /** Run every ;-separated statement on one connection; one result grid each. */
+  /** Run every ;-separated statement on one connection; one result grid each.
+   *  With `jobId` the Run is stoppable via dbJobControl(jobId, "cancel"): the
+   *  running statement is cancelled on the server and the list ends with a
+   *  `cancelled` entry for it. */
   dbQueryMulti: (
     params: {
       engine?: string;
@@ -213,7 +216,8 @@ export const api = {
     },
     sql: string,
     maxRows?: number | null,
-  ) => invoke<StmtResult[]>("db_query_multi", { params, sql, maxRows: maxRows ?? null }),
+    jobId?: string | null,
+  ) => invoke<StmtResult[]>("db_query_multi", { params, sql, maxRows: maxRows ?? null, jobId: jobId ?? null }),
 
   dbExecBatch: (
     params: {
@@ -236,8 +240,10 @@ export const api = {
   // The client owns `sessionId` (a UUID) and passes it to every follow-up call.
   dbTxBegin: (params: DbConnParams, sessionId: string) =>
     invoke<void>("db_tx_begin", { params, sessionId }),
-  dbTxExec: (sessionId: string, sql: string, maxRows?: number | null) =>
-    invoke<QueryResult>("db_tx_exec", { sessionId, sql, maxRows: maxRows ?? null }),
+  /** One statement on the pinned connection; stoppable like dbQueryMulti (a
+   *  Stop ends the statement only — the transaction stays open). */
+  dbTxExec: (sessionId: string, sql: string, maxRows?: number | null, jobId?: string | null) =>
+    invoke<StmtResult[]>("db_tx_exec", { sessionId, sql, maxRows: maxRows ?? null, jobId: jobId ?? null }),
   dbTxCommit: (sessionId: string) => invoke<void>("db_tx_commit", { sessionId }),
   dbTxRollback: (sessionId: string) => invoke<void>("db_tx_rollback", { sessionId }),
 

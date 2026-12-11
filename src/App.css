@@ -5576,6 +5576,10 @@ button.ghost.danger-btn:hover {
   color: var(--teal);
   flex: none;
 }
+.result-cancelled > svg,
+.summary-cancelled {
+  color: var(--warn);
+}
 .result-ok-title {
   font-size: 14px;
   font-weight: 600;

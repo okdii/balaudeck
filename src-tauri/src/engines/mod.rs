@@ -43,6 +43,26 @@ pub async fn query(
     }
 }
 
+/// `query`, stoppable through `ctl`: on cancel the engine's native cancel runs
+/// (Postgres CancelToken, SQL Server KILL <spid>, SQLite interrupt) and the
+/// result is `None`. Without a job it is plain `query`.
+pub async fn query_ctl(
+    p: &DbConnectParams,
+    sql: &str,
+    max_rows: Option<usize>,
+    ctl: Option<&JobCtl>,
+) -> Result<Option<QueryResult>, String> {
+    let Some(ctl) = ctl else {
+        return query(p, sql, max_rows).await.map(Some);
+    };
+    match p.engine.as_str() {
+        "postgres" => pg::query_ctl(p, sql, max_rows, ctl).await,
+        "sqlite" => sqlite::query_ctl(p, sql, max_rows, ctl).await,
+        "mssql" => mssql::query_ctl(p, sql, max_rows, ctl).await,
+        e => Err(format!("unsupported database engine: {e}")),
+    }
+}
+
 pub async fn list_databases(p: &DbConnectParams) -> Result<Vec<String>, String> {
     match p.engine.as_str() {
         "postgres" => pg::list_databases(p).await,
