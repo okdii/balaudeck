@@ -157,6 +157,11 @@ jobs:
           # Releases page when you actually want to cut a release.
           releaseDraft: true
           prerelease: false
+          # latest.json is written ONCE by the `updater-json` job below, not by
+          # each matrix job: three jobs downloading/merging/re-uploading the same
+          # asset raced, and v0.8.5's draft ended up with no latest.json at all
+          # (one job deleted it to replace it, another then hit "Not Found").
+          includeUpdaterJson: false
           args: ${{ matrix.args }}
 
       # tauri-action notarizes + staples the .app INSIDE the dmg, but not the dmg
@@ -193,6 +198,34 @@ jobs:
             src-tauri/target/release/bundle/
             src-tauri/target/universal-apple-darwin/release/bundle/
           if-no-files-found: ignore
+
+  # The desktop self-updater feed. Runs after EVERY desktop build has uploaded
+  # its signed bundles + .sig files, so there's exactly one writer. Fails (and
+  # leaves no latest.json) if any platform's signature is missing or for another
+  # version — publish nothing rather than a partial feed. The feed is only
+  # served once you publish the draft (the endpoint reads /releases/latest).
+  updater-json:
+    name: Updater feed (latest.json)
+    needs: release
+    if: github.ref_type == 'tag'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build and upload latest.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sigs"
+          gh release download "$TAG" --repo "${{ github.repository }}" --pattern '*.sig' --dir "$RUNNER_TEMP/sigs"
+          gh release view "$TAG" --repo "${{ github.repository }}" --json body --jq .body > "$RUNNER_TEMP/body.txt"
+          python3 scripts/latest-json.py "$TAG" "$RUNNER_TEMP/sigs" "$RUNNER_TEMP/body.txt" > "$RUNNER_TEMP/latest.json"
+          gh release upload "$TAG" "$RUNNER_TEMP/latest.json" --clobber --repo "${{ github.repository }}"
+          jq -r '"latest.json: \(.version) · \(.platforms | keys | join(", "))"' "$RUNNER_TEMP/latest.json"
 
   # Android: signed universal .apk for direct download / sideloading. Needs four
   # repo secrets (Settings -> Secrets and variables -> Actions):

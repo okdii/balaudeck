@@ -146,6 +146,7 @@ Every one of these shipped. None were caught by a human reading a log.
 | Store-build flag | **The store-update pill never worked on iOS or Play.** `BALAUDECK_STORE_BUILD` was only ever set by `mas-build.sh`, so `storeUpdateEnabled` was false and vite dead-code-eliminated the whole check — on the two platforms the feature was written for. |
 | Attached build == version | **macOS 0.3.4 went into review with the 0.3.3 binary.** deliver attaches "the newest VALID build" and the just-uploaded pkg was still processing. Every log line said success. `massubmit` now pins `app_version`/`build_number`; `appstatus` prints the attachment and flags a mismatch. |
 | Artifact freshness | `IPA_PATH`/`MAC_PKG`/`AAB_PATH` persist across releases. A failed export leaves the previous version there; fastlane uploads it without complaint. |
+| One `latest.json` writer | **v0.8.5's draft had no `latest.json`, so the desktop updater would never have offered it.** Every tauri-action matrix job downloaded, merged and re-uploaded `latest.json`; macOS and Windows raced, one deleted it to replace it and the other died on "Not Found". The matrix now runs with `includeUpdaterJson: false` and the `updater-json` job writes it once (`scripts/latest-json.py`), failing if any platform's `.sig` is missing or for another version. |
 | Version sources agree | Six files plus two Fastfile constants. Any one left behind ships a mislabelled build. |
 
 ## Verifying a build: two traps that produce false results
