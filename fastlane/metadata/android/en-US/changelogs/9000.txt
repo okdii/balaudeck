@@ -1,0 +1,6 @@
+• Support BalauDeck: optional Supporter, Monthly or Patron purchase, or a tip. Every feature stays free; supporters get a crown, 4 app icons and extra themes
+• Stop a running database query; it is cancelled on the server
+• Files you pick now work everywhere (SFTP/S3 upload, SQL import, HTTP bodies)
+• Android 17 local network permission
+• Redis passwords with @ : # connect; SQL Server queries past 30s
+• Security updates
