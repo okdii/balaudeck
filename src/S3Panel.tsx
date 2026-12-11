@@ -489,8 +489,15 @@ export function S3Panel({
 
   async function upload() {
     if (!params || !bucket || transfer) return;
-    const local = await open({ multiple: false });
-    if (!local || Array.isArray(local)) return;
+    const picked = await open({ multiple: false });
+    if (!picked || Array.isArray(picked)) return;
+    let local: string;
+    try {
+      local = await api.localPath(picked);
+    } catch (e) {
+      setError(String(e));
+      return;
+    }
     // Split on both separators so Windows paths (C:\…\file) yield just the name.
     const name = local.split(/[\\/]/).pop() || "upload";
     // Non-blocking: the transfer queue shows progress (and offers cancel);

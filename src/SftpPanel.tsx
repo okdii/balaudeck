@@ -576,7 +576,13 @@ export function SftpPanel({
     if (!sessionId) return;
     const sel = await open({ multiple: true });
     if (!sel) return;
-    const locals = Array.isArray(sel) ? sel : [sel];
+    let locals: string[];
+    try {
+      locals = await Promise.all((Array.isArray(sel) ? sel : [sel]).map((p) => api.localPath(p)));
+    } catch (e) {
+      setError(String(e));
+      return;
+    }
     if (locals.length === 0) return;
     const sid = sessionId;
     const dir = path;

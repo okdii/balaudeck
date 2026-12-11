@@ -1343,8 +1343,15 @@ export function DbPanel({
   }
 
   async function importSql(targetDb?: string) {
-    const path = await open({ multiple: false, filters: [{ name: "SQL", extensions: ["sql"] }] });
-    if (!path || typeof path !== "string") return;
+    const picked = await open({ multiple: false, filters: [{ name: "SQL", extensions: ["sql"] }] });
+    if (!picked || typeof picked !== "string") return;
+    let path: string;
+    try {
+      path = await api.localPath(picked);
+    } catch (e) {
+      setError(String(e));
+      return;
+    }
     setError("");
     setImp({
       id: crypto.randomUUID(),

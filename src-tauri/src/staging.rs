@@ -130,6 +130,62 @@ pub fn stage_cleanup(dir: String) -> Result<(), String> {
     Ok(())
 }
 
+/// A file the user picked, as a real local path. Android's picker returns a
+/// SAF `content://` URI (and iOS may return a security-scoped `file://` URL),
+/// which std::fs — and so SFTP/S3 upload, SQL import, spreadsheet import, HTTP
+/// file bodies — can't open. Those are copied into a fresh stage dir under
+/// their real name; plain paths come back unchanged. Stage dirs are swept at
+/// the next start (`sweep_stale`).
+#[tauri::command]
+pub async fn stage_picked<R: tauri::Runtime>(app: tauri::AppHandle<R>, path: String) -> Result<String, String> {
+    if !is_uri(&path) {
+        return Ok(path);
+    }
+    tauri::async_runtime::spawn_blocking(move || copy_uri(&app, &path))
+        .await
+        .map_err(|e| format!("copy picked file: {e}"))?
+}
+
+fn is_uri(p: &str) -> bool {
+    match p.find("://") {
+        Some(i) if i > 0 => p[..i].chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c)),
+        _ => false,
+    }
+}
+
+/// The file name for a URI: Android asks the content provider (the URI itself
+/// is an opaque id like `…/document/msf%3A1234`); otherwise the last segment.
+fn uri_file_name<R: tauri::Runtime>(app: &tauri::AppHandle<R>, uri: &str) -> String {
+    use tauri::Manager;
+    let from_provider = if cfg!(target_os = "android") { app.path().file_name(uri) } else { None };
+    let raw = from_provider.unwrap_or_else(|| {
+        let last = uri.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
+        percent_decode_pub(last).unwrap_or_else(|_| last.to_string())
+    });
+    // One plain name: no separators, nothing that climbs out of the stage dir.
+    let name: String = raw.chars().map(|c| if matches!(c, '/' | '\\' | ':' | '\0') { '_' } else { c }).collect();
+    let name = name.trim().trim_start_matches('.').to_string();
+    if name.is_empty() { "file".into() } else { name }
+}
+
+fn copy_uri<R: tauri::Runtime>(app: &tauri::AppHandle<R>, uri: &str) -> Result<String, String> {
+    use tauri_plugin_fs::{FilePath, FsExt, OpenOptions as FsOpen};
+    let fp: FilePath = uri.parse().map_err(|_| "bad file URI".to_string())?;
+    let mut opts = FsOpen::new();
+    opts.read(true);
+    let mut src = app.fs().open(fp.clone(), opts).map_err(|e| format!("open picked file: {e}"))?;
+    let dir = staging_root().join(Uuid::new_v4().to_string());
+    fs::create_dir_all(&dir).map_err(|e| format!("create staging dir: {e}"))?;
+    let dest = dir.join(uri_file_name(app, uri));
+    let res = fs::File::create(&dest)
+        .and_then(|mut out| std::io::copy(&mut src, &mut out))
+        .map_err(|e| format!("copy picked file: {e}"));
+    #[cfg(target_os = "ios")]
+    let _ = app.fs().stop_accessing_security_scoped_resource(fp);
+    res?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
 /// Remove stage dirs left behind by a crash or quit mid-upload. Called once
 /// at startup; best-effort.
 pub fn sweep_stale() {
@@ -145,6 +201,10 @@ mod tests {
         assert!(checked_rel("a/b.txt").is_ok());
         assert!(checked_rel("../x").is_err());
         assert!(checked_rel("/etc/passwd").is_err());
+        assert!(is_uri("content://com.android.providers.downloads.documents/document/msf%3A12"));
+        assert!(is_uri("file:///private/var/x.sql"));
+        assert!(!is_uri("/Users/me/x.sql"));
+        assert!(!is_uri("C:\\Users\\me\\x.sql"));
         assert!(checked_rel("a/../../x").is_err());
         assert!(checked_rel("").is_err());
     }

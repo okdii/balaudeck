@@ -175,7 +175,7 @@ export function ExternalImportModal({
             ? [{ name: "TablePlus Connections.plist", extensions: ["plist"] }]
             : undefined;
     const p = await open({ multiple: false, filters });
-    if (p && !Array.isArray(p)) await runScan(src, p);
+    if (p && !Array.isArray(p)) await runScan(src, await api.localPath(p));
   }
 
   function pickSource(src: Source) {

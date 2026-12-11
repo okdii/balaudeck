@@ -81,6 +81,11 @@ export const api = {
   /** Read a text file the user picked. Android's picker returns a SAF
    *  `content://` URI and iOS a security-scoped `file://` URL, which std::fs
    *  can't open — plugin-fs can. Plain desktop paths go through Rust. */
+  /** A picked file as a real local path: Android/iOS picker URIs are copied
+   *  into the staging dir under their real name (see staging.rs); desktop
+   *  paths pass through. Use before handing a picked file to a Rust command. */
+  localPath: (path: string) =>
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(path) ? invoke<string>("stage_picked", { path }) : Promise.resolve(path),
   readTextFile: (path: string) =>
     /^[a-z][a-z0-9+.-]*:\/\//i.test(path) ? fsReadTextFile(path) : invoke<string>("read_text_file", { path }),
 

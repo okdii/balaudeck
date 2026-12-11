@@ -152,7 +152,7 @@ function KvTable<T extends KV>({
                 className="ghost small api-file"
                 onClick={async () => {
                   const p = await open({ multiple: false });
-                  if (typeof p === "string") set(i, { value: p } as Partial<T>);
+                  if (typeof p === "string") set(i, { value: await api.localPath(p) } as Partial<T>);
                 }}
                 title={r.value}
               >
@@ -1121,7 +1121,7 @@ export function ApiPanel({
                 className="ghost"
                 onClick={async () => {
                   const p = await open({ multiple: false });
-                  if (typeof p === "string") update({ binaryPath: p });
+                  if (typeof p === "string") update({ binaryPath: await api.localPath(p) });
                 }}
               >
                 <Icon name="upload" size={14} /> {d.binaryPath ? d.binaryPath.split(/[\\/]/).pop() : "Choose file…"}

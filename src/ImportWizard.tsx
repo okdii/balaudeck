@@ -236,8 +236,11 @@ export function ImportWizard({
       filters: [{ name: "Data files", extensions: ["csv", "tsv", "txt", ...EXT_EXCEL] }],
     });
     if (!picked) return;
-    const paths = Array.isArray(picked) ? picked : [picked];
+    const pickedPaths = Array.isArray(picked) ? picked : [picked];
     setBusy(true);
+    // Picker URIs (Android/iOS) → local copies, so names and the Rust reader work.
+    const paths: string[] = [];
+    for (const p of pickedPaths) paths.push(await api.localPath(p).catch(() => p));
     const next: Workbook[] = [];
     const nextSel: Record<string, boolean> = {};
     for (const path of paths) {
