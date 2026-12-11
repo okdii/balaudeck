@@ -1,8 +1,11 @@
 # Vendored crates
 
-## mysql_async 0.37.0
+## mysql_async 0.37.1
 
-Copied from crates.io and patched (search for "BalauDeck patch"):
+Copied from crates.io (0.37.0, then upstream 0.37.1's only change applied:
+`src/queryable/stmt.rs` + the `arc-swap` dependency — it fixes a
+use-after-free in the prepared-statement column cache, blackbeam/mysql_async#406;
+0.37.0 is yanked) and patched (search for "BalauDeck patch"):
 
 - `src/conn/mod.rs`: the `sha256_password` authentication plugin. Upstream
   added it in blackbeam/mysql_async#397 (Aug 2026), not in a release yet.

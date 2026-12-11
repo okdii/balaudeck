@@ -35,6 +35,11 @@ fn pool_key(p: &DbConnectParams) -> String {
 }
 
 async fn get_pool(p: &DbConnectParams) -> Result<Pool, String> {
+    // The app installs ring as rustls' process provider at startup (lib.rs);
+    // a test process never runs that, and with both ring and aws-lc-rs in the
+    // build rustls can't pick one itself — so live tests would panic.
+    #[cfg(test)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
     let key = pool_key(p);
     if let Some(pool) = POOLS.lock().unwrap().get(&key) {
         return Ok(pool.clone());

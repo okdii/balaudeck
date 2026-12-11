@@ -35,6 +35,23 @@ mod tests {
         }
     }
 
+    // rusqlite 0.35+ rejects comment-only SQL; the editor splitter produces
+    // such chunks ("SELECT 1; -- note" -> ["SELECT 1", "-- note"]).
+    #[tokio::test]
+    async fn comment_only_chunk_is_noop() {
+        let path = format!("{}/balaudeck-comment-only.sqlite", std::env::temp_dir().display());
+        let _ = std::fs::remove_file(&path);
+        let p = params(&path);
+        for sql in ["-- note", "/* x */", "  "] {
+            let r = query(&p, sql, Some(10)).await.expect(sql);
+            assert!(r.columns.is_empty() && r.rows.is_empty() && r.rows_affected == 0);
+        }
+        let r = query(&p, "SELECT 1 AS a; -- trailing", Some(10)).await.expect("trailing comment");
+        assert_eq!(r.columns, vec!["a"]);
+        assert!(query(&p, "SELECT 1; SELECT 2", Some(10)).await.is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
     // cargo test --lib engines::sqlite -- --ignored --nocapture
     #[tokio::test]
     #[ignore]
@@ -192,7 +209,25 @@ pub async fn query(
     tokio::task::spawn_blocking(move || {
         let started = std::time::Instant::now();
         let conn = Connection::open(&path).map_err(|e| format!("open failed: {e}"))?;
-        let mut stmt = conn.prepare(&sql).map_err(|e| format!("query failed: {e}"))?;
+        // rusqlite 0.35+ rejects comment-only SQL (Error::Empty). The editor's
+        // statement splitter yields such chunks for e.g. "SELECT 1; -- note", so
+        // treat them as a no-op rather than failing the whole script.
+        let mut stmt = match conn.prepare(&sql) {
+            Ok(s) => s,
+            Err(rusqlite::Error::Empty) => {
+                return Ok(QueryResult {
+                    columns: vec![],
+                    binary_cols: vec![],
+                    rows: vec![],
+                    rows_affected: 0,
+                    elapsed_ms: started.elapsed().as_millis(),
+                    truncated: false,
+                    source_db: None,
+                    source_table: None,
+                })
+            }
+            Err(e) => return Err(format!("query failed: {e}")),
+        };
         let ncol = stmt.column_count();
 
         // No result columns => a DML/DDL statement; run it and report changes.
@@ -794,7 +829,6 @@ pub async fn transfer_streaming(
             let ncol = stmt.column_count();
             let collist = stmt
                 .column_names()
-                .iter()
                 .map(|c| crate::db::q_ident("sqlite", c))
                 .collect::<Vec<_>>()
                 .join(", ");

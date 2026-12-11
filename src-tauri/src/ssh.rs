@@ -897,8 +897,9 @@ async fn connect_inner(
                         return Err("the OpenSSH certificate has expired — ask your CA for a new one".into());
                     }
                 }
+                let hash = cert_sig_hash(&handle, &parsed).await;
                 handle
-                    .authenticate_openssh_cert(user, parsed, cert)
+                    .authenticate_openssh_cert(user, PrivateKeyWithHashAlg::new(parsed, hash), cert)
                     .await
                     .map_err(|e| format!("auth error: {e}"))?
             } else if matches!(parsed.algorithm(), ssh_key::Algorithm::Rsa { .. }) {
@@ -1018,6 +1019,23 @@ async fn connect_agent() -> Result<DynAgent, String> {
             .await
             .map_err(|e| format!("Windows OpenSSH agent: {e} — start the ssh-agent service"))?;
         Ok(a.dynamic())
+    }
+}
+
+/// Signature hash for OpenSSH certificate auth (russh 0.66 takes it with the
+/// key). RSA certs sign as rsa-sha2-*-cert-v01: use the server's advertised
+/// choice, else sha2-512 — OpenSSH 8.2+ rejects SHA-1 ssh-rsa. Other key types
+/// have a single signature algorithm.
+async fn cert_sig_hash(
+    handle: &client::Handle<ClientHandler>,
+    key: &russh::keys::PrivateKey,
+) -> Option<ssh_key::HashAlg> {
+    if !matches!(key.algorithm(), ssh_key::Algorithm::Rsa { .. }) {
+        return None;
+    }
+    match handle.best_supported_rsa_hash().await {
+        Ok(Some(h)) => h,
+        _ => Some(ssh_key::HashAlg::Sha512),
     }
 }
 
@@ -1436,7 +1454,11 @@ mod agent_tests {
             .await
             .unwrap();
         *src.lock().unwrap() = AgentSrc::Key(key.clone());
-        let r = h.authenticate_openssh_cert(p[2], key, cert).await.unwrap();
+        let hash = super::cert_sig_hash(&h, &key).await;
+        let r = h
+            .authenticate_openssh_cert(p[2], PrivateKeyWithHashAlg::new(key, hash), cert)
+            .await
+            .unwrap();
         assert!(r.success(), "cert auth failed: {r:?}");
         let mut ch = h.channel_open_session().await.unwrap();
         ch.agent_forward(false).await.unwrap();
