@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
+#[cfg(not(target_os = "android"))]
 const KEYCHAIN_SERVICE: &str = "com.okdii.balaudeck";
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -500,12 +501,13 @@ mod android_secrets {
     static LOCK: Mutex<()> = Mutex::new(());
     /// JavaVM captured at library-load time in [`JNI_OnLoad`]. Needed to reach
     /// the `SecretCrypto` Kotlin helper from any thread.
-    static JVM: OnceLock<jni::JavaVM> = OnceLock::new();
     /// `SecretCrypto` class, resolved + cached in [`JNI_OnLoad`]. A natively-
     /// attached thread's `FindClass` uses the system class loader and can't see
-    /// app classes, so we must resolve it here (app class-loader context) and
-    /// keep a global ref.
-    static CRYPTO_CLASS: OnceLock<jni::objects::GlobalRef> = OnceLock::new();
+    /// app classes, so we must resolve it there (app class-loader context) and
+    /// keep a global ref. The JavaVM itself is jni's process-wide singleton,
+    /// set by `JavaVM::from_raw` in [`JNI_OnLoad`].
+    static CRYPTO_CLASS: OnceLock<jni::objects::Global<jni::objects::JClass<'static>>> =
+        OnceLock::new();
 
     /// Header on the encrypted store. Legacy plaintext `secrets.json` files lack
     /// it and are migrated to the encrypted store on first read.
@@ -520,15 +522,14 @@ mod android_secrets {
         vm: *mut jni::sys::JavaVM,
         _reserved: *mut std::ffi::c_void,
     ) -> jni::sys::jint {
-        if let Ok(vm) = unsafe { jni::JavaVM::from_raw(vm) } {
-            if let Ok(mut env) = vm.get_env() {
-                if let Ok(class) = env.find_class("com/okdii/balaudeck/SecretCrypto") {
-                    if let Ok(g) = env.new_global_ref(class) {
-                        let _ = CRYPTO_CLASS.set(g);
-                    }
-                }
-            }
-            let _ = JVM.set(vm);
+        if !vm.is_null() {
+            // Safety: the JVM hands us its own valid JavaVM pointer.
+            let vm = unsafe { jni::JavaVM::from_raw(vm) };
+            let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                let class = env.find_class(jni::jni_str!("com/okdii/balaudeck/SecretCrypto"))?;
+                let _ = CRYPTO_CLASS.set(env.new_global_ref(class)?);
+                Ok(())
+            });
         }
         jni::sys::JNI_VERSION_1_6
     }
@@ -549,29 +550,26 @@ mod android_secrets {
     /// Invoke the hardware-backed `SecretCrypto` Kotlin helper over JNI.
     /// `method` is "encrypt" or "decrypt"; both take and return a `byte[]`.
     fn keystore(method: &str, input: &[u8]) -> Result<Vec<u8>, String> {
-        use jni::objects::{JByteArray, JObject, JValue};
-        let vm = JVM.get().ok_or("jni vm not initialized")?;
+        use jni::objects::{JByteArray, JValue};
         let class = CRYPTO_CLASS.get().ok_or("SecretCrypto class not found")?;
-        let mut env = vm
-            .attach_current_thread()
-            .map_err(|e| format!("jni attach: {e}"))?;
-        let arg = env
-            .byte_array_from_slice(input)
-            .map_err(|e| format!("jni arg: {e}"))?;
-        let arg_obj = unsafe { JObject::from_raw(arg.into_raw()) };
-        let res = env.call_static_method(class, method, "([B)[B", &[JValue::Object(&arg_obj)]);
-        // Clear any pending Java exception (e.g. a Cipher failure) so it can't
-        // abort the next JNI call made on this thread.
-        if env.exception_check().unwrap_or(false) {
-            let _ = env.exception_clear();
-        }
-        let out_obj = res
-            .map_err(|e| format!("jni {method}: {e}"))?
-            .l()
-            .map_err(|e| format!("jni ret: {e}"))?;
-        let out = unsafe { JByteArray::from_raw(out_obj.into_raw()) };
-        env.convert_byte_array(out)
-            .map_err(|e| format!("jni bytes: {e}"))
+        let vm = jni::JavaVM::singleton().map_err(|e| format!("jni vm: {e}"))?;
+        // attach_current_thread pushes a local frame for the closure and turns
+        // any pending Java exception (e.g. a Cipher failure) into an Err after
+        // clearing it, so it can't abort the next JNI call on this thread.
+        vm.attach_current_thread(|env| -> jni::errors::Result<Vec<u8>> {
+            let arg = env.byte_array_from_slice(input)?;
+            let out = env
+                .call_static_method(
+                    class,
+                    jni::strings::JNIString::new(method),
+                    jni::jni_sig!("([B)[B"),
+                    &[JValue::Object(&arg)],
+                )?
+                .l()?;
+            let out = env.cast_local::<JByteArray>(out)?;
+            env.convert_byte_array(&out)
+        })
+        .map_err(|e| format!("jni {method}: {e}"))
     }
 
     fn load() -> BTreeMap<String, String> {
@@ -580,10 +578,20 @@ mod android_secrets {
             if raw.len() > MAGIC.len() && &raw[..MAGIC.len()] == MAGIC {
                 // Undecryptable (e.g. Keystore key invalidated/reset) → start
                 // empty rather than crash; the user re-enters credentials.
-                return keystore("decrypt", &raw[MAGIC.len()..])
+                // The next write replaces secrets.bin, so first keep a copy of
+                // the unreadable file: if the cause was a bug (say a JNI
+                // regression) rather than a lost key, the secrets can still be
+                // recovered by a fixed build.
+                let map = keystore("decrypt", &raw[MAGIC.len()..])
                     .ok()
-                    .and_then(|p| serde_json::from_slice(&p).ok())
-                    .unwrap_or_default();
+                    .and_then(|p| serde_json::from_slice(&p).ok());
+                if map.is_none() {
+                    let bak = dir().join("secrets.bin.unreadable");
+                    if !bak.exists() {
+                        let _ = std::fs::write(&bak, &raw);
+                    }
+                }
+                return map.unwrap_or_default();
             }
         }
         // Legacy plaintext store: migrate into the encrypted store, then delete

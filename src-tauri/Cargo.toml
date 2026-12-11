@@ -134,7 +134,7 @@ tauri-plugin-deep-link = "2"
 # Android Keystore key via JNI to the SecretCrypto Kotlin helper. The JavaVM is
 # captured in JNI_OnLoad (see profiles.rs) — tao/wry don't define it.
 [target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
+jni = "0.22"
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 portable-pty = "0.9.0"

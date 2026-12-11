@@ -728,7 +728,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hmac",
- "jni 0.21.1",
+ "jni 0.22.4",
  "jsonwebtoken",
  "keyring-core",
  "md-5",
