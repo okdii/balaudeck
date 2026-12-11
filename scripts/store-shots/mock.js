@@ -273,6 +273,17 @@
         return { content: [{ type: "text", text: "Revenue over the last 7 days was **RM 184,320** from **1,912 paid orders**.\n\n- Best day: **Sat 14 Nov** — RM 36,410 (Black Friday preview)\n- Average order: **RM 96.40**, up 8% on the week before\n- Slowest day: Tue 10 Nov — RM 19,880\n\nWant me to break it down by category or save this as a query?" }], stopReason: "end_turn", usage: { inputTokens: 1600, outputTokens: 120 } };
       }
       case "store_latest_version": return null;
+      // In-app purchases (SupportModal) — sample store prices.
+      case "plugin:iap|products": return { products: [
+        { id: "com.okdii.balaudeck.supporter", title: "Supporter", description: "", price: "RM 19.90" },
+        { id: "com.okdii.balaudeck.patron", title: "Patron", description: "", price: "RM 44.90" },
+        { id: "com.okdii.balaudeck.monthly", title: "Monthly Supporter", description: "", price: "RM 8.99" },
+        { id: "com.okdii.balaudeck.tip.small", title: "Small tip", description: "", price: "RM 4.90" },
+        { id: "com.okdii.balaudeck.tip.medium", title: "Medium tip", description: "", price: "RM 9.90" },
+        { id: "com.okdii.balaudeck.tip.large", title: "Large tip", description: "", price: "RM 19.90" },
+      ] };
+      case "plugin:iap|entitlements": case "plugin:iap|restore": return { owned: window.__owned || [] };
+      case "plugin:iap|purchase": if (!a.consumable) (window.__owned = window.__owned || []).push(a.id); return { status: "purchased" };
       case "http_send":
       case "http_stream": {
         const body = JSON.stringify({ id: 100482, status: "paid", currency: "MYR", total: 129.9, placed_at: "2026-11-16T14:30:11Z",

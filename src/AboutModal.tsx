@@ -3,9 +3,10 @@ import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import licenseText from "../LICENSE?raw";
 import { Icon } from "./Icon";
-import { setSupporterTier, supporterPreview, useSupporter } from "./supporter";
+import { setPreviewTier, supporterPreview, useSupporter } from "./supporter";
 import { api } from "./api";
-import { check, relaunch, updaterEnabled, DESKTOP_PLATFORMS, type Update } from "./updater";
+import { check, relaunch, storeBuild, updaterEnabled, DESKTOP_PLATFORMS, type Update } from "./updater";
+import { SupportModal } from "./SupportModal";
 
 /** Self-update flow state for the About dialog. */
 type UpdatePhase =
@@ -38,6 +39,14 @@ export function AboutModal({
 }) {
   const [version, setVersion] = useState("");
   const supporter = useSupporter();
+  // Store builds sell supporter perks through the App Store / Google Play, and
+  // their rules forbid pointing to outside payment there, so: iOS/Android get
+  // "Support BalauDeck" (in-app purchase) and no GitHub Sponsors link; the Mac
+  // App Store build gets neither for now; direct desktop builds keep Sponsors.
+  const [platform, setPlatform] = useState("");
+  const [supportOpen, setSupportOpen] = useState(false);
+  const mobile = platform === "ios" || platform === "android";
+  const hideSponsor = mobile || (platform === "macos" && storeBuild) || platform === "";
   const [isDesktop, setIsDesktop] = useState(false);
   const [upd, setUpd] = useState<UpdatePhase>(
     initialUpdate
@@ -48,6 +57,7 @@ export function AboutModal({
 
   useEffect(() => {
     getVersion().then(setVersion).catch(() => {});
+    api.currentPlatform().then(setPlatform).catch(() => {});
     // The self-updater only applies to desktop direct-download builds.
     if (updaterEnabled) {
       api.currentPlatform().then((p) => setIsDesktop(DESKTOP_PLATFORMS.includes(p))).catch(() => {});
@@ -133,7 +143,7 @@ export function AboutModal({
               <button
                 className="ghost sm"
                 style={{ marginTop: 6 }}
-                onClick={() => setSupporterTier(supporter ? null : "supporter")}
+                onClick={() => setPreviewTier(supporter ? null : "supporter")}
               >
                 Test build: {supporter ? "turn supporter off" : "turn supporter on"}
               </button>
@@ -149,7 +159,7 @@ export function AboutModal({
         </p>
 
         <div className="about-links">
-          {LINKS.map((l) => (
+          {LINKS.filter((l) => !("sponsor" in l && l.sponsor && hideSponsor)).map((l) => (
             <a
               key={l.label}
               href={l.href}
@@ -163,6 +173,12 @@ export function AboutModal({
             </a>
           ))}
         </div>
+
+        {mobile && (
+          <button className="ghost sm about-support" onClick={() => setSupportOpen(true)}>
+            <Icon name="crown" size={14} /> {supporter ? "Thank you for your support!" : "Support BalauDeck"}
+          </button>
+        )}
 
         {showUpdater && (
           <div className="about-update">
@@ -210,6 +226,9 @@ export function AboutModal({
           <button onClick={onClose}>Close</button>
         </div>
       </div>
+      {supportOpen && mobile && (
+        <SupportModal platform={platform as "ios" | "android"} onClose={() => setSupportOpen(false)} />
+      )}
     </div>
   );
 }

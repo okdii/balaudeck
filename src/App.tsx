@@ -12,7 +12,7 @@ import { NotePane } from "./NotePane";
 import { ApiPanel } from "./ApiPanel";
 import { ApiConnEditor } from "./ApiConnEditor";
 import { Sidebar } from "./Sidebar";
-import { useSupporter } from "./supporter";
+import { refreshSupporter, useSupporter } from "./supporter";
 import { ProfileEditor } from "./ProfileEditor";
 import { SyncModal } from "./SyncModal";
 import { AboutModal } from "./AboutModal";
@@ -616,6 +616,10 @@ function App() {
       .then((p) => {
         const desktop = ["macos", "windows", "linux"].includes(p);
         setIsDesktop(desktop);
+        // Supporter perks follow the store purchase: re-read it on every
+        // launch (a refund turns them off; a purchase on another device of the
+        // same store account turns them on).
+        if (p === "ios" || p === "android") refreshSupporter();
         // Silently check GitHub for a newer release on launch (direct-download
         // desktop builds only — the updater plugin isn't registered on mobile,
         // and store builds compile it out). Never installs on its own; a hit

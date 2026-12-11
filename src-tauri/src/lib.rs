@@ -50,6 +50,7 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = builder
         .plugin(tauri_plugin_biometric::init())
+        .plugin(tauri_plugin_iap::init())
         .plugin(tauri_plugin_deep_link::init());
 
     // Desktop self-updater (direct .dmg/.msi builds). The Mac App Store / Play

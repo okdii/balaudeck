@@ -1,6 +1,6 @@
 [package]
 name = "balaudeck"
-version = "0.8.5"
+version = "0.8.7"
 description = "All-in-one SSH, SFTP, tunnel, and MySQL/MariaDB client built with Tauri 2."
 authors = ["Okdii Solutions"]
 license = "MIT"
@@ -131,6 +131,8 @@ dbus-secret-service-keyring-store = "1"
 
 # Biometric (Face ID / Touch ID) app lock is mobile-only.
 [target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+# In-app purchases (supporter tiers + tips): local plugin, StoreKit 2 / Play Billing.
+tauri-plugin-iap = { path = "plugins/tauri-plugin-iap" }
 tauri-plugin-biometric = "2.3.2"
 # Deep-link (custom URL scheme) — receives the Google OAuth redirect on mobile,
 # where the desktop loopback flow isn't usable.

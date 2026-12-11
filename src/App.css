@@ -6157,6 +6157,144 @@ button.ghost.danger-btn:hover {
 .about-links a:hover {
   text-decoration: underline;
 }
+/* Support BalauDeck (SupportModal.tsx) — in-app purchase sheet. */
+.support-modal {
+  width: 440px;
+  gap: 10px;
+}
+.support-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.support-head h3 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 17px;
+}
+.support-head h3 svg,
+.support-tier-name svg,
+.support-perks li > svg {
+  color: #d4991f;
+}
+.support-intro {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.support-perks {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+}
+.support-perks li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.support-icons {
+  display: inline-flex;
+  gap: 3px;
+}
+.support-icons img {
+  border-radius: 5px;
+}
+.support-tier {
+  border: 1.5px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+}
+.support-tier.owned {
+  border-color: rgba(212, 153, 31, 0.55);
+  background: rgba(224, 165, 38, 0.08);
+}
+.support-tier p {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.support-tier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.support-tier-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 14px;
+}
+.support-owned {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #b9820f;
+}
+:root[data-theme="dark"] .support-owned {
+  color: #f0c050;
+}
+.support-tips {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.support-tips > div {
+  display: flex;
+  gap: 6px;
+}
+.support-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.support-note.ok {
+  color: var(--teal-dark);
+  font-weight: 600;
+}
+.support-legal {
+  margin: -4px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--faint);
+}
+.support-legal a,
+.support-foot a {
+  color: var(--teal-dark);
+  cursor: pointer;
+  text-decoration: underline;
+}
+.support-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--faint);
+}
+.about-support {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.about-support svg {
+  color: #d4991f;
+}
 .about-links a.about-sponsor {
   color: #db61a2;
 }

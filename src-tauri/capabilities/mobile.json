@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/mobile-schema.json",
   "identifier": "mobile",
-  "description": "Mobile-only capabilities (biometric app lock)",
+  "description": "Mobile-only capabilities (biometric app lock, in-app purchases)",
   "platforms": ["iOS", "android"],
   "windows": ["main"],
-  "permissions": ["biometric:default"]
+  "permissions": ["biometric:default", "iap:default"]
 }

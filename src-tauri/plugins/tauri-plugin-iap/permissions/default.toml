@@ -1,0 +1,3 @@
+[default]
+description = "Query store products, buy, list owned purchases and restore them."
+permissions = ["allow-products", "allow-purchase", "allow-entitlements", "allow-restore"]
