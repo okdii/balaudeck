@@ -35,6 +35,10 @@ export default defineConfig(async () => ({
   build: {
     target: ["es2020", "safari15", "chrome100"],
   },
+  // pdf.js starts its worker as a module worker ({ type: "module" }).
+  worker: {
+    format: "es",
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //

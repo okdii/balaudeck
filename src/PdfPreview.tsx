@@ -35,8 +35,10 @@ export function PdfPreview({ data, name }: { data: string; name: string }) {
         // unpolyfilled (Safari 17.4+ / Chrome 119+), so PDF preview failed on
         // iOS 15-17.3 and macOS 12 WebKit. Legacy ships core-js polyfills.
         const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
-        // Vite's ?url import points the worker at the emitted asset file.
-        const worker = await import("pdfjs-dist/legacy/build/pdf.worker.min.mjs?url");
+        // ?worker&url makes Vite bundle the worker itself, so it's transpiled to
+        // build.target like the app. A plain ?url copied it verbatim, and its
+        // class static block (Safari 16.4+) broke PDF preview on iOS 15-16.3.
+        const worker = await import("pdfjs-dist/legacy/build/pdf.worker.mjs?worker&url");
         pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
         // pdf.js transfers (detaches) the buffer it's given — pass a copy so
         // the memoised bytes stay usable for a re-mount.
@@ -105,7 +107,8 @@ export function PdfPreview({ data, name }: { data: string; name: string }) {
         canvas.style.height = `${Math.floor(viewport.height / dpr)}px`;
         const ctx = canvas.getContext("2d");
         if (!ctx) return;
-        task = p.render({ canvasContext: ctx, viewport });
+        // pdf.js 5 takes the canvas itself (canvasContext is kept for older paths).
+        task = p.render({ canvas, canvasContext: ctx, viewport });
         await task.promise;
       } catch (e) {
         if (!cancelled) setError(String(e));
