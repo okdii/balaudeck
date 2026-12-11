@@ -21,8 +21,18 @@
 		<dict>
 			<key>CFBundleURLSchemes</key>
 			<array>
+				<string>com.googleusercontent.apps.1026513342801-83trko1c7lnkki7v7it8qdm8oaqcc22e</string>
+			</array>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).com.googleusercontent.apps.1026513342801-83trko1c7lnkki7v7it8qdm8oaqcc22e</string>
+		</dict>
+		<dict>
+			<key>CFBundleURLSchemes</key>
+			<array>
 				<string>com.googleusercontent.apps.1026513342801-cucie52e3460i1qc34bp34gpahd66vbd</string>
 			</array>
+			<key>CFBundleURLName</key>
+			<string>$(PRODUCT_BUNDLE_IDENTIFIER).com.googleusercontent.apps.1026513342801-cucie52e3460i1qc34bp34gpahd66vbd</string>
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
