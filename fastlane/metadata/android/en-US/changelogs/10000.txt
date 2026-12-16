@@ -1,0 +1,4 @@
+• Remote Desktop (RDP) to Windows, with touch trackpad mode, clipboard, SSH tunnel or RD Gateway
+• VNC screen sharing to a Mac or any VNC server
+• Drawing: an Excalidraw-compatible whiteboard with architecture icons, a request simulation and AI diagrams. Double-tap a shape to label it
+• Privacy mode covers Remote Desktop, VNC and Drawing

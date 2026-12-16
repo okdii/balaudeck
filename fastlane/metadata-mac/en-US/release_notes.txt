@@ -1,14 +1,7 @@
-• Support BalauDeck: an optional Supporter, Monthly Supporter or Patron purchase, or a tip. Every feature stays free; supporters get a crown, four alternate app icons and extra themes
-• Stop a running query: the Run button turns into Stop and cancels the query on the server (MySQL, MariaDB, PostgreSQL, SQL Server, SQLite)
-• New HTTP API client: collections, folders and environments next to your servers and databases. Send REST and GraphQL requests, or open WebSocket and Server-Sent Events streams
-• Auth built in: OAuth 2.0, JWT, Bearer, API key, Basic, or a login request. "Use as auth" turns a token call into the collection's auth
-• Path variables: {{id}} or :id in the URL is filled from Params
-• The Request tab shows the final URL, headers and payload as they were sent, with secrets masked
-• Import cURL or Postman, export as cURL, drag requests between folders, add response tests and run a whole collection
-• Proxy, mTLS and routing through an SSH connection, plus AI that explains failed requests
-• SFTP / FTP: a local files pane beside the server, plus folder sync (upload, download or both ways) with a reviewable plan
-• SSH agent forwarding and OpenSSH certificate login
-• Terminal: choose the font family
-• SQL import: optional pre-script; Cancel now stops an export stalled on the network
-• Redis passwords containing @, : or # now connect; SQL Server queries can run longer than 30 seconds and certificate errors are explained in plain words
-• Security updates for SSH certificate login and the MySQL driver
+• Remote Desktop (RDP): connect to Windows PCs and servers. Clipboard, sound, server cursor and auto-reconnect; route through an SSH connection or an RD Gateway; import .rdp files. Passwords stay in your Keychain and server certificates are pinned on first use
+• VNC: screen sharing to a Mac (Apple Remote Desktop sign-in) or any VNC server, with an optional SSH tunnel, view-only mode and clipboard
+• Drawing: a whiteboard beside your connections, compatible with Excalidraw. Shapes, arrows that stick to shapes and route around them, text, images and frames; import and export .excalidraw, PNG and SVG
+• Isometric icons for architecture diagrams, a request simulation that shows traffic moving through your servers (switch any of them off and see what breaks, and why), step-by-step stories, a Kubernetes cluster template, and AI that draws a diagram from a description
+• Privacy mode now also covers Remote Desktop, VNC, the connection launchers and Drawing
+• Support BalauDeck from the Mac App Store: an optional Supporter, Monthly Supporter or Patron purchase, or a tip. Every feature stays free
+• Tidier connection forms
