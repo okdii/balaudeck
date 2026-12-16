@@ -645,7 +645,7 @@ function App() {
         // Supporter perks follow the store purchase: re-read it on every
         // launch (a refund turns them off; a purchase on another device of the
         // same store account turns them on).
-        if (p === "ios" || p === "android") refreshSupporter();
+        if (p === "ios" || p === "android" || (p === "macos" && storeBuild)) refreshSupporter();
         // Silently check GitHub for a newer release on launch (direct-download
         // desktop builds only — the updater plugin isn't registered on mobile,
         // and store builds compile it out). Never installs on its own; a hit

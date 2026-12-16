@@ -77,7 +77,9 @@ platform :ios do
       edit = (app.get_edit_app_store_version(platform: plat) rescue nil)
       live = (app.get_live_app_store_version(platform: plat) rescue nil)
       build = (edit&.build&.version rescue nil)
-      mismatch = edit && build && build != edit.version_string ? "  ⚠️ BUILD MISMATCH" : ""
+      # The build number is the version, except a macOS re-upload (MAC_BUILD).
+      want = label == "macOS" && edit&.version_string == MAC_VERSION ? MAC_BUILD : edit&.version_string
+      mismatch = edit && build && build != want ? "  ⚠️ BUILD MISMATCH" : ""
       UI.message("#{label}: edit=#{edit&.version_string}/#{edit&.app_store_state || '-'} build=#{build || 'none'} | live=#{live&.version_string}/#{live&.app_store_state || '-'}#{mismatch}")
     end
   end
@@ -139,6 +141,11 @@ platform :ios do
 
   MAC_PKG = File.expand_path("../src-tauri/target/release/bundle/macos/BalauDeck.pkg", __dir__)
   MAC_VERSION = "0.9.0"
+  # CFBundleVersion of the MAS pkg (1–3 integers). Normally == MAC_VERSION; a
+  # second upload of the SAME version needs a new one: 0.9.0 build "0.9.0" was
+  # rejected, so 0.9.0 (with Mac in-app purchases) ships as build "9001".
+  # scripts/mas-build.sh reads it from here.
+  MAC_BUILD = "9001"
 
   desc "Upload the signed MAS .pkg to App Store Connect"
   lane :masupload do
@@ -202,7 +209,7 @@ platform :ios do
       app_identifier: APP_ID,
       platform: "osx",
       app_version: MAC_VERSION,
-      build_number: MAC_VERSION,
+      build_number: MAC_BUILD,
       metadata_path: File.expand_path("metadata-mac", __dir__),
       screenshots_path: File.expand_path("screenshots-mac", __dir__),
       skip_binary_upload: true,

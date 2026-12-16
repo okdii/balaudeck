@@ -69,7 +69,12 @@ export BALAUDECK_STORE_BUILD=1
 # Ad-hoc sign here ("-"): step 4 re-signs with the MAS cert anyway, and left to
 # itself tauri picks the FIRST codesigning identity in the login keychain — which
 # fails as "ambiguous" on a Mac holding two same-named Apple Development certs.
-npm run tauri -- build --bundles app --config '{"bundle":{"createUpdaterArtifacts":false,"macOS":{"signingIdentity":"-"}}}'
+# CFBundleVersion: fastlane/Fastfile MAC_BUILD (normally the version itself;
+# different only when the same version is uploaded a second time).
+MAS_BUILD_NUMBER="$(sed -n 's/^ *MAC_BUILD = "\(.*\)"/\1/p' fastlane/Fastfile | head -1)"
+[ -n "$MAS_BUILD_NUMBER" ] || { echo "ERROR: MAC_BUILD not found in fastlane/Fastfile"; exit 1; }
+echo "==> CFBundleVersion $MAS_BUILD_NUMBER"
+npm run tauri -- build --bundles app --config "{\"bundle\":{\"createUpdaterArtifacts\":false,\"macOS\":{\"signingIdentity\":\"-\",\"bundleVersion\":\"$MAS_BUILD_NUMBER\"}}}"
 
 APP="$OUT/$APP_NAME.app"
 [ -d "$APP" ] || { echo "ERROR: $APP not found"; exit 1; }

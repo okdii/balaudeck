@@ -14,3 +14,6 @@ BalauDeck is an all-in-one client for the servers you already run: SSH, SFTP and
 • Sync across devices: an encrypted, passphrase-protected bundle of your connections, moved by AirDrop or file, or synced through your own Google Drive. Only ciphertext leaves your device.
 
 Your connections and credentials stay on your device. Passwords and keys live in the system keychain. BalauDeck has no account, no tracking and no ads.
+
+Terms of Use (EULA): https://www.apple.com/legal/internet-services/itunes/dev/stdeula/
+Privacy Policy: https://okdii.com/balaudeck/privacy

@@ -1,3 +1,4 @@
+• Support BalauDeck: an optional Supporter, Monthly Supporter or Patron purchase, or a tip. Every feature stays free; supporters get a crown, four alternate app icons and extra themes
 • Stop a running query: the Run button turns into Stop and cancels the query on the server (MySQL, MariaDB, PostgreSQL, SQL Server, SQLite)
 • New HTTP API client: collections, folders and environments next to your servers and databases. Send REST and GraphQL requests, or open WebSocket and Server-Sent Events streams
 • Auth built in: OAuth 2.0, JWT, Bearer, API key, Basic, or a login request. "Use as auth" turns a token call into the collection's auth

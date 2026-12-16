@@ -37,7 +37,7 @@
       "icons/icon.ico"
     ],
     "macOS": {
-      "signingIdentity": "Apple Development: Muhamad hanafiah Yahya (82PCKVBHLM)",
+      "signingIdentity": "Developer ID Application: OKDII SOLUTIONS (LAKGQXBNH6)",
       "minimumSystemVersion": "12.0"
     }
   },

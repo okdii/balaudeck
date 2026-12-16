@@ -13,14 +13,16 @@ const PRIVACY_URL = "https://okdii.com/balaudeck/privacy";
 const APPLE_EULA_URL = "https://www.apple.com/legal/internet-services/itunes/dev/stdeula/";
 const MANAGE_SUBS_URL = {
   ios: "https://apps.apple.com/account/subscriptions",
+  macos: "https://apps.apple.com/account/subscriptions",
   android: "https://play.google.com/store/account/subscriptions?package=com.okdii.balaudeck",
 };
 
 /** "Support BalauDeck": supporter tiers + tips through the App Store / Google
- *  Play (iOS + Android). One-time purchases; everything in the app stays free —
+ *  Play (iOS, Android and the Mac App Store build). One-time purchases; everything in the app stays free —
  *  supporters only get cosmetic thank-yous (see supporter.ts). */
-export function SupportModal({ onClose, platform }: { onClose: () => void; platform: "ios" | "android" }) {
-  const storeName = platform === "ios" ? "App Store" : "Google Play";
+export function SupportModal({ onClose, platform }: { onClose: () => void; platform: "ios" | "android" | "macos" }) {
+  const apple = platform === "ios" || platform === "macos";
+  const storeName = apple ? "App Store" : "Google Play";
   const tier = useSupporter();
   const [products, setProducts] = useState<StoreProduct[] | null>(null);
   const [loadError, setLoadError] = useState("");
@@ -223,7 +225,7 @@ export function SupportModal({ onClose, platform }: { onClose: () => void; platf
             {busy === "restore" ? "Restoring…" : "Restore purchases"}
           </button>
           <span>
-            {platform === "ios" && (
+            {apple && (
               <>
                 <a onClick={() => openUrl(APPLE_EULA_URL).catch(() => {})}>Terms of Use</a> ·{" "}
               </>

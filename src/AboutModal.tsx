@@ -46,6 +46,8 @@ export function AboutModal({
   const [platform, setPlatform] = useState("");
   const [supportOpen, setSupportOpen] = useState(false);
   const mobile = platform === "ios" || platform === "android";
+  // In-app supporter purchases: iOS, Android and the Mac App Store build.
+  const iap = mobile || (platform === "macos" && storeBuild);
   const hideSponsor = mobile || (platform === "macos" && storeBuild) || platform === "";
   const [isDesktop, setIsDesktop] = useState(false);
   const [upd, setUpd] = useState<UpdatePhase>(
@@ -174,7 +176,7 @@ export function AboutModal({
           ))}
         </div>
 
-        {mobile && (
+        {iap && (
           <button className="ghost sm about-support" onClick={() => setSupportOpen(true)}>
             <Icon name="crown" size={14} /> {supporter ? "Thank you for your support!" : "Support BalauDeck"}
           </button>
@@ -226,8 +228,8 @@ export function AboutModal({
           <button onClick={onClose}>Close</button>
         </div>
       </div>
-      {supportOpen && mobile && (
-        <SupportModal platform={platform as "ios" | "android"} onClose={() => setSupportOpen(false)} />
+      {supportOpen && iap && (
+        <SupportModal platform={platform as "ios" | "android" | "macos"} onClose={() => setSupportOpen(false)} />
       )}
     </div>
   );

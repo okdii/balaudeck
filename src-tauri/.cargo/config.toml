@@ -1,0 +1,6 @@
+# macOS: match tauri.conf.json minimumSystemVersion. `tauri build`/`tauri dev`
+# already set this; plain `cargo test` did not, so the StoreKit Swift library
+# (tauri-plugin-iap) back-deployed to 11.0 and linked @rpath/libswift_Concurrency,
+# which the test binary can't find. An explicitly exported value still wins.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "12.0"

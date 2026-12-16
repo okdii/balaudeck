@@ -56,6 +56,10 @@ pub fn run() {
         .plugin(tauri_plugin_iap::init())
         .plugin(tauri_plugin_deep_link::init());
 
+    // Mac App Store build: same supporter tiers through StoreKit 2.
+    #[cfg(target_os = "macos")]
+    let builder = builder.plugin(tauri_plugin_iap::init());
+
     // Desktop self-updater (direct .dmg/.msi builds). The Mac App Store / Play
     // Store disallow self-updating, so the frontend never invokes it in store
     // builds (gated by BALAUDECK_STORE_BUILD at bundle time).

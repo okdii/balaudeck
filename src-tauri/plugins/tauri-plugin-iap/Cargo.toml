@@ -2,13 +2,15 @@
 name = "tauri-plugin-iap"
 version = "0.1.0"
 edition = "2021"
-description = "BalauDeck in-app purchases: StoreKit 2 (iOS) and Google Play Billing (Android)."
+description = "BalauDeck in-app purchases: StoreKit 2 (iOS, Mac App Store) and Google Play Billing (Android)."
 publish = false
 links = "tauri-plugin-iap"
 
 [build-dependencies]
 tauri-plugin = { version = "2", features = ["build"] }
+swift-rs = { version = "1.0.7", features = ["build"] }
 
 [dependencies]
 tauri = "2.13"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
