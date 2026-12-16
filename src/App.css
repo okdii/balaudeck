@@ -7200,6 +7200,7 @@ button.ghost.danger-btn:hover {
 [data-privacy="on"][data-pv-data="on"] .draw-step-text :is(h3, p, .draw-step-title, .draw-step-body),
 [data-privacy="on"][data-pv-data="on"] .draw-sim-summary,
 [data-privacy="on"][data-pv-data="on"] .draw-sim-problem,
+[data-privacy="on"][data-pv-data="on"] .draw-sim-fail span,
 [data-privacy="on"][data-pv-data="on"] .draw-sim-busy,
 [data-privacy="on"][data-pv-data="on"] .draw-ai textarea {
   filter: blur(var(--pv-blur));
@@ -7261,6 +7262,7 @@ button.ghost.danger-btn:hover {
 [data-privacy="on"] .draw-step-text :is(.draw-step-title, .draw-step-body):focus,
 [data-privacy="on"] .draw-sim-summary:hover,
 [data-privacy="on"] .draw-sim-problem:hover,
+[data-privacy="on"] .draw-sim-fail span:hover,
 [data-privacy="on"] .draw-sim-busy:hover,
 [data-privacy="on"] .draw-ai textarea:focus {
   filter: none;

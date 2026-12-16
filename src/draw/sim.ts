@@ -205,6 +205,10 @@ export interface ReqTrace {
   outcome?: Outcome;
   /** Where it failed. */
   failedAt?: string;
+  /** Why it failed, in plain words (shown in the failure log). */
+  error?: string;
+  /** The server that hit the failure (the log lists them per reason). */
+  via?: string;
   segs: Seg[];
   /** A background job (not a user request). */
   job?: boolean;
@@ -236,7 +240,7 @@ type Act =
   | { k: "acq" }
   | { k: "rel"; node: string }
   | { k: "job"; gen: () => Generator<Act, void, void> }
-  | { k: "end"; outcome: Outcome; failedAt?: string };
+  | { k: "end"; outcome: Outcome; failedAt?: string; error?: string; via?: string };
 
 interface Proc {
   gen: Generator<Act, void, void>;
@@ -406,6 +410,14 @@ export class LiveSim {
     const n = this.node(id);
     return !!n && n.up;
   }
+  /** A node's label for failure messages. */
+  private L(id: string) {
+    return this.node(id)?.label || "a node";
+  }
+  private dbName(id: string) {
+    const l = this.L(id);
+    return /data ?base|\bdb\b|sql|mongo|postgres|maria/i.test(l) ? l : `Database ${l}`;
+  }
   private near(id: string, r: SimRole) {
     return this.nbrs(id)
       .map((e) => this.node(e.to))
@@ -430,7 +442,13 @@ export class LiveSim {
     const pool = up.length ? up : cand;
     const d = up.length ? this.dUp : this.dAll;
     const best = Math.min(...pool.map((id) => d.get(id)!));
-    const ties = this.node(cur)?.role === "lb" ? pool : pool.filter((id) => d.get(id) === best);
+    // A load balancer spreads over every neighbour that leads on towards an
+    // app server (closer than itself), never sideways into a node whose only
+    // way back is through the balancer (monitoring, logging…): that was a
+    // dead end, counted as a failure with every node up.
+    const here = d.get(cur);
+    const onward = here === undefined ? pool : pool.filter((id) => d.get(id)! < here);
+    const ties = this.node(cur)?.role === "lb" ? (onward.length ? onward : pool) : pool.filter((id) => d.get(id) === best);
     const i = this.rr.get(cur) ?? 0;
     this.rr.set(cur, i + 1);
     return ties[i % ties.length];
@@ -458,7 +476,7 @@ export class LiveSim {
 
   private *emailJob(queue: string): Generator<Act, void, void> {
     const w = this.near(queue, "worker").find((n) => n.up);
-    if (!w) return yield { k: "end", outcome: "fail", failedAt: queue };
+    if (!w) return yield { k: "end", outcome: "fail", failedAt: queue, error: `${this.L(queue)} has no running worker for the background job.` };
     yield { k: "hop", to: w.id };
     yield { k: "acq" };
     yield { k: "work", ms: this.node(w.id)?.ms ?? 15 };
@@ -482,7 +500,12 @@ export class LiveSim {
       const nx = this.pick(cur, seen);
       if (!nx) {
         yield* this.back(path);
-        return yield { k: "end", outcome: "fail", failedAt: cur };
+        return yield {
+          k: "end",
+          outcome: "fail",
+          failedAt: cur,
+          error: `No route from ${this.L(cur)} to an app server: no arrow from it leads to one.`,
+        };
       }
       yield { k: "hop", to: nx };
       path.push(nx);
@@ -492,7 +515,15 @@ export class LiveSim {
       if (!n || !n.up) {
         yield { k: "work", ms: 1 };
         yield* this.back(path);
-        return yield { k: "end", outcome: "fail", failedAt: cur };
+        const prev = path[path.length - 2];
+        return yield {
+          k: "end",
+          outcome: "fail",
+          failedAt: cur,
+          error: `${this.L(cur)} is down or not ready; ${this.L(prev)} sent the request there${
+            this.node(prev)?.role === "lb" ? " because no healthy server was left" : ""
+          }.`,
+        };
       }
       if (n.role !== "app" && n.ms) yield { k: "work", ms: n.ms };
       if (n.role === "cdn" && this.rand() * 100 < this.s.edgeHit) {
@@ -506,7 +537,7 @@ export class LiveSim {
     if (!this.up(app)) {
       yield { k: "rel", node: app };
       yield* this.back(path);
-      return yield { k: "end", outcome: "fail", failedAt: app };
+      return yield { k: "end", outcome: "fail", failedAt: app, error: `${this.L(app)} went down while the request waited for a free worker.` };
     }
     yield { k: "work", ms: this.node(app)?.ms ?? 11 };
     let outcome: Outcome = "db";
@@ -520,10 +551,20 @@ export class LiveSim {
       hit = this.rand() * 100 < this.s.cacheHit;
     }
     const db = this.near(app, "db")[0];
+    let why = "";
+    let via: string | undefined;
     if (hit) outcome = "hit";
-    else if (db && !(yield* this.query(app, db.id))) failed = db.id;
+    else if (db && !(yield* this.query(app, db.id))) {
+      failed = db.id;
+      why = `${this.dbName(db.id)} is down: reads from the app fail${cache ? " on a cache miss" : ""}.`;
+      via = this.L(app);
+    }
     if (!failed && this.rand() * 100 < this.s.writes) {
-      if (db && !(yield* this.query(app, db.id))) failed = db.id;
+      if (db && !(yield* this.query(app, db.id))) {
+        failed = db.id;
+        why = `${this.dbName(db.id)} is down: writes from the app fail.`;
+        via = this.L(app);
+      }
       const q = this.near(app, "queue")[0];
       if (!failed && q && q.up) {
         yield { k: "hop", to: q.id };
@@ -535,7 +576,7 @@ export class LiveSim {
     }
     yield { k: "rel", node: app };
     yield* this.back(path);
-    yield failed ? { k: "end", outcome: "fail", failedAt: failed } : { k: "end", outcome };
+    yield failed ? { k: "end", outcome: "fail", failedAt: failed, error: why, via } : { k: "end", outcome };
   }
 
   private pool(id: string) {
@@ -613,6 +654,8 @@ export class LiveSim {
         case "end":
           p.tr.outcome = a.outcome;
           if (a.failedAt) p.tr.failedAt = a.failedAt;
+          if (a.error) p.tr.error = a.error;
+          if (a.via) p.tr.via = a.via;
           break;
       }
     }

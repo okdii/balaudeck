@@ -863,3 +863,33 @@
   font-variant-numeric: tabular-nums;
   font-weight: 600;
 }
+
+.draw-sim-faillog {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+.draw-sim-fail {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, #e03131 12%, transparent);
+  border-left: 3px solid #e03131;
+  font-size: 12px;
+  line-height: 1.35;
+}
+.draw-sim-fail > b {
+  color: #e03131;
+  flex: none;
+  min-width: 26px;
+}
+.draw-sim-fail small {
+  display: block;
+  opacity: 0.65;
+  font-size: 11px;
+  margin-top: 2px;
+}

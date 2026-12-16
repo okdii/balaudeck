@@ -124,6 +124,22 @@ export function SimPanel({ eng, version, onClose }: Props) {
   const pools = cur ? cur.poolStates() : [];
   const problems = cur?.problems.length ? cur.problems : null;
   const inFlight = cur ? cur.reqs.filter((r) => !r.job && r.end === Infinity).length : 0;
+  // Failure log: the run's (or, when looping, the recent) failures grouped by
+  // reason, most frequent first, with the request numbers that hit each.
+  const failLog = (() => {
+    const src = looping ? done.slice(-100) : done.slice(batchFrom.current);
+    const m = new Map<string, { ids: number[]; via: Set<string> }>();
+    for (const x of [...src, ...(cur?.jobs ?? [])]) {
+      if (x.outcome !== "fail") continue;
+      const why = x.error || "Failed (no reason recorded).";
+      const k = x.job ? `Background job: ${why}` : why;
+      const g = m.get(k) ?? { ids: [], via: new Set<string>() };
+      g.ids.push(x.id + 1);
+      if (x.via) g.via.add(x.via);
+      m.set(k, g);
+    }
+    return [...m.entries()].sort((a, b) => b[1].ids.length - a[1].ids.length);
+  })();
 
   return (
     <div className="draw-ui draw-sim" onPointerDown={(e) => e.stopPropagation()}>
@@ -319,6 +335,27 @@ export function SimPanel({ eng, version, onClose }: Props) {
             <span>{Math.round(maxT)} ms max</span>
             <span>{chart.length ? `#${chart[chart.length - 1].id + 1}` : ""}</span>
           </div>
+          {failLog.length > 0 && (
+            <>
+              <div className="draw-sim-label">Why requests failed{looping ? " (last 100)" : ""}</div>
+              <div className="draw-sim-faillog">
+                {failLog.map(([why, { ids, via }]) => (
+                  <div key={why} className="draw-sim-fail">
+                    <b>{ids.length}×</b>
+                    <span>
+                      {maskText(why)}
+                      {via.size > 0 && <small>from {maskText([...via].slice(0, 4).join(", ") + (via.size > 4 ? ` +${via.size - 4} more` : ""))}</small>}
+                      <small>
+                        {why.startsWith("Background job") ? "job" : "request"}
+                        {ids.length > 1 ? "s" : ""} #{ids.slice(0, 8).join(", #")}
+                        {ids.length > 8 ? ` … +${ids.length - 8}` : ""}
+                      </small>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
           <p className="draw-sim-note">Slowed down {player.current?.slow ?? 0}×. A model, not a measurement of real servers.</p>
         </>
       )}
