@@ -155,6 +155,11 @@ platform :ios do
       app_identifier: APP_ID,
       platform: "osx",
       pkg: MAC_PKG,
+      # Upload only. Without this, deliver renames the editable macOS version
+      # to MAC_VERSION, even one already WAITING_FOR_REVIEW: 0.10.0's upload
+      # relabelled the 0.9.0 review (build 9001) as "0.10.0". massubmit
+      # creates/aligns the version when it is time to submit.
+      skip_app_version_update: true,
       skip_screenshots: true,
       skip_metadata: true,
       skip_binary_upload: false,
