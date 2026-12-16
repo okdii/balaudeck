@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon, type IconName } from "./Icon";
 import { maskText } from "./privacy";
 
-export type PaletteGroup = "Connections" | "Open tabs" | "Notes" | "Actions";
+export type PaletteGroup = "Connections" | "Open tabs" | "Drawings" | "Notes" | "Actions";
 
 export interface PaletteItem {
   id: string;
@@ -19,7 +19,7 @@ export interface PaletteItem {
   run: () => void;
 }
 
-const GROUP_ORDER: PaletteGroup[] = ["Open tabs", "Connections", "Notes", "Actions"];
+const GROUP_ORDER: PaletteGroup[] = ["Open tabs", "Connections", "Drawings", "Notes", "Actions"];
 
 /**
  * Score `q` against `text`: a contiguous substring wins (earlier and at a word

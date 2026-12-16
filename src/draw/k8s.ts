@@ -1,0 +1,352 @@
+// Kubernetes in the drawing: a cluster template (control plane + VIP, worker
+// nodes holding pods, a Service in front) and a small controller that keeps
+// it honest while you play with it:
+//  - a worker node taken Down: its pods go "Unknown" and, if the control
+//    plane still has quorum, replacements are scheduled on the live nodes;
+//  - the node comes back: its stale pods are cleaned up (no rebalancing);
+//  - control plane quorum lost: nothing is rescheduled;
+//  - the VIP follows the first live control plane node;
+//  - the Service keeps `replicas` pods; requests go only to Running pods.
+// Everything is ordinary drawing elements tagged with customData.k8s.
+
+import type { BinaryFiles, DrawElement, ImageElement, ItemStyle, LinearElement, TextElement } from "./types";
+import { isoFile, isoNode } from "./iso";
+import { mutate, newImage, newLinear, newShape, newText } from "./scene";
+import { randomId } from "./util";
+
+export type K8sRole = "cp" | "vip" | "vipLink" | "node" | "svc" | "pod";
+export type PodPhase = "Running" | "Creating" | "Unknown";
+
+export interface K8sData {
+  role: K8sRole;
+  /** Service selector / pod label. */
+  app?: string;
+  /** Service: desired pods. */
+  replicas?: number;
+  /** Service: last rollout restart (ms); pods older than this get replaced. */
+  restartAt?: number;
+  /** Pod: the worker node element it runs on, and its slot there. */
+  node?: string;
+  slot?: number;
+  phase?: PodPhase;
+  /** When the pod entered its phase (ms, wall clock). */
+  since?: number;
+}
+
+export const k8sOf = (el: DrawElement): K8sData | undefined => {
+  const d = el.customData?.k8s as K8sData | undefined;
+  return d && typeof d === "object" && typeof d.role === "string" ? d : undefined;
+};
+const isUp = (el: DrawElement) => (el.customData?.sim as { up?: boolean } | undefined)?.up !== false;
+
+export const POD_COLOR = "#326ce5";
+const POD_W = 50;
+const CREATE_MS = 1600;
+const NODE_TITLE = 34;
+const SLOT_W = 100,
+  SLOT_H = 86;
+
+/** Top-left of pod slot `i` inside a node box (2 per row). */
+function slotPos(node: DrawElement, i: number): [number, number] {
+  const cols = Math.max(1, Math.floor((node.width - 16) / SLOT_W));
+  const c = i % cols,
+    r = Math.floor(i / cols);
+  const pad = (node.width - cols * SLOT_W) / 2;
+  return [node.x + pad + c * SLOT_W + (SLOT_W - POD_W) / 2, node.y + NODE_TITLE + r * SLOT_H];
+}
+
+const podName = (app: string) =>
+  `${app}-${Array.from({ length: 5 }, () => "bcdfghjklmnpqrstvwxz2456789"[Math.floor(Math.random() * 27)]).join("")}`;
+
+/** A pod picture with its name under it, grouped. */
+export function makePod(app: string, node: DrawElement, slot: number, phase: PodPhase, now: number, style: ItemStyle): { elements: DrawElement[]; files: BinaryFiles } {
+  const { w, h, ...file } = isoFile("pod", POD_COLOR);
+  const ph = (h / w) * POD_W;
+  const [x, y] = slotPos(node, slot);
+  const gid = randomId();
+  const base: ItemStyle = { ...style, roughness: 0, opacity: 100, strokeStyle: "solid", fillStyle: "solid" };
+  const img: ImageElement = {
+    ...newImage(x, y, POD_W, ph, file.id, base),
+    groupIds: [gid],
+    customData: { iso: { kind: "pod", color: POD_COLOR }, k8s: { role: "pod", app, node: node.id, slot, phase, since: now } satisfies K8sData },
+  };
+  const t = newText(0, 0, podName(app), { ...base, fontFamily: 6, fontSize: 11, strokeColor: "#1e1e1e", textAlign: "center" });
+  const label: TextElement = { ...t, x: x + POD_W / 2 - t.width / 2, y: y + ph + 2, groupIds: [gid] };
+  return { elements: [img, label], files: { [file.id]: file } };
+}
+
+function arrow(a: DrawElement, b: DrawElement, style: ItemStyle, extra: Partial<LinearElement> = {}): LinearElement {
+  const ax = a.x + a.width / 2,
+    ay = a.y + a.height / 2,
+    bx = b.x + b.width / 2,
+    by = b.y + b.height / 2;
+  const el: LinearElement = {
+    ...newLinear("arrow", ax, ay, { ...style, roughness: 0, strokeWidth: 2, strokeStyle: "solid", roundness: "sharp", arrowType: "sharp" }),
+    points: [
+      [0, 0],
+      [bx - ax, by - ay],
+    ],
+    width: Math.abs(bx - ax),
+    height: Math.abs(by - ay),
+    startBinding: { elementId: a.id, focus: 0, gap: 6, fixedPoint: [0.5, 0.5] },
+    endBinding: { elementId: b.id, focus: 0, gap: 6, fixedPoint: [0.5, 0.5] },
+    startArrowhead: null,
+    endArrowhead: "arrow",
+    ...extra,
+  };
+  a.boundElements = [...(a.boundElements ?? []), { id: el.id, type: "arrow" }];
+  b.boundElements = [...(b.boundElements ?? []), { id: el.id, type: "arrow" }];
+  return el;
+}
+
+function tag<T extends DrawElement>(el: T, k8s: K8sData, sim?: Record<string, unknown>): T {
+  el.customData = { ...(el.customData ?? {}), k8s, ...(sim ? { sim } : {}) };
+  return el;
+}
+
+/**
+ * The cluster template, laid out from (x, y): users → ingress → Service →
+ * pods on 3 worker nodes, MySQL behind the Service, and the control plane
+ * (3 nodes behind a VIP) on top.
+ */
+export function k8sCluster(x: number, y: number, style: ItemStyle, now = Date.now()): { elements: DrawElement[]; files: BinaryFiles } {
+  const files: BinaryFiles = {};
+  const out: DrawElement[] = [];
+  const node = (kind: Parameters<typeof isoNode>[0], label: string, cx: number, top: number) => {
+    const r = isoNode(kind, label, cx, top, style);
+    Object.assign(files, r.files);
+    out.push(...r.elements);
+    return r.node;
+  };
+  const base: ItemStyle = { ...style, roughness: 0, opacity: 100, strokeStyle: "solid", fillStyle: "solid", fontFamily: 6 };
+
+  const title = newText(0, 0, "Kubernetes cluster", { ...base, fontSize: 28, textAlign: "left" });
+  out.push({ ...title, x, y });
+
+  // Control plane row.
+  const cpY = y + 70;
+  const vip = tag(node("lb", "Control plane VIP", x + 520, cpY), { role: "vip" }, { role: "none" });
+  const cps = [0, 1, 2].map((i) => tag(node("k8s", `Control plane ${i + 1}`, x + 760 + i * 200, cpY), { role: "cp" }));
+  out.push(tag(arrow(vip, cps[0], style, { strokeStyle: "dashed", elbowed: true }), { role: "vipLink" }));
+
+  // Worker nodes with their pods.
+  const nY = cpY + 210;
+  const nodes = [0, 1, 2].map((i) => {
+    const r = newShape("rectangle", x + 520 + i * 300, nY, { ...base, strokeColor: "#326ce5", backgroundColor: "#e7f0ff", strokeWidth: 2, roundness: "round" });
+    const box = tag({ ...r, width: 260, height: NODE_TITLE + SLOT_H * 2 + 6 }, { role: "node" }) as DrawElement;
+    const gid = randomId();
+    box.groupIds = [gid];
+    const t = newText(0, 0, `Worker node ${i + 1}`, { ...base, fontSize: 15, strokeColor: "#1c3d8f", textAlign: "left" });
+    out.push(box, { ...t, x: box.x + 12, y: box.y + 9, groupIds: [gid] });
+    return box;
+  });
+  for (let i = 0; i < 6; i++) {
+    const n = nodes[i % 3];
+    const p = makePod("web", n, Math.floor(i / 3), "Running", now - CREATE_MS, style);
+    Object.assign(files, p.files);
+    out.push(...p.elements);
+  }
+
+  // Traffic path.
+  const midY = nY + 70;
+  const user = node("user", "Users", x + 30, midY);
+  const ing = node("ingress", "Ingress", x + 190, midY);
+  const svc = tag(node("svc", "Service: web", x + 370, midY), { role: "svc", app: "web", replicas: 6 });
+  const db = node("database", "MySQL", x + 820, nY + NODE_TITLE + SLOT_H * 2 + 70);
+  out.push(arrow(user, ing, style), arrow(ing, svc, style), arrow(svc, db, style, { elbowed: true }));
+  return { elements: out, files };
+}
+
+// ---------------------------------------------------------------- controller
+
+export interface K8sStatus {
+  /** Control plane nodes up / total (0 total = no control plane drawn). */
+  cpUp: number;
+  cpTotal: number;
+  quorum: boolean;
+  /** Pods wanted but nowhere to run. */
+  unscheduled: number;
+}
+
+export interface K8sChange {
+  /** Elements replaced or added (whole elements). */
+  put: DrawElement[];
+  /** Element ids to delete. */
+  remove: Set<string>;
+  files: BinaryFiles;
+  /** VIP arrow → control plane element it should point at. */
+  vip?: { arrow: string; target: string };
+}
+
+export function k8sStatus(els: readonly DrawElement[]): K8sStatus | null {
+  let any = false;
+  let cpUp = 0,
+    cpTotal = 0;
+  for (const e of els) {
+    if (e.isDeleted) continue;
+    const d = k8sOf(e);
+    if (!d) continue;
+    any = true;
+    if (d.role === "cp") {
+      cpTotal++;
+      if (isUp(e)) cpUp++;
+    }
+  }
+  if (!any) return null;
+  return { cpUp, cpTotal, quorum: cpTotal === 0 || cpUp > cpTotal / 2, unscheduled: 0 };
+}
+
+/** One controller pass: what to change so the cluster matches its rules. Null when nothing to do. */
+export function reconcile(els: readonly DrawElement[], now: number, style: ItemStyle): (K8sChange & { status: K8sStatus }) | null {
+  const status = k8sStatus(els);
+  if (!status) return null;
+  const live = els.filter((e) => !e.isDeleted);
+  const byId = new Map(live.map((e) => [e.id, e]));
+  const nodes = live.filter((e) => k8sOf(e)?.role === "node");
+  const pods = live.filter((e) => k8sOf(e)?.role === "pod");
+  const svcs = live.filter((e) => k8sOf(e)?.role === "svc");
+  const put = new Map<string, DrawElement>();
+  const remove = new Set<string>();
+  const files: BinaryFiles = {};
+  const groupOf = (el: DrawElement) => {
+    const g = el.groupIds[el.groupIds.length - 1];
+    return g ? live.filter((m) => m.groupIds.includes(g)) : [el];
+  };
+  const kill = (pod: DrawElement) => groupOf(pod).forEach((m) => remove.add(m.id));
+  const setPhase = (pod: DrawElement, phase: PodPhase) => {
+    const d = k8sOf(pod)!;
+    put.set(pod.id, mutate(pod, { customData: { ...pod.customData, k8s: { ...d, phase, since: now } } }));
+  };
+
+  // Pods follow their node.
+  for (const p of pods) {
+    const d = k8sOf(p)!;
+    const n = d.node ? byId.get(d.node) : undefined;
+    if (!n || k8sOf(n)?.role !== "node") {
+      kill(p);
+      continue;
+    }
+    const nodeUp = isUp(n);
+    if (!nodeUp && d.phase !== "Unknown") setPhase(p, "Unknown");
+    else if (nodeUp && d.phase === "Unknown" && status.quorum) kill(p); // node rejoined: stale pod cleaned up
+    else if (nodeUp && d.phase === "Creating" && now - (d.since ?? 0) >= CREATE_MS) setPhase(p, "Running");
+  }
+
+  // Services keep their replica count (needs a working control plane).
+  if (status.quorum) {
+    for (const s of svcs) {
+      const d = k8sOf(s)!;
+      if (!d.app) continue;
+      const want = Math.max(0, Math.min(40, d.replicas ?? 0));
+      const mine = pods.filter((p) => k8sOf(p)!.app === d.app && !remove.has(p.id));
+      const active = mine.filter((p) => {
+        const ph = (put.get(p.id) && k8sOf(put.get(p.id)!)!.phase) || k8sOf(p)!.phase;
+        return ph !== "Unknown";
+      });
+      const phaseOf = (p: DrawElement) => k8sOf(put.get(p.id) ?? p)!.phase;
+      // Rollout restart: pods started before the restart are replaced one at a
+      // time (one extra pod first, then one old pod goes), so the service never
+      // drops below its replicas and the new pods land on the emptiest nodes.
+      const old = d.restartAt ? active.filter((p) => (k8sOf(p)!.since ?? 0) < d.restartAt! && phaseOf(p) === "Running") : [];
+      const creating = active.filter((p) => phaseOf(p) === "Creating").length;
+      let missing = want - active.length;
+      if (old.length && want > 0) {
+        if (creating) missing = Math.max(0, missing);
+        else if (active.length > want) {
+          // A replacement is up: retire one old pod, from the busiest node.
+          // From the busiest node; on a tie, the one that just got the new pod.
+          const load = (id?: string) => active.filter((p) => k8sOf(p)!.node === id).length;
+          const fresh = (id?: string) => active.filter((p) => k8sOf(p)!.node === id && (k8sOf(p)!.since ?? 0) >= d.restartAt!).length;
+          const victim = [...old].sort((a, b) => load(k8sOf(b)!.node) - load(k8sOf(a)!.node) || fresh(k8sOf(b)!.node) - fresh(k8sOf(a)!.node))[0];
+          kill(victim);
+          missing = 0;
+        } else missing = want - active.length + 1;
+      } else if (active.length > want) {
+        // Scale down: newest first.
+        const extra = [...active].sort((a, b) => (k8sOf(b)!.since ?? 0) - (k8sOf(a)!.since ?? 0)).slice(0, active.length - want);
+        extra.forEach(kill);
+      }
+      const upNodes = nodes.filter(isUp);
+      while (missing > 0) {
+        if (!upNodes.length) {
+          status.unscheduled += missing;
+          break;
+        }
+        // Least loaded node, then its first free slot.
+        const load = (n: DrawElement) =>
+          pods.filter((p) => k8sOf(p)!.node === n.id && !remove.has(p.id)).length + [...put.values()].filter((p) => !byId.has(p.id) && k8sOf(p)?.role === "pod" && k8sOf(p)!.node === n.id).length;
+        // Ties go to the node still holding pods a rollout will retire, so the swap stays even.
+        const oldOn = (n: DrawElement) => old.filter((p) => k8sOf(p)!.node === n.id && !remove.has(p.id)).length;
+        const target = [...upNodes].sort((a, b) => load(a) - load(b) || oldOn(b) - oldOn(a) || a.x - b.x)[0];
+        const used = new Set(
+          [...pods.filter((p) => !remove.has(p.id)), ...[...put.values()].filter((p) => !byId.has(p.id))]
+            .filter((p) => k8sOf(p)?.role === "pod" && k8sOf(p)!.node === target.id)
+            .map((p) => k8sOf(p)!.slot ?? 0),
+        );
+        let slot = 0;
+        while (used.has(slot)) slot++;
+        const made = makePod(d.app, target, slot, "Creating", now, style);
+        Object.assign(files, made.files);
+        for (const m of made.elements) put.set(m.id, m);
+        missing--;
+      }
+    }
+  } else {
+    for (const s of svcs) {
+      const d = k8sOf(s)!;
+      const active = pods.filter((p) => k8sOf(p)!.app === d.app && k8sOf(p)!.phase !== "Unknown" && isUp(byId.get(k8sOf(p)!.node ?? "") ?? p)).length;
+      status.unscheduled += Math.max(0, (d.replicas ?? 0) - active);
+    }
+  }
+
+  // Node boxes grow to fit their pods.
+  const all = [...pods.filter((p) => !remove.has(p.id)), ...[...put.values()].filter((p) => !byId.has(p.id) && k8sOf(p)?.role === "pod")];
+  for (const n of nodes) {
+    const slots = all.filter((p) => k8sOf(p)!.node === n.id).map((p) => k8sOf(p)!.slot ?? 0);
+    if (!slots.length) continue;
+    const cols = Math.max(1, Math.floor((n.width - 16) / SLOT_W));
+    const need = NODE_TITLE + (Math.floor(Math.max(...slots) / cols) + 1) * SLOT_H + 6;
+    if (n.height < need - 0.5) put.set(n.id, mutate(n, { height: need }));
+  }
+
+  // VIP follows the first live control plane node.
+  let vip: K8sChange["vip"];
+  const cps = live.filter((e) => k8sOf(e)?.role === "cp").sort((a, b) => a.x - b.x || a.y - b.y);
+  const holder = cps.find(isUp);
+  const link = live.find((e) => k8sOf(e)?.role === "vipLink") as LinearElement | undefined;
+  if (link && holder && link.endBinding?.elementId !== holder.id) vip = { arrow: link.id, target: holder.id };
+
+  for (const id of remove) put.delete(id);
+  if (!put.size && !remove.size && !vip) return { put: [], remove, files, status };
+  return { put: [...put.values()], remove, files, vip, status };
+}
+
+/** Pods that aren't serving (drawn faded) and their phase, for badges. */
+/** Service: pods still waiting to be replaced by a rollout restart. */
+export function rolloutLeft(els: readonly DrawElement[], svc: DrawElement): number {
+  const d = k8sOf(svc);
+  if (d?.role !== "svc" || !d.restartAt) return 0;
+  return els.filter((e) => {
+    const p = k8sOf(e);
+    return !e.isDeleted && p?.role === "pod" && p.app === d.app && p.phase === "Running" && (p.since ?? 0) < d.restartAt!;
+  }).length;
+}
+
+export function podStates(els: readonly DrawElement[]): Map<string, PodPhase> {
+  const out = new Map<string, PodPhase>();
+  for (const e of els) {
+    if (e.isDeleted) continue;
+    const d = k8sOf(e);
+    if (d?.role === "pod" && d.phase && d.phase !== "Running") out.set(e.id, d.phase);
+  }
+  return out;
+}
+
+/** Is this pod able to take requests right now? */
+export function podServing(el: DrawElement, byId: (id: string) => DrawElement | undefined): boolean {
+  const d = k8sOf(el);
+  if (d?.role !== "pod") return true;
+  if (d.phase && d.phase !== "Running") return false;
+  const n = d.node ? byId(d.node) : undefined;
+  return !!n && isUp(n);
+}

@@ -59,6 +59,7 @@ const GLYPH: Record<ConnKind, IconName> = {
   api: "api",
   rdp: "monitor",
   vnc: "screenShare",
+  drawing: "draw",
 };
 
 const NEW_TYPES: {
@@ -77,7 +78,22 @@ const NEW_TYPES: {
   { kind: "api", label: "HTTP API" },
   { kind: "rdp", label: "Remote Desktop" },
   { kind: "vnc", label: "VNC" },
+  { kind: "drawing", label: "Drawing" },
 ];
+
+/** Live (not deleted) elements in a stored drawing scene. */
+function drawingCount(scene: unknown): number {
+  const els = (scene as { elements?: { isDeleted?: boolean }[] } | null)?.elements;
+  return Array.isArray(els) ? els.filter((e) => !e?.isDeleted).length : 0;
+}
+
+/** "14:05" today, "3 Mar" this year, else "3 Mar 2025". */
+function shortDate(ms: number): string {
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return d.toLocaleDateString([], { day: "numeric", month: "short", ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) });
+}
 
 /** Requests in a saved API collection tree (folders recursed). */
 function countRequests(items: unknown): number {
@@ -335,6 +351,18 @@ export function Sidebar(props: Props) {
         glyph: GLYPH.api,
         folderId: c.folder_id ?? null,
         tags: c.tags ?? [],
+      };
+    }),
+    ...(store.drawings ?? []).map((d) => {
+      const n = drawingCount(d.scene);
+      return {
+        id: d.id,
+        kind: "drawing" as ConnKind,
+        name: d.name || "Untitled drawing",
+        sub: `${n} element${n === 1 ? "" : "s"}${d.updated_at ? ` · ${shortDate(d.updated_at)}` : ""}`,
+        glyph: GLYPH.drawing,
+        folderId: d.folder_id ?? null,
+        tags: d.tags ?? [],
       };
     }),
   ];

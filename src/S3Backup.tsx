@@ -201,7 +201,7 @@ export function S3BackupBody({
             `Restored ${b.name}: ${s.ssh} SSH · ${s.db} DB · ${s.sftp} SFTP · ${s.tunnel} tunnel · ` +
               (s.rdp ? `${s.rdp} Remote Desktop · ` : "") +
               (s.vnc ? `${s.vnc} VNC · ` : "") +
-              `${s.folders} folders · ${s.queries} queries · ${s.notes} notes · ${s.secrets} secrets.`,
+              `${s.folders} folders · ${s.queries} queries · ${s.notes} notes · ${s.drawings ? `${s.drawings} drawings · ` : ""}${s.secrets} secrets.`,
           );
         } catch (e) {
           setError(String(e));

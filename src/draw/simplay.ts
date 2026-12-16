@@ -1,0 +1,193 @@
+// Drives a live simulation from the animation clock and paints it on the
+// engine's animation layer: envelopes moving along arrows, waiting at busy
+// nodes, and "busy/capacity" badges.
+
+import type { DrawEngine } from "./engine";
+import type { Point } from "./util";
+import { elementBounds } from "./geometry";
+import { darkCompensate } from "./iso";
+import type { LiveSim, ReqTrace, Seg } from "./sim";
+
+export const OUTCOME_COLOR = { going: "#ffd43b", hit: "#38d9a9", edge: "#38d9a9", db: "#ffa94d", fail: "#ff6b6b", job: "#b197fc" } as const;
+
+function along(pts: Point[], k: number): Point {
+  if (pts.length < 2) return pts[0] ?? [0, 0];
+  const seg: number[] = [];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    seg.push(d);
+    total += d;
+  }
+  let want = Math.max(0, Math.min(1, k)) * total;
+  for (let i = 0; i < seg.length; i++) {
+    if (want <= seg[i] || i === seg.length - 1) {
+      const f = seg[i] ? Math.min(1, want / seg[i]) : 0;
+      return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * f, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * f];
+    }
+    want -= seg[i];
+  }
+  return pts[pts.length - 1];
+}
+
+export class SimPlayer {
+  /** Wall-clock ms per simulated ms. */
+  private slowBy = 40;
+  private startWall = 0;
+  private pausedAt: number | null = null;
+  private running = false;
+  onFrame: (t: number) => void = () => {};
+
+  constructor(
+    private eng: DrawEngine,
+    public sim: LiveSim,
+  ) {}
+
+  get slow() {
+    return this.slowBy;
+  }
+  /** Change speed without jumping in simulated time. */
+  setSlow(v: number) {
+    const t = this.now();
+    this.slowBy = v;
+    this.startWall = (this.pausedAt ?? performance.now()) - t * v;
+  }
+
+  start() {
+    this.startWall = performance.now() - this.sim.now * this.slowBy;
+    this.pausedAt = null;
+    this.running = true;
+    this.eng.setAnim(this.paint);
+  }
+  /** Make sure the clock is ticking (after new requests were added). */
+  wake() {
+    if (!this.running) this.start();
+  }
+  stop() {
+    this.running = false;
+    this.eng.setAnim(null);
+  }
+  get paused() {
+    return this.pausedAt !== null;
+  }
+  pause() {
+    if (this.pausedAt === null) this.pausedAt = performance.now();
+  }
+  resume() {
+    if (this.pausedAt === null) return;
+    this.startWall += performance.now() - this.pausedAt;
+    this.pausedAt = null;
+    this.wake();
+  }
+  /** Current simulated time (ms). */
+  now(wall = performance.now()) {
+    return Math.max(0, ((this.pausedAt ?? wall) - this.startWall) / this.slowBy);
+  }
+
+  private center(id: string): Point | null {
+    const el = this.eng.get(id);
+    if (!el) return null;
+    const b = elementBounds(el);
+    return [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+  }
+
+  private hopPath(s: Extract<Seg, { k: "hop" }>): Point[] | null {
+    const raw = s.arrow ? this.eng.linePath(s.arrow) : null;
+    if (raw) return s.forward ? raw : [...raw].reverse();
+    const a = this.center(s.from),
+      b = this.center(s.to);
+    return a && b ? [a, b] : null;
+  }
+
+  private where(r: ReqTrace, t: number): { p: Point; back: boolean; wait: boolean } | null {
+    if (t < r.start || t > r.end) return null;
+    let last: Seg | null = null;
+    for (const s of r.segs) {
+      if (t >= s.t0 && t <= s.t1) {
+        if (s.k === "hop") {
+          const path = this.hopPath(s);
+          if (!path) return null;
+          return { p: along(path, (t - s.t0) / Math.max(0.001, s.t1 - s.t0)), back: s.back, wait: false };
+        }
+        const c = this.center(s.node);
+        return c ? { p: c, back: false, wait: s.wait } : null;
+      }
+      if (s.t0 <= t) last = s;
+    }
+    if (last) {
+      const node = last.k === "hop" ? last.to : last.node;
+      const c = this.center(node);
+      return c ? { p: c, back: last.k === "hop" && last.back, wait: false } : null;
+    }
+    return null;
+  }
+
+  private paint = (ctx: CanvasRenderingContext2D, wall: number): boolean => {
+    const t = this.now(wall);
+    const sim = this.sim;
+    sim.advance(t);
+    const eng = this.eng;
+    const z = eng.vp.zoom;
+    const col = (c: string) => (eng.isDark ? darkCompensate(c) : c);
+    const W = Math.max(13, Math.min(20, 16 * z)),
+      H = W * 0.68;
+    const env = (x: number, y: number, fill: string, alpha = 1) => {
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = col(fill);
+      ctx.strokeStyle = col("#232136");
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.rect(x - W / 2, y - H / 2, W, H);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x - W / 2, y - H / 2);
+      ctx.lineTo(x, y + H * 0.08);
+      ctx.lineTo(x + W / 2, y - H / 2);
+      ctx.stroke();
+    };
+    // Envelopes sitting at the same node fan out a little.
+    const atNode = new Map<string, number>();
+    for (const r of [...sim.reqs, ...sim.jobs]) {
+      const w = this.where(r, t);
+      if (!w) continue;
+      let [x, y] = eng.toScreen(w.p[0], w.p[1]);
+      if (!w.back && w.wait) {
+        const k = `${Math.round(x)}|${Math.round(y)}`;
+        const n = atNode.get(k) ?? 0;
+        atNode.set(k, n + 1);
+        x += ((n % 6) - 2.5) * W * 0.55;
+        y -= Math.floor(n / 6) * H * 0.9 + H * 0.6;
+      }
+      const fill = r.job ? OUTCOME_COLOR.job : w.back && r.outcome ? OUTCOME_COLOR[r.outcome] : OUTCOME_COLOR.going;
+      env(x, y, fill, w.wait ? 0.75 : 1);
+    }
+    ctx.globalAlpha = 1;
+    // Busy badges.
+    for (const u of sim.poolStates()) {
+      if (!u.busy && !u.queued) continue;
+      const el = eng.get(u.node);
+      if (!el) continue;
+      const b = elementBounds(el);
+      const [x, y] = eng.toScreen((b[0] + b[2]) / 2, b[1]);
+      const txt = `${u.busy}/${u.cap}${u.queued ? ` +${u.queued}` : ""}`;
+      ctx.font = "600 11px system-ui, sans-serif";
+      const tw = ctx.measureText(txt).width + 12;
+      const full = u.busy >= u.cap;
+      ctx.fillStyle = col(full ? "#ff6b6b" : "#232136");
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x - tw / 2, y - 22, tw, 18, 9);
+      else ctx.rect(x - tw / 2, y - 22, tw, 18);
+      ctx.fill();
+      ctx.fillStyle = col("#ffffff");
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(txt, x, y - 13);
+    }
+    this.onFrame(t);
+    // Keep ticking while anything is in flight, looping or paused; one more frame clears the canvas.
+    const busy = !sim.idle || sim.reqs.some((r) => r.end >= t) || sim.jobs.some((r) => r.end >= t) || this.paused;
+    if (!busy) this.running = false;
+    return busy;
+  };
+}

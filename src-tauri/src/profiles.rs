@@ -360,6 +360,28 @@ pub struct ProfileStore {
     /// VNC connections.
     #[serde(default)]
     pub vnc: Vec<VncProfile>,
+    /// Whiteboard drawings, listed in the sidebar like connections.
+    #[serde(default)]
+    pub drawings: Vec<Drawing>,
+}
+
+/// A whiteboard drawing. `scene` is an Excalidraw-format document
+/// (`{ type: "excalidraw", version, elements, appState, files }`) owned by
+/// the frontend, so `.excalidraw` files import/export without conversion.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Drawing {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub scene: serde_json::Value,
+    /// Epoch milliseconds of the last edit. Sync keeps the newer copy.
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 /// A saved HTTP request collection. The tree of folders/requests is owned by
@@ -1324,6 +1346,11 @@ pub fn profile_set_folder(
                 p.folder_id = folder_id;
             }
         }
+        "drawing" => {
+            if let Some(d) = store.drawings.iter_mut().find(|d| d.id == id) {
+                d.folder_id = folder_id;
+            }
+        }
         _ => {
             if let Some(p) = store.db.iter_mut().find(|p| p.id == id) {
                 p.folder_id = folder_id;
@@ -1420,6 +1447,17 @@ pub fn profile_duplicate(app: AppHandle, kind: String, id: String) -> Result<Pro
             let dup = duplicate_collection(src, &new_id);
             store.api_collections.push(dup);
         }
+        "drawing" => {
+            let src = store.drawings.iter().find(|d| d.id == id).ok_or("drawing not found")?;
+            let mut dup = src.clone();
+            dup.id = new_id.clone();
+            dup.name = format!("{} copy", src.name);
+            dup.updated_at = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(src.updated_at);
+            store.drawings.push(dup);
+        }
         _ => return Err(format!("unknown profile kind: {kind}")),
     }
     write_store(&app, &store)?;
@@ -1494,6 +1532,51 @@ pub fn api_collection_delete(app: AppHandle, id: String) -> Result<(), String> {
     }
     store.api_collections.retain(|c| c.id != id);
     write_store(&app, &store)
+}
+
+/// Create (empty id) or replace a drawing. Returns the saved drawing so the
+/// frontend can patch its copy of the store without a full reload.
+#[tauri::command]
+pub fn drawing_save(app: AppHandle, mut drawing: Drawing) -> Result<Drawing, String> {
+    if drawing.id.is_empty() {
+        drawing.id = uuid::Uuid::new_v4().to_string();
+    }
+    let mut store = read_store(&app)?;
+    if let Some(existing) = store.drawings.iter_mut().find(|d| d.id == drawing.id) {
+        *existing = drawing.clone();
+    } else {
+        store.drawings.push(drawing.clone());
+    }
+    write_store(&app, &store)?;
+    Ok(drawing)
+}
+
+#[tauri::command]
+pub fn drawing_delete(app: AppHandle, id: String) -> Result<(), String> {
+    let mut store = read_store(&app)?;
+    store.drawings.retain(|d| d.id != id);
+    write_store(&app, &store)
+}
+
+/// Merge drawings by id, keeping whichever copy was edited last: a device that
+/// pushes an older backup must not overwrite a newer drawing.
+fn merge_drawings(dst: &mut Vec<Drawing>, src: Vec<Drawing>) -> usize {
+    let mut n = 0;
+    for d in src {
+        match dst.iter_mut().find(|x| x.id == d.id) {
+            Some(cur) => {
+                if d.updated_at >= cur.updated_at {
+                    *cur = d;
+                    n += 1;
+                }
+            }
+            None => {
+                dst.push(d);
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 /// Copy of a collection under `new_id`: every request/folder gets a fresh id and
@@ -1876,6 +1959,7 @@ pub struct ImportSummary {
     pub rdp: usize,
     /// VNC connections.
     pub vnc: usize,
+    pub drawings: usize,
     pub secrets: usize,
 }
 
@@ -1949,6 +2033,9 @@ fn prune_dangling(store: &mut ProfileStore) {
     for p in store.db.iter_mut() {
         clear_if_absent(&mut p.folder_id, &folder_ids);
         clear_if_absent(&mut p.via_ssh_profile_id, &ssh_ids);
+    }
+    for d in store.drawings.iter_mut() {
+        clear_if_absent(&mut d.folder_id, &folder_ids);
     }
     for c in store.api_collections.iter_mut() {
         clear_if_absent(&mut c.folder_id, &folder_ids);
@@ -2034,6 +2121,7 @@ pub fn connections_import(
         + upsert(&mut store.api_envs, incoming.store.api_envs, |e| &e.id);
     sum.rdp = upsert(&mut store.rdp, incoming.store.rdp, |p| &p.id);
     sum.vnc = upsert(&mut store.vnc, incoming.store.vnc, |p| &p.id);
+    sum.drawings = merge_drawings(&mut store.drawings, incoming.store.drawings);
     prune_dangling(&mut store);
     write_store(&app, &store)?;
     // Count only the secrets that actually landed, so a keychain failure shows
@@ -2101,6 +2189,44 @@ pub fn local_listdir(cwd: Option<String>, dir: String) -> Result<Vec<String>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn drawing(id: &str, at: i64, name: &str) -> Drawing {
+        Drawing {
+            id: id.into(),
+            name: name.into(),
+            scene: serde_json::json!({"type": "excalidraw", "elements": []}),
+            updated_at: at,
+            folder_id: Some("gone".into()),
+            tags: vec![],
+        }
+    }
+
+    #[test]
+    fn drawings_merge_keeps_newer_copy() {
+        let mut dst = vec![drawing("a", 10, "local-new"), drawing("b", 5, "local-old")];
+        let src = vec![drawing("a", 3, "remote-old"), drawing("b", 9, "remote-new"), drawing("c", 1, "remote-only")];
+        let n = merge_drawings(&mut dst, src);
+        assert_eq!(n, 2);
+        let name = |id: &str| dst.iter().find(|d| d.id == id).unwrap().name.clone();
+        assert_eq!(name("a"), "local-new");
+        assert_eq!(name("b"), "remote-new");
+        assert_eq!(name("c"), "remote-only");
+    }
+
+    #[test]
+    fn drawings_survive_bundle_and_prune_clears_folder() {
+        let mut store = ProfileStore::default();
+        store.drawings.push(drawing("d1", 1, "Arch"));
+        let json = serde_json::to_string(&store).unwrap();
+        let mut back: ProfileStore = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.drawings.len(), 1);
+        assert_eq!(back.drawings[0].scene["type"], "excalidraw");
+        prune_dangling(&mut back);
+        assert_eq!(back.drawings[0].folder_id, None);
+        // Stores written before drawings existed still load.
+        let old: ProfileStore = serde_json::from_str("{}").unwrap();
+        assert!(old.drawings.is_empty());
+    }
 
     #[test]
     fn duplicate_collection_remaps_ids() {

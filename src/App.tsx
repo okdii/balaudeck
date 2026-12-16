@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createHtmlPortalNode, InPortal, OutPortal, type HtmlPortalNode } from "react-reverse-portal";
 import { SshPanel } from "./SshPanel";
 import { LocalPanel } from "./LocalPanel";
@@ -14,13 +14,14 @@ import { ApiConnEditor } from "./ApiConnEditor";
 import { RdpPanel } from "./RdpPanel";
 import { RdpEditor } from "./RdpEditor";
 import { VncEditor } from "./VncEditor";
+import { DrawingEditor } from "./DrawingEditor";
 import { Sidebar } from "./Sidebar";
 import { refreshSupporter, useSupporter } from "./supporter";
 import { ProfileEditor } from "./ProfileEditor";
 import { SyncModal } from "./SyncModal";
 import { AboutModal } from "./AboutModal";
 import { AskModal, type AskOptions } from "./AskModal";
-import { check, updaterEnabled, type Update } from "./updater";
+import { check, storeBuild, updaterEnabled, type Update } from "./updater";
 import {
   storeUpdateEnabled,
   STORE_PLATFORMS,
@@ -55,6 +56,7 @@ import { allTags, connColor, DB_ENGINES } from "./types";
 import type {
   ConnKind,
   ApiCollectionRec,
+  DrawingRec,
   DbEngine,
   DbProfile,
   Note,
@@ -68,7 +70,10 @@ import type {
 import { ErDiagram, type ErdRequest } from "./ErDiagram";
 import "./App.css";
 
-type PaneKind = "local" | "ssh" | "sftp" | "tunnel" | "db" | "note" | "erd" | "api" | "rdp" | "vnc";
+// The whiteboard engine (roughjs, perfect-freehand, fonts) loads on first use.
+const DrawPane = lazy(() => import("./draw/DrawPane"));
+
+type PaneKind = "local" | "ssh" | "sftp" | "tunnel" | "db" | "note" | "erd" | "api" | "rdp" | "vnc" | "drawing";
 
 interface Pane {
   id: string;
@@ -97,6 +102,8 @@ interface Pane {
   erdDb?: string;
   /** HTTP API pane opened from a sidebar connection: the collection it shows. */
   apiCollectionId?: string;
+  /** Drawing pane: the whiteboard it shows. */
+  drawingId?: string;
   /** DB pane opened by "Check in DB" from an HTTP API response: SQL to load
    *  and connect with. Not persisted across launches (see persistTabs). */
   dbSql?: string;
@@ -222,6 +229,7 @@ type EditorState =
   | { kind: "api"; profile?: ApiCollectionRec; folderId?: string | null }
   | { kind: "rdp"; profile?: RdpProfile; folderId?: string | null }
   | { kind: "vnc"; profile?: VncProfile; folderId?: string | null }
+  | { kind: "drawing"; profile?: DrawingRec; folderId?: string | null }
   | null;
 
 const KIND_META: Record<PaneKind, { icon: IconName; label: string }> = {
@@ -235,6 +243,7 @@ const KIND_META: Record<PaneKind, { icon: IconName; label: string }> = {
   api: { icon: "api", label: "HTTP API" },
   rdp: { icon: "monitor", label: "Remote Desktop" },
   vnc: { icon: "screenShare", label: "VNC" },
+  drawing: { icon: "draw", label: "Drawing" },
 };
 
 // Entries the user can spawn from the +/split menus. Note panes aren't here —
@@ -429,6 +438,8 @@ function App() {
     queries: [],
     notes: [],
   });
+  const storeRef = useRef(store);
+  storeRef.current = store;
   // Restore the persisted workspace once (survives a mobile OS WebView teardown
   // behind the lock). Read lazily so localStorage is parsed a single time.
   const workspaceInit = useRef<PersistedWorkspace | null>(null);
@@ -779,6 +790,24 @@ function App() {
   async function deleteNote(id: string) {
     await api.noteDelete(id);
     await reload();
+  }
+  /** Open a drawing, focusing its tab if one is already open. */
+  function openDrawing(d: DrawingRec) {
+    const existing = tabs.find((t) => flattenNodes(t.root).some((p) => p.kind === "drawing" && p.drawingId === d.id));
+    if (existing) {
+      setActiveId(existing.id);
+      return;
+    }
+    openTab({ kind: "drawing", title: d.name || "Drawing", drawingId: d.id });
+  }
+  /** Autosave from a drawing pane. Patches the store in place (no full reload:
+   *  a drawing saves often and the profile store can be large). */
+  async function saveDrawingScene(id: string, scene: unknown): Promise<number | undefined> {
+    const cur = storeRef.current.drawings?.find((d) => d.id === id);
+    if (!cur) return undefined;
+    const saved = await api.drawingSave({ ...cur, scene, updated_at: Date.now() });
+    setStore((s) => ({ ...s, drawings: (s.drawings ?? []).map((d) => (d.id === id ? saved : d)) }));
+    return saved.updated_at;
   }
   // ER diagrams open as their own tab, so other connections stay usable.
   const erdReqs = useRef(new Map<string, ErdRequest & { sourcePaneId: string }>());
@@ -1276,6 +1305,9 @@ function App() {
     } else if (kind === "vnc") {
       const p = (store.vnc ?? []).find((x) => x.id === id);
       if (p) openTab({ kind: "vnc", title: p.name || p.host, vncProfile: p, autoConnect: true });
+    } else if (kind === "drawing") {
+      const d = (store.drawings ?? []).find((x) => x.id === id);
+      if (d) openDrawing(d);
     } else {
       const p = store.db.find((x) => x.id === id);
       if (p) openTab({ kind: "db", title: dbTitle(p), dbProfile: p });
@@ -1292,6 +1324,7 @@ function App() {
       openEditor({ kind, profile: (store.api_collections ?? []).find((x) => x.id === id) });
     else if (kind === "rdp") openEditor({ kind, profile: (store.rdp ?? []).find((x) => x.id === id) });
     else if (kind === "vnc") openEditor({ kind, profile: (store.vnc ?? []).find((x) => x.id === id) });
+    else if (kind === "drawing") openEditor({ kind, profile: (store.drawings ?? []).find((x) => x.id === id) });
     else openEditor({ kind, profile: store.db.find((x) => x.id === id) });
   }
 
@@ -1302,6 +1335,7 @@ function App() {
     else if (kind === "api") await api.apiCollectionDelete(id);
     else if (kind === "rdp") await api.rdpProfileDelete(id);
     else if (kind === "vnc") await api.vncProfileDelete(id);
+    else if (kind === "drawing") await api.drawingDelete(id);
     else await api.dbProfileDelete(id);
     reload();
   }
@@ -1313,6 +1347,8 @@ function App() {
     if (first.kind === "note") {
       const note = store.notes.find((n) => n.id === first.noteId);
       label = note ? noteDisplayTitle(note) : "Note (deleted)";
+    } else if (first.kind === "drawing") {
+      label = (store.drawings ?? []).find((d) => d.id === first.drawingId)?.name || "Drawing (deleted)";
     }
     return label + (flat.length > 1 ? ` +${flat.length - 1}` : "");
   };
@@ -1405,6 +1441,18 @@ function App() {
       });
     }
 
+    for (const d of store.drawings ?? [])
+      items.push({
+        id: `drawing:${d.id}`,
+        group: "Drawings",
+        title: d.name || "Untitled drawing",
+        subtitle: sub("drawing", d.folder_id),
+        keywords: `whiteboard excalidraw sketch ${(d.tags ?? []).join(" ")}`,
+        icon: "draw",
+        color: connColor("drawing"),
+        run: () => selectProfile("drawing", d.id),
+      });
+
     for (const n of store.notes)
       items.push({
         id: `note:${n.id}`,
@@ -1423,6 +1471,7 @@ function App() {
         openTab({ kind: it.kind, title: `New ${it.label}`, ...(it.dbEngine ? { dbEngine: it.dbEngine } : {}) }),
         { color: it.color, keywords: "open tab" },
       );
+    act("add-drawing", "New Drawing…", "draw", () => openEditor({ kind: "drawing" }), { keywords: "whiteboard diagram excalidraw sketch" });
     act("add-ssh", "Add SSH connection…", "plus", () => openEditor({ kind: "ssh" }), { keywords: "new profile host" });
     act("add-db", "Add database connection…", "plus", () => openEditor({ kind: "db" }), { keywords: "new profile mysql postgres" });
     act("add-sftp", "Add SFTP connection…", "plus", () => openEditor({ kind: "sftp" }), { keywords: "new profile" });
@@ -1461,7 +1510,13 @@ function App() {
     // Note panes show the note's current title (it can be renamed after open).
     const noteForPane = p.kind === "note" ? store.notes.find((n) => n.id === p.noteId) : null;
     const headTitle =
-      p.kind === "note" ? (noteForPane ? noteDisplayTitle(noteForPane) : "Note (deleted)") : p.title;
+      p.kind === "note"
+        ? noteForPane
+          ? noteDisplayTitle(noteForPane)
+          : "Note (deleted)"
+        : p.kind === "drawing"
+          ? (store.drawings ?? []).find((d) => d.id === p.drawingId)?.name || "Drawing (deleted)"
+          : p.title;
     const isMax = active && maxPane === p.id;
     const isTerm = p.kind === "ssh" || p.kind === "local";
     const syncOn = isTerm && isSyncOn(p.id);
@@ -1625,7 +1680,7 @@ function App() {
         <div
           className={
             "pane-body" +
-            (p.kind === "ssh" || p.kind === "local" || p.kind === "note" || p.kind === "erd" ? " flush" : "")
+            (p.kind === "ssh" || p.kind === "local" || p.kind === "note" || p.kind === "erd" || p.kind === "drawing" ? " flush" : "")
           }
         >
           {p.kind === "local" && (
@@ -1774,6 +1829,16 @@ function App() {
             />
           )}
           {p.kind === "note" && <NotePane note={noteForPane ?? undefined} onSave={saveNote} />}
+          {p.kind === "drawing" &&
+            (() => {
+              const d = (store.drawings ?? []).find((x) => x.id === p.drawingId);
+              if (!d) return <div className="pane-empty muted">This drawing was deleted.</div>;
+              return (
+                <Suspense fallback={<div className="pane-empty"><Spinner /></div>}>
+                  <DrawPane key={d.id} drawing={d} onSave={(scene) => saveDrawingScene(d.id, scene)} />
+                </Suspense>
+              );
+            })()}
           {p.kind === "api" && (
             <ApiPanel
               paneId={p.id}
@@ -2226,6 +2291,14 @@ function App() {
                 <Icon name={it.icon} size={15} color={it.color} /> New {it.label}
               </button>
             ))}
+            <button
+              onClick={() => {
+                setTabMenu(false);
+                openEditor({ kind: "drawing" });
+              }}
+            >
+              <Icon name="draw" size={15} color={connColor("drawing")} /> New Drawing
+            </button>
           </div>
         </>
       )}
@@ -2317,7 +2390,23 @@ function App() {
           }}
         />
       )}
-      {editor && editor.kind !== "api" && editor.kind !== "rdp" && editor.kind !== "vnc" && (
+      {editor?.kind === "drawing" && (
+        <DrawingEditor
+          initial={editor.profile}
+          presetFolder={editor.folderId}
+          folders={store.folders}
+          knownTags={allTags(store)}
+          onClose={() => setEditor(null)}
+          onSaved={(d, isNew) => {
+            setStore((s) => {
+              const list = s.drawings ?? [];
+              return { ...s, drawings: list.some((x) => x.id === d.id) ? list.map((x) => (x.id === d.id ? d : x)) : [...list, d] };
+            });
+            if (isNew) openTab({ kind: "drawing", title: d.name || "Drawing", drawingId: d.id });
+          }}
+        />
+      )}
+      {editor && editor.kind !== "api" && editor.kind !== "drawing" && editor.kind !== "rdp" && editor.kind !== "vnc" && (
         <ProfileEditor
           kind={editor.kind}
           initial={editor.profile}

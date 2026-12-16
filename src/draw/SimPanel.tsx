@@ -1,0 +1,338 @@
+// Right-hand panel for the request simulation: run controls (batch or
+// continuous loop), settings, per-node switches, live counters, metrics and a
+// per-request time chart. The simulation is live: switching a node off or
+// changing a setting takes effect immediately for traffic still moving.
+
+import { k8sOf } from "./k8s";
+import { maskText } from "../privacy";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { DrawEngine } from "./engine";
+import { DIcon } from "./icons";
+import { SimPlayer, OUTCOME_COLOR } from "./simplay";
+import { buildGraph, LiveSim, percentile, restoreSim, summarize, type SimSettings } from "./sim";
+
+interface Props {
+  eng: DrawEngine;
+  /** Changes when the scene changes (re-read nodes). */
+  version: unknown;
+  onClose: () => void;
+}
+
+const SPREADS: [number, string][] = [
+  [0, "At once"],
+  [100, "100 ms"],
+  [300, "300 ms"],
+  [1000, "1 s"],
+];
+const RATES = [20, 50, 100, 200];
+/** Loop mode plays at a fixed slow-motion factor. */
+const LOOP_SLOW = 40;
+
+export function SimPanel({ eng, version, onClose }: Props) {
+  const [s, setS] = useState<SimSettings>(() => restoreSim(eng.extra.sim));
+  const [, setTick] = useState(0);
+  const sim = useRef<LiveSim | null>(null);
+  const player = useRef<SimPlayer | null>(null);
+  const lastPaint = useRef(0);
+  const batchFrom = useRef(0);
+
+  const graph = useMemo(() => buildGraph(eng.els, s), [eng, version, s]);
+
+  // Live: the running simulation always sees the current drawing and settings.
+  useEffect(() => {
+    sim.current?.setGraph(graph, s);
+  }, [graph, s]);
+
+  useEffect(() => () => player.current?.stop(), []);
+  useEffect(() => eng.keepClearOfRight(320), [eng]);
+
+  const update = (patch: Partial<SimSettings>) => {
+    const next = { ...s, ...patch };
+    setS(next);
+    eng.setExtra({ sim: next });
+    if (patch.rate && sim.current?.looping) sim.current.loop(1000 / patch.rate);
+  };
+
+  /** The running simulation, or a fresh one when the last run is over. */
+  const ensure = (fresh: boolean) => {
+    let cur = sim.current;
+    if (!cur || fresh) {
+      player.current?.stop();
+      cur = new LiveSim(graph, s, (Math.random() * 2 ** 31) | 0);
+      sim.current = cur;
+      const p = new SimPlayer(eng, cur);
+      p.onFrame = () => {
+        const w = performance.now();
+        if (w - lastPaint.current > 90) {
+          lastPaint.current = w;
+          setTick((n) => n + 1);
+        }
+      };
+      player.current = p;
+    }
+    return cur;
+  };
+
+  const send = () => {
+    const running = sim.current && !sim.current.idle;
+    const cur = ensure(!running);
+    if (!running) batchFrom.current = 0;
+    cur.send(s.count, s.spread);
+    if (!cur.looping) player.current!.setSlow(Math.max(8, Math.min(200, Math.round(9000 / (s.spread + 150)))));
+    player.current!.wake();
+    setTick((n) => n + 1);
+  };
+
+  const toggleLoop = () => {
+    const cur = sim.current;
+    if (cur?.looping) {
+      cur.loop(null);
+    } else {
+      const c = ensure(!cur || cur.idle);
+      c.loop(1000 / s.rate);
+      player.current!.setSlow(LOOP_SLOW);
+      player.current!.wake();
+    }
+    setTick((n) => n + 1);
+  };
+
+  const togglePause = () => {
+    const p = player.current;
+    if (!p) return;
+    if (p.paused) p.resume();
+    else p.pause();
+    setTick((n) => n + 1);
+  };
+
+  const toggleNode = (id: string, up: boolean) => eng.setSimCfg([id], { up: up ? undefined : false });
+
+  const cur = sim.current;
+  const looping = !!cur?.looping;
+  const running = !!cur && !cur.idle;
+  const paused = !!player.current?.paused;
+  const done = cur?.done ?? [];
+  const recent = done.slice(-100);
+  const times = recent.filter((x) => x.outcome !== "fail").map((x) => x.end - x.start);
+  const chart = cur ? cur.reqs.filter((r) => !r.job).slice(-40) : [];
+  const t = cur?.now ?? 0;
+  const maxT = Math.max(1, ...chart.map((x) => (x.end === Infinity ? t - x.start : x.end - x.start)));
+  const toggles = [...graph.nodes.values()].filter((n) => {
+    if (!["app", "db", "cache", "lb", "cdn", "worker", "pass", "k8snode", "cp"].includes(n.role)) return false;
+    const el = eng.get(n.id);
+    return !(el && k8sOf(el)?.role === "pod");
+  });
+  const pools = cur ? cur.poolStates() : [];
+  const problems = cur?.problems.length ? cur.problems : null;
+  const inFlight = cur ? cur.reqs.filter((r) => !r.job && r.end === Infinity).length : 0;
+
+  return (
+    <div className="draw-ui draw-sim" onPointerDown={(e) => e.stopPropagation()}>
+      <div className="draw-sim-head">
+        <span>Request simulation</span>
+        <button className="draw-btn" title="Close" onClick={onClose}>
+          <DIcon name="close" />
+        </button>
+      </div>
+
+      <div className="draw-sim-counters">
+        <div>
+          <b>{cur?.sent ?? 0}</b>
+          <span>Sent</span>
+        </div>
+        <div>
+          <b>{cur?.ok ?? 0}</b>
+          <span>Succeeded</span>
+        </div>
+        <div className={cur?.failed ? "bad" : ""}>
+          <b>{cur?.failed ?? 0}</b>
+          <span>Failed</span>
+        </div>
+      </div>
+
+      <div className="draw-sim-row">
+        <label>Requests</label>
+        <input
+          type="number"
+          min={1}
+          max={500}
+          value={s.count}
+          onChange={(e) =>
+            update({
+              count: Math.max(1, Math.min(500, Number(e.target.value) || 1)),
+            })
+          }
+          onKeyDown={(e) => e.stopPropagation()}
+        />
+        <button
+          className="draw-chip on"
+          onClick={send}
+          title={running ? "Add these requests to the running traffic" : "Send a batch of requests"}
+        >
+          Send
+        </button>
+        <button className={`draw-chip${looping ? " on" : ""}`} onClick={toggleLoop} title="Keep sending requests until stopped">
+          {looping ? "Stop" : "Loop"}
+        </button>
+        <button className="draw-chip" disabled={!running} onClick={togglePause}>
+          {paused ? "Resume" : "Pause"}
+        </button>
+      </div>
+
+      {problems ? (
+        <div className="draw-sim-problem">
+          {problems.map((p) => (
+            <div key={p}>{maskText(p)}</div>
+          ))}
+        </div>
+      ) : cur ? (
+        <p className="draw-sim-summary">
+          {maskText(
+            looping
+              ? `Live · ${s.rate} requests/s · ${inFlight} in flight. ${summarize(done.slice(-50), [], graph)} Switch servers Up/Down or move the sliders: it applies right away.`
+              : running
+                ? `Running… ${inFlight} in flight. Changes to Up/Down and settings apply right away.`
+                : summarize(done.slice(batchFrom.current), cur.jobs, graph),
+          )}
+        </p>
+      ) : (
+        <p className="draw-sim-summary">
+          Each envelope is one request. Press Send for a batch, or Loop for steady traffic, then take a server down and watch the requests
+          go around it.
+          {graph.nodes.size === 0 && " Add isometric icons (I) and connect them with arrows first."}
+        </p>
+      )}
+
+      <div className="draw-sim-label">Send over</div>
+      <div className="draw-seg">
+        {SPREADS.map(([v, l]) => (
+          <button key={v} className={s.spread === v ? "on" : ""} onClick={() => update({ spread: v })}>
+            {l}
+          </button>
+        ))}
+      </div>
+      <div className="draw-sim-row spread">
+        <label>Loop rate (req/s)</label>
+        <div className="draw-seg">
+          {RATES.map((v) => (
+            <button key={v} className={s.rate === v ? "on" : ""} onClick={() => update({ rate: v })}>
+              {v}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <Slider label="Cache hit" value={s.cacheHit} onChange={(v) => update({ cacheHit: v })} />
+      <Slider label="Writes (DB + job)" value={s.writes} onChange={(v) => update({ writes: v })} />
+      {[...graph.nodes.values()].some((n) => n.role === "cdn") && (
+        <Slider label="Served at the edge" value={s.edgeHit} onChange={(v) => update({ edgeHit: v })} />
+      )}
+
+      <div className="draw-sim-row spread">
+        <label>Workers / server</label>
+        <div className="draw-seg">
+          {[4, 8, 16].map((v) => (
+            <button key={v} className={s.workers === v ? "on" : ""} onClick={() => update({ workers: v })}>
+              {v}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="draw-sim-row spread">
+        <label>DB connections</label>
+        <div className="draw-seg">
+          {[2, 5, 10].map((v) => (
+            <button key={v} className={s.dbConns === v ? "on" : ""} onClick={() => update({ dbConns: v })}>
+              {v}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {toggles.map((n) => (
+        <div key={n.id} className="draw-sim-row spread">
+          <label title={n.label}>{n.label}</label>
+          <div className="draw-seg">
+            <button className={n.up ? "on" : ""} onClick={() => toggleNode(n.id, true)}>
+              Up
+            </button>
+            <button className={!n.up ? "on bad" : ""} onClick={() => toggleNode(n.id, false)}>
+              Down
+            </button>
+          </div>
+        </div>
+      ))}
+
+      {cur && !problems && (
+        <>
+          <div className="draw-sim-metrics">
+            <div>
+              <b>{Math.round(t)} ms</b>
+              <span>simulated</span>
+            </div>
+            <div>
+              <b>{Math.round(percentile(times, 95))} ms</b>
+              <span>p95 (last 100)</span>
+            </div>
+            <div>
+              <b>{cur.dbQueries}</b>
+              <span>DB queries</span>
+            </div>
+          </div>
+
+          {pools.length > 0 && (
+            <>
+              <div className="draw-sim-label">Busy workers and connections</div>
+              {pools.map((u) => (
+                <div key={u.node} className="draw-sim-busy">
+                  <span>
+                    {maskText(graph.nodes.get(u.node)?.label ?? "?")}
+                    {graph.nodes.get(u.node)?.up === false ? " (down)" : ""}
+                  </span>
+                  <b>
+                    {u.busy} / {u.cap}
+                    {u.queued ? ` (+${u.queued} waiting)` : ""}
+                  </b>
+                </div>
+              ))}
+            </>
+          )}
+
+          <div className="draw-sim-label">
+            Time per request{chart.length >= 40 ? " (last 40)" : ""}
+            <span className="draw-sim-legend">
+              <i style={{ background: OUTCOME_COLOR.hit }} /> cache
+              <i style={{ background: OUTCOME_COLOR.db }} /> database
+              <i style={{ background: "#868e96" }} /> pending
+              <i style={{ background: OUTCOME_COLOR.fail }} /> failed
+            </span>
+          </div>
+          <svg className="draw-sim-chart" viewBox={`0 0 ${Math.max(1, chart.length) * 10} 100`} preserveAspectRatio="none">
+            {chart.map((x, i) => {
+              const fin = x.end !== Infinity;
+              const h = Math.max(3, ((fin ? x.end - x.start : Math.max(0, t - x.start)) / maxT) * 96);
+              const c = !fin || !x.outcome ? "#868e96" : OUTCOME_COLOR[x.outcome];
+              return <rect key={x.id} x={i * 10 + 1} y={100 - h} width={8} height={h} fill={c} rx={1} />;
+            })}
+          </svg>
+          <div className="draw-sim-axis">
+            <span>{chart.length ? `#${chart[0].id + 1}` : ""}</span>
+            <span>{Math.round(maxT)} ms max</span>
+            <span>{chart.length ? `#${chart[chart.length - 1].id + 1}` : ""}</span>
+          </div>
+          <p className="draw-sim-note">Slowed down {player.current?.slow ?? 0}×. A model, not a measurement of real servers.</p>
+        </>
+      )}
+    </div>
+  );
+}
+
+function Slider({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
+  return (
+    <div className="draw-sim-row spread">
+      <label>
+        {label} <b>{value}%</b>
+      </label>
+      <input type="range" min={0} max={100} step={5} value={value} onChange={(e) => onChange(Number(e.target.value))} />
+    </div>
+  );
+}

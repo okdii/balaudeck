@@ -1,6 +1,6 @@
 export type SshAuth = "password" | "key" | "agent";
 
-export type ConnKind = "ssh" | "sftp" | "tunnel" | "db" | "api" | "rdp" | "vnc";
+export type ConnKind = "ssh" | "sftp" | "tunnel" | "db" | "api" | "rdp" | "vnc" | "drawing";
 
 /**
  * A distinct accent colour per connection kind, so the glyphs in the sidebar
@@ -16,6 +16,7 @@ export const CONN_COLOR: Record<ConnKind, string> = {
   api: "#db2777", // pink
   rdp: "#0891b2", // cyan
   vnc: "#0d9488", // teal
+  drawing: "#d97706", // amber
 };
 
 export function connColor(kind: string): string | undefined {
@@ -362,6 +363,7 @@ export interface ProfileStore {
   api_envs?: ApiEnv[];
   rdp?: RdpProfile[];
   vnc?: VncProfile[];
+  drawings?: DrawingRec[];
 }
 
 /** A saved VNC connection. The password lives in the keychain (`vnc:<id>:password`).
@@ -418,6 +420,17 @@ export interface RdpProfile {
   tags?: string[];
 }
 
+/** A whiteboard drawing as stored. `scene` is an Excalidraw-format document
+ *  (`{ type: "excalidraw", version, elements, appState, files }`). */
+export interface DrawingRec {
+  id: string;
+  name: string;
+  scene: unknown;
+  updated_at?: number;
+  folder_id?: string | null;
+  tags?: string[];
+}
+
 /** HTTP API collection as stored; `data` holds the folder/request tree. */
 export interface ApiCollectionRec {
   id: string;
@@ -454,6 +467,7 @@ export interface ImportSummary {
   api?: number;
   rdp?: number;
   vnc?: number;
+  drawings?: number;
   secrets: number;
 }
 
@@ -648,8 +662,8 @@ export function cleanTags(raw: string | string[] | null | undefined): string[] {
 }
 
 /** Every tag used by any profile, sorted. */
-export function allTags(store: { ssh: { tags?: string[] }[]; sftp: { tags?: string[] }[]; tunnel: { tags?: string[] }[]; db: { tags?: string[] }[]; api_collections?: { tags?: string[] }[]; rdp?: { tags?: string[] }[]; vnc?: { tags?: string[] }[] }): string[] {
+export function allTags(store: { ssh: { tags?: string[] }[]; sftp: { tags?: string[] }[]; tunnel: { tags?: string[] }[]; db: { tags?: string[] }[]; api_collections?: { tags?: string[] }[]; rdp?: { tags?: string[] }[]; vnc?: { tags?: string[] }[]; drawings?: { tags?: string[] }[] }): string[] {
   const set = new Set<string>();
-  for (const list of [store.ssh, store.sftp, store.tunnel, store.db, store.api_collections ?? [], store.rdp ?? [], store.vnc ?? []]) for (const p of list) for (const t of p.tags ?? []) set.add(t);
+  for (const list of [store.ssh, store.sftp, store.tunnel, store.db, store.api_collections ?? [], store.rdp ?? [], store.vnc ?? [], store.drawings ?? []]) for (const p of list) for (const t of p.tags ?? []) set.add(t);
   return [...set].sort();
 }

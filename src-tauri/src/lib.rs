@@ -218,6 +218,8 @@ pub fn run() {
             profiles::note_delete,
             profiles::api_collection_save,
             profiles::api_collection_delete,
+            profiles::drawing_save,
+            profiles::drawing_delete,
             profiles::api_env_save,
             profiles::api_env_delete,
             profiles::api_env_set_var,

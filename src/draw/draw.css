@@ -1,0 +1,865 @@
+.draw-pane {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  --d-bg: #ffffff;
+  --d-fg: #1b1b1f;
+  --d-muted: #6b6b75;
+  --d-border: #e4e4ea;
+  --d-hover: #f0f0f5;
+  --d-on: #e0dfff;
+  --d-accent: #6965db;
+  --d-shadow: 0 1px 4px rgba(0, 0, 0, 0.12), 0 0 0 1px rgba(0, 0, 0, 0.04);
+  font-size: 12px;
+}
+:root[data-theme="dark"] .draw-pane {
+  --d-bg: #232329;
+  --d-fg: #e6e6ea;
+  --d-muted: #9a9aa5;
+  --d-border: #36363f;
+  --d-hover: #2e2e36;
+  --d-on: #403e6a;
+  --d-accent: #a8a5ff;
+  --d-shadow: 0 1px 4px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.05);
+}
+
+.draw-canvas {
+  position: absolute;
+  inset: 0;
+}
+/* Dark canvas: invert colours but keep hues (same trick as Excalidraw). */
+.draw-pane.dark .draw-static,
+.draw-pane.dark .draw-flow {
+  filter: invert(93%) hue-rotate(180deg);
+}
+
+.draw-ui {
+  position: absolute;
+  z-index: 2;
+  color: var(--d-fg);
+}
+.draw-topleft {
+  top: 10px;
+  left: 10px;
+  z-index: 4; /* the open menu sits above the style panel */
+}
+.draw-toolbar {
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  background: var(--d-bg);
+  border-radius: 10px;
+  box-shadow: var(--d-shadow);
+  max-width: calc(100% - 80px);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.draw-sep {
+  width: 1px;
+  height: 22px;
+  background: var(--d-border);
+  margin: 0 4px;
+  flex: none;
+}
+.draw-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 34px;
+  height: 34px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--d-fg);
+  cursor: pointer;
+  flex: none;
+  font: inherit;
+}
+.draw-topleft > .draw-btn {
+  background: var(--d-bg);
+  box-shadow: var(--d-shadow);
+}
+.draw-btn:hover:not(:disabled) {
+  background: var(--d-hover);
+}
+.draw-btn.on {
+  background: var(--d-on);
+  color: var(--d-accent);
+}
+.draw-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.draw-key {
+  position: absolute;
+  right: 3px;
+  bottom: 1px;
+  font-size: 9px;
+  color: var(--d-muted);
+}
+
+.draw-menu {
+  margin-top: 6px;
+  width: 240px;
+  padding: 6px;
+  background: var(--d-bg);
+  border-radius: 10px;
+  box-shadow: var(--d-shadow);
+  display: flex;
+  flex-direction: column;
+}
+.draw-menu > button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  color: var(--d-fg);
+  padding: 7px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+}
+.draw-menu > button:hover {
+  background: var(--d-hover);
+}
+.draw-menu > button.danger {
+  color: #e03131;
+}
+.draw-menu kbd {
+  font: inherit;
+  font-size: 11px;
+  color: var(--d-muted);
+}
+.draw-menu-sep {
+  height: 1px;
+  background: var(--d-border);
+  margin: 5px 2px;
+}
+.draw-menu-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px;
+  font-size: 13px;
+}
+.draw-menu-row > span {
+  flex: 1;
+}
+
+.draw-panel {
+  top: 60px;
+  left: 10px;
+  width: 210px;
+  /* Stop above the zoom/undo bar; the body scrolls when the window is short. */
+  max-height: calc(100% - 124px);
+  display: flex;
+  flex-direction: column;
+  background: var(--d-bg);
+  border-radius: 10px;
+  box-shadow: var(--d-shadow);
+}
+.draw-section + .draw-section {
+  margin-top: 10px;
+}
+.draw-label {
+  color: var(--d-muted);
+  font-size: 11px;
+  margin-bottom: 4px;
+}
+.draw-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.draw-row + .draw-row {
+  margin-top: 4px;
+}
+.draw-row select {
+  flex: 1 1 100%;
+  height: 28px;
+  border: 1px solid var(--d-border);
+  border-radius: 6px;
+  background: var(--d-bg);
+  color: var(--d-fg);
+  font: inherit;
+}
+.draw-panel input[type="range"] {
+  width: 100%;
+  accent-color: var(--d-accent);
+}
+.draw-chip {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--d-hover);
+  color: var(--d-fg);
+  cursor: pointer;
+  font: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.draw-chip:hover {
+  border-color: var(--d-border);
+}
+.draw-chip.on {
+  background: var(--d-on);
+  color: var(--d-accent);
+  border-color: var(--d-accent);
+}
+.draw-swatch {
+  position: relative;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+  padding: 0;
+  flex: none;
+}
+.draw-swatch.on {
+  outline: 2px solid var(--d-accent);
+  outline-offset: 1px;
+}
+.draw-swatch.transparent {
+  background: repeating-conic-gradient(#ddd 0 25%, #fff 0 50%) 0 0 / 8px 8px;
+}
+.draw-swatch.custom {
+  background: conic-gradient(red, yellow, lime, cyan, blue, magenta, red);
+  overflow: hidden;
+}
+.draw-swatch.custom input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.draw-bottomleft {
+  left: 10px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.draw-group {
+  display: flex;
+  background: var(--d-bg);
+  border-radius: 10px;
+  box-shadow: var(--d-shadow);
+  padding: 2px;
+}
+.draw-zoom {
+  min-width: 56px;
+  font-variant-numeric: tabular-nums;
+}
+.draw-save {
+  color: var(--d-muted);
+  font-size: 11px;
+}
+.draw-save.error {
+  color: #e03131;
+}
+.draw-exit {
+  right: 10px;
+  bottom: 10px;
+  border: 0;
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: var(--d-bg);
+  box-shadow: var(--d-shadow);
+  cursor: pointer;
+  font: inherit;
+}
+.draw-notice {
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  max-width: 70%;
+  padding: 8px 12px;
+  background: var(--d-bg);
+  border-radius: 8px;
+  box-shadow: var(--d-shadow);
+  cursor: pointer;
+}
+
+.draw-text-editor {
+  position: absolute;
+  z-index: 1;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  transform-origin: center;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.draw-pane.dark .draw-text-editor {
+  filter: invert(93%) hue-rotate(180deg);
+}
+
+/* Compact chrome on phones. */
+@media (max-width: 600px) {
+  .draw-toolbar {
+    top: auto;
+    bottom: 56px;
+  }
+  .draw-panel {
+    top: 56px;
+    width: 180px;
+    max-height: 45%;
+  }
+  .draw-key {
+    display: none;
+  }
+  .draw-btn {
+    min-width: 32px;
+    height: 32px;
+  }
+}
+
+.draw-licenses {
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: min(520px, calc(100% - 40px));
+  max-height: calc(100% - 80px);
+  overflow-y: auto;
+  padding: 14px 16px;
+  background: var(--d-bg);
+  border-radius: 10px;
+  box-shadow: var(--d-shadow);
+  font-size: 12px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.draw-licenses-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 14px;
+}
+.draw-licenses ul {
+  padding-left: 18px;
+}
+.draw-licenses pre {
+  white-space: pre-wrap;
+  font-size: 11px;
+  color: var(--d-muted);
+}
+
+/* Visible scrollbar (WKWebView hides overlay scrollbars until scrolling). */
+.draw-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 10px;
+}
+/* Resize handles: right edge, bottom edge, bottom-right corner. */
+.draw-panel-grip {
+  position: absolute;
+  z-index: 1;
+  touch-action: none;
+}
+.draw-panel-grip.x {
+  top: 8px;
+  right: -3px;
+  bottom: 12px;
+  width: 8px;
+  cursor: ew-resize;
+}
+.draw-panel-grip.y {
+  left: 8px;
+  right: 12px;
+  bottom: -3px;
+  height: 8px;
+  cursor: ns-resize;
+}
+.draw-panel-grip.xy {
+  right: -2px;
+  bottom: -2px;
+  width: 16px;
+  height: 16px;
+  cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 55%, var(--d-border) 55%, var(--d-border) 62%, transparent 62%, transparent 75%, var(--d-border) 75%, var(--d-border) 82%, transparent 82%);
+  border-bottom-right-radius: 10px;
+}
+.draw-panel-grip.x:hover,
+.draw-panel-grip.y:hover {
+  background: color-mix(in srgb, var(--d-accent) 35%, transparent);
+  border-radius: 4px;
+}
+.draw-panel-body::-webkit-scrollbar {
+  width: 6px;
+}
+.draw-panel-body::-webkit-scrollbar-thumb {
+  background: var(--d-border, rgba(127, 127, 127, 0.4));
+  border-radius: 3px;
+}
+
+/* AI prompt bar, under the toolbar */
+.draw-ai {
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(520px, calc(100% - 260px));
+  min-width: 280px;
+  padding: 10px;
+  background: var(--d-bg);
+  border-radius: 10px;
+  box-shadow: var(--d-shadow);
+  z-index: 3;
+}
+.draw-ai textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px;
+  border: 1px solid var(--d-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--d-fg);
+  font: inherit;
+  font-size: 13px;
+  outline: none;
+}
+.draw-ai textarea:focus {
+  border-color: var(--d-accent);
+}
+.draw-ai-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.draw-ai-hint {
+  flex: 1;
+  font-size: 11px;
+  opacity: 0.7;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.draw-ai .draw-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+@media (max-width: 700px) {
+  .draw-ai {
+    width: calc(100% - 20px);
+    min-width: 0;
+  }
+}
+
+/* Animated flow dots on lines/arrows: above the drawing, under the selection. */
+.draw-flow {
+  pointer-events: none;
+}
+
+/* Isometric icon picker (under the toolbar). */
+.draw-iso-picker {
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, calc(100% - 20px));
+  max-height: calc(100% - 140px);
+  overflow: auto;
+  padding: 8px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 4px;
+  background: var(--d-bg);
+  border-radius: 10px;
+  box-shadow: var(--d-shadow);
+  z-index: 3;
+}
+.draw-iso-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 4px 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.draw-iso-item:hover {
+  background: var(--d-hover, rgba(128, 128, 128, 0.14));
+}
+.draw-iso-item img {
+  width: 64px;
+  height: 56px;
+  object-fit: contain;
+}
+
+/* Request simulation panel (right side). */
+.draw-sim {
+  top: 60px;
+  right: 10px;
+  bottom: 60px;
+  width: 300px;
+  overflow: auto;
+  padding: 10px 12px 12px;
+  background: var(--d-bg);
+  border-radius: 10px;
+  box-shadow: var(--d-shadow);
+  z-index: 3;
+  font-size: 12px;
+}
+.draw-sim-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 600;
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+.draw-sim-counters,
+.draw-sim-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin: 4px 0 10px;
+}
+.draw-sim-counters div,
+.draw-sim-metrics div {
+  display: flex;
+  flex-direction: column;
+}
+.draw-sim-counters b {
+  font-size: 20px;
+}
+.draw-sim-metrics b {
+  font-size: 16px;
+}
+.draw-sim-counters span,
+.draw-sim-metrics span {
+  color: var(--d-muted);
+  font-size: 11px;
+}
+.draw-sim-counters .bad b {
+  color: #e03131;
+}
+.draw-sim-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+}
+.draw-sim-row.spread {
+  justify-content: space-between;
+}
+.draw-sim-row label {
+  flex: 1 0 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.draw-sim-row input[type="number"] {
+  width: 56px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 6px;
+  border: 1px solid var(--d-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.draw-sim-row input[type="range"] {
+  width: 120px;
+  accent-color: var(--d-accent);
+}
+.draw-sim-label {
+  margin: 10px 0 4px;
+  color: var(--d-muted);
+  font-size: 11px;
+  font-weight: 600;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.draw-seg {
+  display: inline-flex;
+  border: 1px solid var(--d-border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.draw-seg button {
+  height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-left: 1px solid var(--d-border);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.draw-seg button:first-child {
+  border-left: 0;
+}
+.draw-seg button.on {
+  background: var(--d-accent);
+  color: #fff;
+}
+.draw-seg button.on.bad {
+  background: #e03131;
+}
+.draw-sim-summary {
+  margin: 6px 0 8px;
+  line-height: 1.45;
+}
+.draw-sim-problem {
+  margin: 6px 0 8px;
+  padding: 8px;
+  border-radius: 6px;
+  background: rgba(224, 49, 49, 0.12);
+  color: #e03131;
+  line-height: 1.4;
+}
+.draw-sim-busy {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 0;
+}
+.draw-sim-legend {
+  font-weight: 400;
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.draw-sim-legend i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  margin-left: 4px;
+}
+.draw-sim-chart {
+  width: 100%;
+  height: 70px;
+  display: block;
+  border-bottom: 1px solid var(--d-border);
+}
+.draw-sim-axis {
+  display: flex;
+  justify-content: space-between;
+  color: var(--d-muted);
+  font-size: 10px;
+  margin-top: 2px;
+}
+.draw-sim-note {
+  color: var(--d-muted);
+  font-size: 10.5px;
+  margin: 8px 0 0;
+}
+@media (max-width: 760px) {
+  .draw-sim {
+    top: auto;
+    left: 10px;
+    right: 10px;
+    width: auto;
+    height: 45%;
+  }
+}
+.draw-select {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  border: 1px solid var(--d-border);
+  border-radius: 6px;
+  background: var(--d-bg);
+  color: var(--d-fg);
+  font: inherit;
+  padding: 0 4px;
+}
+.draw-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--d-muted);
+}
+.draw-inline input {
+  width: 54px;
+  height: 28px;
+  box-sizing: border-box;
+  border: 1px solid var(--d-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--d-fg);
+  font: inherit;
+  padding: 0 5px;
+}
+
+/* Story steps: tabs along the bottom, text on the right. */
+.draw-steps {
+  bottom: 10px;
+  left: max(330px, 50% - 260px);
+  max-width: calc(100% - 340px);
+  display: flex;
+  gap: 2px;
+  padding: 4px;
+  overflow-x: auto;
+  background: var(--d-bg);
+  border-radius: 10px;
+  box-shadow: var(--d-shadow);
+  z-index: 3;
+}
+.draw-steps button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--d-fg);
+  font: inherit;
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.draw-steps button svg {
+  width: 13px;
+  height: 13px;
+}
+.draw-steps button:hover {
+  background: var(--d-hover);
+}
+.draw-steps button.on {
+  background: var(--d-accent);
+  color: #fff;
+}
+.draw-steps button.add {
+  padding: 0 7px;
+  color: var(--d-muted);
+}
+.draw-step-text {
+  top: 60px;
+  right: 10px;
+  width: 300px;
+  max-height: calc(100% - 140px);
+  overflow: auto;
+  padding: 12px 14px;
+  background: var(--d-bg);
+  border-radius: 10px;
+  box-shadow: var(--d-shadow);
+  z-index: 3;
+}
+.draw-step-count {
+  color: var(--d-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.draw-step-text h3 {
+  margin: 6px 0;
+  font-size: 22px;
+  line-height: 1.2;
+}
+.draw-step-text p {
+  margin: 0;
+  line-height: 1.5;
+  white-space: pre-wrap;
+}
+.draw-step-title,
+.draw-step-body {
+  width: 100%;
+  box-sizing: border-box;
+  margin-top: 6px;
+  border: 1px solid var(--d-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--d-fg);
+  font: inherit;
+  padding: 6px 8px;
+}
+.draw-step-title {
+  font-size: 18px;
+  font-weight: 700;
+}
+.draw-step-body {
+  resize: vertical;
+  line-height: 1.45;
+}
+.draw-step-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.draw-step-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+}
+.draw-chip.danger {
+  color: #e03131;
+}
+.draw-step-nav {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 12px;
+}
+@media (max-width: 760px) {
+  .draw-steps {
+    left: 10px;
+    max-width: calc(100% - 20px);
+    bottom: 60px;
+  }
+  .draw-step-text {
+    top: auto;
+    bottom: 110px;
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-height: 40%;
+  }
+}
+
+.draw-iso-template {
+  grid-column: 1 / -1;
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 1px dashed var(--d-border, rgba(128, 128, 128, 0.35));
+  text-align: left;
+}
+.draw-count {
+  min-width: 28px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}

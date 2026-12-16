@@ -654,6 +654,9 @@ export const api = {
   apiCollectionSave: (collection: import("./types").ApiCollectionRec) =>
     invoke<import("./types").ApiCollectionRec>("api_collection_save", { collection }),
   apiCollectionDelete: (id: string) => invoke<void>("api_collection_delete", { id }),
+  drawingSave: (drawing: import("./types").DrawingRec) =>
+    invoke<import("./types").DrawingRec>("drawing_save", { drawing }),
+  drawingDelete: (id: string) => invoke<void>("drawing_delete", { id }),
   /** `secrets`: new values for secret vars (key → value, "" clears); omitted keys keep theirs. */
   apiEnvSave: (env: import("./types").ApiEnv, secrets: Record<string, string>) =>
     invoke<import("./types").ApiEnv>("api_env_save", { env, secrets }),
