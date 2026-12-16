@@ -404,6 +404,8 @@ export default function DrawPane({ drawing, onSave }: Props) {
 
   const focus = () => wrapRef.current?.focus({ preventScroll: true });
 
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  const lastTap = useRef<{ t: number; x: number; y: number } | null>(null);
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.target !== overlayRef.current) return;
     setMenu(false);
@@ -417,7 +419,28 @@ export default function DrawPane({ drawing, onSave }: Props) {
       void insertImageFromPicker();
       return;
     }
+    // Touch / Pencil: the canvas is touch-action:none, so the browser never
+    // synthesizes dblclick. Detect a double tap here instead (edit a label,
+    // add text on empty canvas, finish a polyline).
+    if (e.pointerType !== "mouse" && e.isPrimary) {
+      const prev = lastTap.current;
+      if (prev && e.timeStamp - prev.t < 400 && Math.hypot(e.clientX - prev.x, e.clientY - prev.y) < 24) {
+        lastTap.current = null;
+        engineRef.current?.doubleClick(new MouseEvent("dblclick", { clientX: e.clientX, clientY: e.clientY }));
+        return;
+      }
+      lastTap.current = { t: e.timeStamp, x: e.clientX, y: e.clientY };
+    }
     engineRef.current?.pointerDown(e.nativeEvent);
+  };
+
+  /** Focus the text editor inside the tap itself: iOS only raises the keyboard
+   *  for a focus() that happens during a user gesture, not in an effect. */
+  const focusEditorNow = () => {
+    const ta = textRef.current;
+    if (!ta || document.activeElement === ta) return;
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
   };
 
   const insertImageFromPicker = async () => {
@@ -710,7 +733,6 @@ export default function DrawPane({ drawing, onSave }: Props) {
     return { t, left, top: sy, width, height: Math.max(t.height, t.fontSize * t.lineHeight) * z, z, container };
   })();
 
-  const textRef = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (!editingId) return;
     const ta = textRef.current;
@@ -802,7 +824,10 @@ export default function DrawPane({ drawing, onSave }: Props) {
         onPointerMove={(e) => engineRef.current?.pointerMove(e.nativeEvent)}
         onPointerEnter={() => (pointerInside.current = true)}
         onPointerLeave={() => (pointerInside.current = false)}
-        onPointerUp={(e) => engineRef.current?.pointerUp(e.nativeEvent)}
+        onPointerUp={(e) => {
+          engineRef.current?.pointerUp(e.nativeEvent);
+          if (e.pointerType !== "mouse") focusEditorNow();
+        }}
         onPointerCancel={(e) => engineRef.current?.pointerUp(e.nativeEvent)}
         onLostPointerCapture={(e) => engineRef.current?.pointerUp(e.nativeEvent)}
         onDoubleClick={(e) => engineRef.current?.doubleClick(e.nativeEvent)}
