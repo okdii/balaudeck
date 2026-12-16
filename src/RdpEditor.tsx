@@ -312,12 +312,15 @@ export function RdpEditor({
             <input type="checkbox" checked={p.clipboard !== false} onChange={(e) => set("clipboard", e.target.checked)} />
             <span>Share the clipboard (text)</span>
           </label>
-          <label className="check-row">
-            <input type="checkbox" checked={!!p.audio} onChange={(e) => set("audio", e.target.checked)} />
-            <span>
-              Play the remote computer's sound here <small>— uncompressed audio, best on a fast network</small>
-            </span>
-          </label>
+          {/* No RDP audio on Android: the native backend needs API 26+ (see rdp_audio.rs). */}
+          {!/Android/i.test(navigator.userAgent) && (
+            <label className="check-row">
+              <input type="checkbox" checked={!!p.audio} onChange={(e) => set("audio", e.target.checked)} />
+              <span>
+                Play the remote computer's sound here <small>— uncompressed audio, best on a fast network</small>
+              </span>
+            </label>
+          )}
           <label className="check-row">
             <input
               type="checkbox"

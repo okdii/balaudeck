@@ -19,6 +19,7 @@ mod preconnect;
 mod spa;
 mod profiles;
 mod rdp;
+#[cfg(not(target_os = "android"))]
 mod rdp_audio;
 mod vnc;
 mod s3;

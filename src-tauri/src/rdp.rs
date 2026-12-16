@@ -378,7 +378,8 @@ pub async fn rdp_connect(
     let clipboard_on = profile.clipboard.unwrap_or(true);
     builder = builder.with_clipboard(if clipboard_on { ClipboardType::Enable } else { ClipboardType::Disable });
 
-    // Remote audio (PCM over RDPSND) — see rdp_audio.rs.
+    // Remote audio (PCM over RDPSND) — see rdp_audio.rs. Not on Android (AAudio needs API 26+).
+    #[cfg(not(target_os = "android"))]
     if profile.audio.unwrap_or(false) {
         builder = crate::rdp_audio::attach(builder);
     }

@@ -104,7 +104,6 @@ ironrdp-pdu = "0.11"
 ironrdp-tls = "0.3"
 # Remote audio playback (PCM via cpal; no Opus → no cmake). Linux builds need libasound2-dev.
 ironrdp-rdpsnd = "0.11"
-ironrdp-rdpsnd-native = { version = "0.9", default-features = false }
 # VNC (RFB) client engine for the VNC pane (vnc.rs): pure Rust, every platform.
 vnc-rs = "0.6"
 # Tight JPEG rectangles, if a VNC server sends them (already in the tree via image).
@@ -116,6 +115,9 @@ tokio-tungstenite = { version = "0.30", default-features = false, features = ["c
 # Keychain backend per platform.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 keyring-core = "1.1"
+# RDP audio playback via cpal. Not on Android: cpal links AAudio (API 26+),
+# and the app supports API 24.
+ironrdp-rdpsnd-native = { version = "0.9", default-features = false }
 
 # Keychain backend per platform (keyring 4 split: keyring-core + one store crate each).
 # Same item layout as keyring 3, so secrets saved by older builds still resolve:
