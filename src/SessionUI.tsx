@@ -9,6 +9,8 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { Icon, type IconName } from "./Icon";
+import { maskText, redactText } from "./privacy";
+import { getSettings } from "./settings";
 import { DB_ENGINES, folderTree, type DbEngine, type Folder } from "./types";
 
 export interface Preset {
@@ -157,7 +159,7 @@ export function HostPicker({
   return (
     <div className="hostpick" ref={rootRef}>
       <button type="button" className="hostpick-btn" onClick={() => setOpen((v) => !v)}>
-        <span className={selected ? "" : "hostpick-ph"}>{selected?.label ?? placeholder}</span>
+        <span className={selected ? "" : "hostpick-ph"}>{selected ? maskText(selected.label) : placeholder}</span>
         <Icon name="chevronDown" size={14} />
       </button>
       {open &&
@@ -184,7 +186,7 @@ export function HostPicker({
                   className="hostpick-folder"
                   style={{ paddingLeft: 10 + r.depth * 14 }}
                 >
-                  <Icon name="folder" size={12} /> {r.name}
+                  <Icon name="folder" size={12} /> {maskText(r.name)}
                 </div>
               ) : (
                 <button
@@ -193,9 +195,9 @@ export function HostPicker({
                   className={"hostpick-item" + (r.preset.id === selectedId ? " sel" : "")}
                   style={{ paddingLeft: 10 + r.depth * 14 }}
                   onClick={() => pick(r.preset.id)}
-                  title={r.preset.sub}
+                  title={pickerTitle(r.preset.sub)}
                 >
-                  <span className="hostpick-name">{r.preset.label}</span>
+                  <span className="hostpick-name">{maskText(r.preset.label)}</span>
                 </button>
               ),
             )}
@@ -236,6 +238,14 @@ export function EnginePicker({
       </select>
     </label>
   );
+}
+
+/** A host row's hover text (`user@host:port`): hidden while privacy mode blurs
+ *  endpoints, otherwise with the user's privacy patterns redacted. */
+function pickerTitle(sub?: string): string | undefined {
+  const st = getSettings();
+  if (!sub || (st.privacyOn && st.privacy.endpoints)) return st.privacyOn ? undefined : sub;
+  return redactText(sub);
 }
 
 /** Centered connection launcher: pick a saved preset or expand a manual form. */
@@ -302,7 +312,7 @@ export function ConnectLauncher({
 
         {manualOpen && <div className="launcher-manual">{children}</div>}
 
-        {error && <pre className="error">{error}</pre>}
+        {error && <pre className="error">{maskText(error)}</pre>}
         {errorAction}
       </div>
     </div>

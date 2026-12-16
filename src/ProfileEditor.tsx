@@ -501,7 +501,7 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
         </h3>
         <label>
           Name
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="My server" />
+          <input className="pv-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="My server" />
         </label>
         <label>
           Folder
@@ -599,9 +599,9 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
             {sshManual && (
               <div className="jump-manual">
                 <div className="form-row">
-                  <input placeholder="ssh host" value={host} onChange={(e) => setHost(e.target.value)} />
+                  <input className="pv-endpoint" placeholder="ssh host" value={host} onChange={(e) => setHost(e.target.value)} />
                   <input className="port" placeholder="port" value={port} onChange={(e) => setPort(e.target.value)} />
-                  <input placeholder="user" value={user} onChange={(e) => setUser(e.target.value)} />
+                  <input className="pv-endpoint" placeholder="user" value={user} onChange={(e) => setUser(e.target.value)} />
                 </div>
                 <AuthFields value={auth} onChange={setAuth} saved={editing && !init?.ssh_profile_id} />
               </div>
@@ -676,7 +676,7 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
               <div className="form-row">
                 <label className="grow">
                   Host
-                  <input value={host} onChange={(e) => setHost(e.target.value)} />
+                  <input className="pv-endpoint" value={host} onChange={(e) => setHost(e.target.value)} />
                 </label>
                 <label className="port-label">
                   Port
@@ -724,7 +724,7 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
             {(!isDb || (!eng.fileBased && eng.needsUser)) && (
               <label>
                 {isS3 ? "Access key" : "User"}
-                <input value={user} onChange={(e) => setUser(e.target.value)} />
+                <input className="pv-endpoint" value={user} onChange={(e) => setUser(e.target.value)} />
               </label>
             )}
             {isSshAuth && !isFtp && (

@@ -13,6 +13,12 @@
       { id: "f-stg", name: "Staging", kind: "all", parent_id: null },
       { id: "f-lab", name: "Home lab", kind: "all", parent_id: null },
     ],
+    rdp: [
+      { id: "r-win", name: "win-app-01", host: "203.0.113.50", port: 3389, user: "CORP\\admin", folder_id: "f-prod" },
+    ],
+    vnc: [
+      { id: "v-mac", name: "studio-mac", host: "192.0.2.30", port: 5900, user: "", folder_id: "f-lab" },
+    ],
     ssh: [
       { id: "s-web", name: "web-01 · nginx", host: "203.0.113.21", port: 22, user: "deploy", auth: "key", folder_id: "f-prod", tmux: true },
       { id: "s-api", name: "api-prod", host: "203.0.113.22", port: 22, user: "deploy", auth: "key", folder_id: "f-prod" },
@@ -268,11 +274,23 @@
       case "list_shells": return [{ path: "/bin/zsh", label: "zsh" }];
       case "ai_key_exists": return true;
       case "ai_complete": {
+        if (window.__aiDiagram) return { content: [{ type: "text", text: window.__aiDiagram }], stopReason: "end_turn", usage: { inputTokens: 400, outputTokens: 300 } };
         const n = (window.__aiTurn = (window.__aiTurn || 0) + 1);
         if (n === 1) return { content: [{ type: "text", text: "Let me check last week's paid orders." }, { type: "tool_use", id: "tu1", name: "run_sql", input: { database: "shop", sql: "SELECT DATE(placed_at) AS day,\n       COUNT(*)   AS orders,\n       SUM(total) AS revenue\nFROM orders\nWHERE status = 'paid'\n  AND placed_at >= NOW() - INTERVAL 7 DAY\nGROUP BY day;" } }], stopReason: "tool_use", usage: { inputTokens: 1200, outputTokens: 90 } };
         return { content: [{ type: "text", text: "Revenue over the last 7 days was **RM 184,320** from **1,912 paid orders**.\n\n- Best day: **Sat 14 Nov** — RM 36,410 (Black Friday preview)\n- Average order: **RM 96.40**, up 8% on the week before\n- Slowest day: Tue 10 Nov — RM 19,880\n\nWant me to break it down by category or save this as a query?" }], stopReason: "end_turn", usage: { inputTokens: 1600, outputTokens: 120 } };
       }
       case "store_latest_version": return null;
+      case "drawing_save": {
+        const d = { ...a.drawing, id: a.drawing.id || "dr-" + Math.random().toString(36).slice(2, 8) };
+        store.drawings = store.drawings || [];
+        const i = store.drawings.findIndex((x) => x.id === d.id);
+        if (i >= 0) store.drawings[i] = d; else store.drawings.push(d);
+        return d;
+      }
+      case "plugin:clipboard-manager|read_text": return window.__clip ?? "";
+      case "plugin:clipboard-manager|write_text": window.__clip = a.text ?? a.data?.plainText?.text ?? a.data; return null;
+      case "plugin:clipboard-manager|read_image": throw "no image";
+      case "drawing_delete": store.drawings = (store.drawings || []).filter((x) => x.id !== a.id); return null;
       // In-app purchases (SupportModal) — sample store prices.
       case "plugin:iap|products": if (window.__iapPrices) return { products: window.__iapPrices }; return { products: [
         { id: "com.okdii.balaudeck.supporter", title: "Supporter", description: "", price: "RM 21.99" },

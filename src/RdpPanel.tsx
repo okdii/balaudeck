@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type RdpEvent, type RdpInputEv } from "./api";
 import { Icon } from "./Icon";
 import { ConnectLauncher, type Preset } from "./SessionUI";
+import { maskText, redactText } from "./privacy";
 import { SC, scancodeFor } from "./rdpKeys";
 import type { Folder, RdpProfile, SshProfile, VncProfile } from "./types";
 
@@ -927,7 +928,7 @@ export function RdpPanel({
             className="rdp-status"
             title={stats ? `${fb ? `${fb.w}×${fb.h} · ` : ""}${stats.fps} fps · ${stats.kbps >= 1024 ? `${(stats.kbps / 1024).toFixed(1)} MB/s` : `${stats.kbps} KB/s`}` : undefined}
           >
-            <span className="dot ok" /> {label}
+            <span className="dot ok" /> {maskText(label)}
           </span>
           <span className="rdp-spacer" />
           {touchUi && (
@@ -1092,14 +1093,14 @@ export function RdpPanel({
         {phase === "connecting" && (
           <div className="rdp-overlay">
             <div className="rdp-spinner" />
-            <div>{status || "Connecting…"}</div>
+            <div>{status ? maskText(status) : "Connecting…"}</div>
             <button className="ghost sm" onClick={disconnect}>
               Cancel
             </button>
           </div>
         )}
-        {phase === "connected" && status && <div className="rdp-banner">{status}</div>}
-        {notice && <div className="rdp-toast">{notice}</div>}
+        {phase === "connected" && status && <div className="rdp-banner">{maskText(status)}</div>}
+        {notice && <div className="rdp-toast">{maskText(notice)}</div>}
 
         {cert && (
           <div className="rdp-overlay">
@@ -1110,12 +1111,12 @@ export function RdpPanel({
               <p>
                 {cert.previous ? (
                   <>
-                    <b>{cert.host_key}</b> now presents a different certificate than the one you trusted. This happens
+                    <b className="pv-endpoint">{maskText(cert.host_key)}</b> now presents a different certificate than the one you trusted. This happens
                     after a reinstall or certificate renewal — or if someone is intercepting the connection.
                   </>
                 ) : (
                   <>
-                    <b>{cert.host_key}</b> uses a certificate that isn't signed by a trusted authority (normal for
+                    <b className="pv-endpoint">{maskText(cert.host_key)}</b> uses a certificate that isn't signed by a trusted authority (normal for
                     Remote Desktop). Compare its fingerprint with the server's before trusting it.
                   </>
                 )}
@@ -1155,7 +1156,7 @@ export function RdpPanel({
               <h3>
                 <Icon name="user" size={16} /> {cred.gateway ? "RD Gateway sign-in" : vnc ? "VNC sign-in" : "Sign in"}
               </h3>
-              <p className="muted">{cred.message}</p>
+              <p className="muted">{maskText(cred.message)}</p>
               <label>
                 User name{" "}
                 <small>{vnc ? "— only for a Mac (Screen Sharing); leave empty for a VNC password" : "— DOMAIN\\user, user@domain or a local account"}</small>
@@ -1262,7 +1263,7 @@ export function RdpPanel({
                     <option value="">— direct —</option>
                     {sshProfiles.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name || `${p.user}@${p.host}`}
+                        {p.name || redactText(`${p.user}@${p.host}`)}
                       </option>
                     ))}
                   </select>

@@ -132,12 +132,12 @@ export function RdpEditor({
         )}
         <label>
           Name
-          <input value={p.name} onChange={(e) => set("name", e.target.value)} placeholder="Office PC" />
+          <input className="pv-name" value={p.name} onChange={(e) => set("name", e.target.value)} placeholder="Office PC" />
         </label>
         <div className="form-row">
           <label style={{ flex: 1 }}>
             Computer <small>— host name or IP</small>
-            <input
+            <input className="pv-endpoint"
               value={p.host}
               onChange={(e) => set("host", e.target.value)}
               placeholder="pc01.corp.example.com"
@@ -160,7 +160,7 @@ export function RdpEditor({
         <div className="form-row">
           <label style={{ flex: 1 }}>
             User name <small>— user, DOMAIN\user or user@domain</small>
-            <input
+            <input className="pv-endpoint"
               value={p.user}
               onChange={(e) => set("user", e.target.value)}
               placeholder="Administrator"
@@ -171,7 +171,7 @@ export function RdpEditor({
           </label>
           <label style={{ width: 150 }}>
             Domain <small>— optional</small>
-            <input
+            <input className="pv-endpoint"
               value={p.domain ?? ""}
               onChange={(e) => set("domain", e.target.value)}
               placeholder="CORP"
@@ -234,7 +234,7 @@ export function RdpEditor({
           </label>
           <label>
             RD Gateway <small>— e.g. rdg.example.com; leave empty if none</small>
-            <input
+            <input className="pv-endpoint"
               value={p.gateway_host ?? ""}
               onChange={(e) => set("gateway_host", e.target.value)}
               placeholder="rdg.example.com"
@@ -254,7 +254,7 @@ export function RdpEditor({
                 <div className="form-row">
                   <label style={{ flex: 1 }}>
                     Gateway user
-                    <input
+                    <input className="pv-endpoint"
                       value={p.gateway_user ?? ""}
                       onChange={(e) => set("gateway_user", e.target.value)}
                       autoCapitalize="off"

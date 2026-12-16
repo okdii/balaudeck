@@ -92,12 +92,12 @@ export function VncEditor({
         </h3>
         <label>
           Name
-          <input value={p.name} onChange={(e) => set("name", e.target.value)} placeholder="Studio Mac" />
+          <input className="pv-name" value={p.name} onChange={(e) => set("name", e.target.value)} placeholder="Studio Mac" />
         </label>
         <div className="form-row">
           <label style={{ flex: 1 }}>
             Computer <small>— host name or IP</small>
-            <input
+            <input className="pv-endpoint"
               value={p.host}
               onChange={(e) => set("host", e.target.value)}
               placeholder="mac.local or 10.0.0.5"
@@ -120,7 +120,7 @@ export function VncEditor({
         <small className="muted">Display :1 is port 5901, :2 is 5902, and so on.</small>
         <label>
           User name <small>— only for a Mac (Screen Sharing sign-in); leave empty for a VNC password</small>
-          <input
+          <input className="pv-endpoint"
             value={p.user}
             onChange={(e) => set("user", e.target.value)}
             placeholder="optional"

@@ -2075,6 +2075,27 @@ button.ghost.danger-btn:hover {
   opacity: 0.5;
   cursor: default;
 }
+/* Ghost buttons in a launcher (e.g. "Edit connection" under the error, the
+   "+ Before connecting" disclosure) keep the ghost look instead of becoming
+   another full-width primary. Beats `.launcher-card/.launcher-manual > button`. */
+.launcher-manual > button.ghost,
+.launcher-card > button.ghost {
+  align-self: flex-start;
+  height: auto;
+  min-height: 32px;
+  background: transparent;
+  color: var(--muted);
+  border: 1px solid var(--border-strong);
+}
+.launcher-card > button.ghost {
+  align-self: center;
+}
+.launcher-manual > button.ghost:hover,
+.launcher-card > button.ghost:hover {
+  border-color: var(--teal);
+  color: var(--teal-dark);
+  background: var(--teal-soft);
+}
 
 /* Tunnel panel: a left-aligned card + active tunnels list */
 .tunnel-panel {
@@ -6399,6 +6420,23 @@ button.ghost.danger-btn:hover {
   align-items: flex-start;
   gap: 10px;
 }
+/* Bare inputs directly in a modal row share it instead of each taking 100%
+   (`.modal input` sets width:100%). Labels in a row are unaffected. */
+.modal .form-row > input:not([type="checkbox"]):not([type="radio"]) {
+  flex: 1 1 120px;
+  width: auto;
+  min-width: 0;
+}
+.modal .form-row > input.port:not([type="checkbox"]):not([type="radio"]) {
+  flex: 0 0 80px;
+}
+.modal .form-row > .auth-cert-hint {
+  align-self: center;
+}
+.modal .form-row > button {
+  flex: none;
+  height: 34px;
+}
 .modal input,
 .modal select {
   flex: none;
@@ -6428,8 +6466,29 @@ button.ghost.danger-btn:hover {
   border-color: var(--teal);
   box-shadow: 0 0 0 3px var(--teal-soft);
 }
-.modal .auth-fields > input[type="password"] {
+.modal .auth-fields > input[type="password"],
+.launcher-manual .auth-fields > input[type="password"] {
   max-width: none;
+}
+/* The New tunnel dialog: icon beside the title, and its "Manual SSH
+   connection" disclosure teal like every other launcher's. */
+.tunnel-modal h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tunnel-modal > .launcher-toggle {
+  flex-shrink: 0;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--radius-sm);
+  background: var(--teal);
+  color: #fff;
+  font-size: 13px;
+}
+.tunnel-modal > .launcher-toggle:hover {
+  background: var(--teal-dark);
+  color: #fff;
 }
 .modal label > .auth-fields {
   margin-top: 2px;
@@ -7093,20 +7152,27 @@ button.ghost.danger-btn:hover {
    master data-privacy toggle gates them all. Light blur for short labels,
    stronger blur for data content. */
 /* Folder names. */
-[data-privacy="on"][data-pv-folders="on"] .folder-name {
+[data-privacy="on"][data-pv-folders="on"] .folder-name,
+[data-privacy="on"][data-pv-folders="on"] .hostpick-folder {
   filter: blur(var(--pv-blur-sm));
   user-select: none;
 }
 /* Connection names / labels (sidebar names, tab + pane titles, note titles). */
 [data-privacy="on"][data-pv-names="on"] .item-name,
 [data-privacy="on"][data-pv-names="on"] .tab-title,
-[data-privacy="on"][data-pv-names="on"] .pane-title:not(.connected) {
+[data-privacy="on"][data-pv-names="on"] .pane-title:not(.connected),
+[data-privacy="on"][data-pv-names="on"] .hostpick-name,
+[data-privacy="on"][data-pv-names="on"] .pv-name:not(:focus),
+[data-privacy="on"][data-pv-names="on"] .hostpick-btn > span:not(.hostpick-ph) {
   filter: blur(var(--pv-blur-sm));
   user-select: none;
 }
 /* Host, IP & user (the user@host:port subtitle + live session endpoint). */
 [data-privacy="on"][data-pv-endpoints="on"] .item-sub,
-[data-privacy="on"][data-pv-endpoints="on"] .pane-title.connected {
+[data-privacy="on"][data-pv-endpoints="on"] .pane-title.connected,
+[data-privacy="on"][data-pv-endpoints="on"] .rdp-status,
+[data-privacy="on"][data-pv-endpoints="on"] .launcher-manual :is(input:not([type="password"]):not([type="checkbox"]), select):not(:focus),
+[data-privacy="on"][data-pv-endpoints="on"] .pv-endpoint:not(:focus) {
   filter: blur(var(--pv-blur-sm));
   user-select: none;
 }
@@ -7125,9 +7191,25 @@ button.ghost.danger-btn:hover {
 [data-privacy="on"][data-pv-data="on"] .note-title-input,
 [data-privacy="on"][data-pv-data="on"] .note-preview,
 [data-privacy="on"][data-pv-data="on"] .ai-msg,
-[data-privacy="on"][data-pv-data="on"] .ai-tool {
+[data-privacy="on"][data-pv-data="on"] .ai-tool,
+[data-privacy="on"][data-pv-data="on"] .draw-static,
+[data-privacy="on"][data-pv-data="on"] .draw-flow,
+[data-privacy="on"][data-pv-data="on"] .draw-text-editor,
+[data-privacy="on"][data-pv-data="on"] .rdp-canvas,
+[data-privacy="on"][data-pv-data="on"] .draw-steps > button:not(.add),
+[data-privacy="on"][data-pv-data="on"] .draw-step-text :is(h3, p, .draw-step-title, .draw-step-body),
+[data-privacy="on"][data-pv-data="on"] .draw-sim-summary,
+[data-privacy="on"][data-pv-data="on"] .draw-sim-problem,
+[data-privacy="on"][data-pv-data="on"] .draw-sim-busy,
+[data-privacy="on"][data-pv-data="on"] .draw-ai textarea {
   filter: blur(var(--pv-blur));
   user-select: none;
+}
+/* The dark drawing canvas keeps its colour inversion under the blur. */
+[data-privacy="on"][data-pv-data="on"] .draw-pane.dark .draw-static,
+[data-privacy="on"][data-pv-data="on"] .draw-pane.dark .draw-flow,
+[data-privacy="on"][data-pv-data="on"] .draw-pane.dark .draw-text-editor {
+  filter: invert(93%) hue-rotate(180deg) blur(var(--pv-blur));
 }
 /* Text-pattern matches (e.g. IPs) blur wherever they appear as a label — not
    gated on a section, so they hide even inside a shown section. Only the matched
@@ -7169,7 +7251,18 @@ button.ghost.danger-btn:hover {
 [data-privacy="on"] .note-title-input:focus,
 [data-privacy="on"] .ai-msg:hover,
 [data-privacy="on"] .ai-tool:hover,
-[data-privacy="on"] .cell-edit:focus {
+[data-privacy="on"] .cell-edit:focus,
+[data-privacy="on"] .hostpick-item:hover .hostpick-name,
+[data-privacy="on"] .hostpick-btn:hover > span,
+[data-privacy="on"] .rdp-status:hover,
+[data-privacy="on"] .rdp-stage:hover .rdp-canvas,
+[data-privacy="on"] .draw-steps > button:hover,
+[data-privacy="on"] .draw-step-text:hover :is(h3, p),
+[data-privacy="on"] .draw-step-text :is(.draw-step-title, .draw-step-body):focus,
+[data-privacy="on"] .draw-sim-summary:hover,
+[data-privacy="on"] .draw-sim-problem:hover,
+[data-privacy="on"] .draw-sim-busy:hover,
+[data-privacy="on"] .draw-ai textarea:focus {
   filter: none;
   user-select: auto;
 }
@@ -9511,6 +9604,13 @@ button.ghost.danger-btn:hover {
 .pre-toggle {
   align-self: flex-start;
   font-size: 12.5px;
+  max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  padding: 6px 12px;
+  line-height: 1.35;
+  white-space: normal;
+  text-align: left;
 }
 .modal fieldset.pre-box,
 .launcher-manual fieldset.pre-box {
@@ -11959,8 +12059,21 @@ button.primary.small {
   gap: 10px;
   flex-wrap: wrap;
 }
+.rdp-editor .form-row {
+  align-items: flex-end;
+}
+.modal .api-conn-more {
+  margin: 0;
+}
 .rdp-editor h3 {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+/* Drawing pane placeholder (loading / deleted). */
+.pane-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
 }

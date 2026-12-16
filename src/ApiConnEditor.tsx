@@ -261,7 +261,7 @@ export function ApiConnEditor({
         <h3>{editing ? "Edit" : "New"} HTTP API</h3>
         <label>
           Name
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="My API" autoFocus={!editing} />
+          <input className="pv-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="My API" autoFocus={!editing} />
         </label>
         <label>
           Folder
