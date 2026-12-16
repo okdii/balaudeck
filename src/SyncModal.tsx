@@ -319,7 +319,7 @@ export function SyncModal({
           await refreshGd();
           setGdMsg(
             `Pulled from Google Drive: ${s.ssh} SSH · ${s.db} DB · ${s.sftp} SFTP · ` +
-              `${s.tunnel} tunnel · ${s.rdp ? `${s.rdp} Remote Desktop · ` : ""}${s.folders} folders · ${s.queries} queries · ` +
+              `${s.tunnel} tunnel · ${s.rdp ? `${s.rdp} Remote Desktop · ` : ""}${s.vnc ? `${s.vnc} VNC · ` : ""}${s.folders} folders · ${s.queries} queries · ` +
               `${s.notes} notes · ${s.secrets} secrets.`,
           );
         } catch (e) {
@@ -473,7 +473,7 @@ export function SyncModal({
             {summary && (
               <p className="sync-ok">
                 Imported: {summary.ssh} SSH · {summary.db} DB · {summary.sftp}{" "}
-                SFTP · {summary.tunnel} tunnel ·{summary.rdp ? ` ${summary.rdp} Remote Desktop ·` : ""} {summary.folders} folders ·{" "}
+                SFTP · {summary.tunnel} tunnel ·{summary.rdp ? ` ${summary.rdp} Remote Desktop ·` : ""}{summary.vnc ? ` ${summary.vnc} VNC ·` : ""} {summary.folders} folders ·{" "}
                 {summary.queries} queries · {summary.notes} notes ·{summary.api ? ` ${summary.api} API collections/environments ·` : ""}{" "}
                 {summary.secrets} secrets.
               </p>

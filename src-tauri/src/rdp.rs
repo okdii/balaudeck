@@ -42,7 +42,7 @@ use crate::profiles::RdpProfile;
 
 /// An in-flight frame that is never acked (pane hidden, webview reloaded) stops
 /// blocking the next one after this long.
-const ACK_TIMEOUT: Duration = Duration::from_millis(1000);
+pub(crate) const ACK_TIMEOUT: Duration = Duration::from_millis(1000);
 /// Too many separate rectangles cost more per message than their union does.
 const MAX_RECTS: usize = 24;
 /// Auto-reconnect attempts after the link drops (server cookie based).
@@ -138,7 +138,7 @@ fn client_build() -> u32 {
 }
 
 /// `host` or `host:port` (also `[v6]:port`) → (host, port).
-fn split_host_port(s: &str, default_port: u16) -> (String, u16) {
+pub(crate) fn split_host_port(s: &str, default_port: u16) -> (String, u16) {
     let s = s.trim();
     if let Some(rest) = s.strip_prefix('[') {
         if let Some((h, tail)) = rest.split_once(']') {
@@ -169,7 +169,7 @@ fn split_user(user: &str, domain: Option<&str>) -> (String, Option<String>) {
 /// contains no usable roots") before our trust-on-first-use callback runs.
 /// Point it at Mozilla's roots (the same set netclient.rs trusts) instead.
 #[cfg(mobile)]
-fn ensure_root_store(app: &AppHandle) {
+pub(crate) fn ensure_root_store(app: &AppHandle) {
     static DONE: OnceLock<()> = OnceLock::new();
     DONE.get_or_init(|| {
         if std::env::var_os("SSL_CERT_FILE").is_some() {
@@ -438,11 +438,11 @@ pub async fn rdp_connect(
 // ---- frame pump -----------------------------------------------------------------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Rect {
-    x: u16,
-    y: u16,
-    w: u16,
-    h: u16,
+pub(crate) struct Rect {
+    pub x: u16,
+    pub y: u16,
+    pub w: u16,
+    pub h: u16,
 }
 
 impl Rect {
@@ -470,15 +470,15 @@ impl Rect {
 
 /// Shadow copy of the remote desktop plus the regions changed since the last frame.
 #[derive(Default)]
-struct Framebuffer {
-    w: u16,
-    h: u16,
-    px: Vec<u32>,
-    dirty: Vec<Rect>,
+pub(crate) struct Framebuffer {
+    pub w: u16,
+    pub h: u16,
+    pub px: Vec<u32>,
+    pub dirty: Vec<Rect>,
 }
 
 impl Framebuffer {
-    fn resize(&mut self, w: u16, h: u16) -> bool {
+    pub fn resize(&mut self, w: u16, h: u16) -> bool {
         if self.w == w && self.h == h {
             return false;
         }
@@ -489,7 +489,7 @@ impl Framebuffer {
         true
     }
 
-    fn mark(&mut self, r: Rect) {
+    pub fn mark(&mut self, r: Rect) {
         if r.w == 0 || r.h == 0 {
             return;
         }
@@ -520,11 +520,16 @@ impl Framebuffer {
 
     /// Copy a tightly packed region (`0x00RRGGBB` pixels) into the shadow buffer.
     fn blit(&mut self, region: ironrdp_pdu::geometry::InclusiveRectangle, src: &[u32]) {
-        let (fw, fh) = (self.w as usize, self.h as usize);
         let x0 = region.left as usize;
         let y0 = region.top as usize;
         let rw = (region.right as usize + 1).saturating_sub(x0);
         let rh = (region.bottom as usize + 1).saturating_sub(y0);
+        self.blit_rows(x0, y0, rw, rh, src);
+    }
+
+    /// Copy a `rw`×`rh` block of `0x00RRGGBB` pixels (rows packed) to (x0, y0).
+    pub fn blit_rows(&mut self, x0: usize, y0: usize, rw: usize, rh: usize, src: &[u32]) {
+        let (fw, fh) = (self.w as usize, self.h as usize);
         if rw == 0 || rh == 0 || x0 >= fw || y0 >= fh || src.len() < rw * rh {
             return;
         }
@@ -538,8 +543,25 @@ impl Framebuffer {
         self.mark(Rect { x: x0 as u16, y: y0 as u16, w: cw as u16, h: ch as u16 });
     }
 
+    /// Copy a region of the framebuffer onto another (VNC CopyRect; may overlap).
+    pub fn copy_within(&mut self, dst: Rect, src: Rect) {
+        let (fw, fh) = (self.w as usize, self.h as usize);
+        let w = (dst.w.min(src.w) as usize).min(fw.saturating_sub(dst.x as usize)).min(fw.saturating_sub(src.x as usize));
+        let h = (dst.h.min(src.h) as usize).min(fh.saturating_sub(dst.y as usize)).min(fh.saturating_sub(src.y as usize));
+        if w == 0 || h == 0 {
+            return;
+        }
+        let rows: Vec<usize> = if dst.y > src.y { (0..h).rev().collect() } else { (0..h).collect() };
+        for row in rows {
+            let s = (src.y as usize + row) * fw + src.x as usize;
+            let d = (dst.y as usize + row) * fw + dst.x as usize;
+            self.px.copy_within(s..s + w, d);
+        }
+        self.mark(Rect { x: dst.x, y: dst.y, w: w as u16, h: h as u16 });
+    }
+
     /// Encode and clear the dirty rectangles (see the module docs for the layout).
-    fn take_packet(&mut self) -> Vec<u8> {
+    pub fn take_packet(&mut self) -> Vec<u8> {
         let rects = std::mem::take(&mut self.dirty);
         let bytes: usize = rects.iter().map(|r| 8 + r.area() as usize * 4).sum();
         let mut out = Vec::with_capacity(8 + bytes);
@@ -565,6 +587,41 @@ impl Framebuffer {
     }
 }
 
+/// Throughput numbers the pane can show (`stats` event every 2 s): frames sent
+/// to the webview, server updates decoded, and bytes of pixels handed over.
+pub(crate) struct Stats {
+    since: Instant,
+    frames: u32,
+    updates: u32,
+    bytes: u64,
+}
+
+impl Stats {
+    pub fn new() -> Self {
+        Self { since: Instant::now(), frames: 0, updates: 0, bytes: 0 }
+    }
+    pub fn frame(&mut self, bytes: usize) {
+        self.frames += 1;
+        self.bytes += bytes as u64;
+    }
+    pub fn update(&mut self) {
+        self.updates += 1;
+    }
+    pub fn report(&mut self, events: &Channel<serde_json::Value>) {
+        let dt = self.since.elapsed().as_secs_f64();
+        if dt < 2.0 {
+            return;
+        }
+        let _ = events.send(json!({
+            "type": "stats",
+            "fps": (self.frames as f64 / dt * 10.0).round() / 10.0,
+            "ups": (self.updates as f64 / dt).round(),
+            "kbps": (self.bytes as f64 / dt / 1024.0).round(),
+        }));
+        *self = Self::new();
+    }
+}
+
 struct CertReject {
     host_key: String,
     fingerprint: String,
@@ -575,7 +632,7 @@ struct CertReject {
 /// Turn engine errors into something a user can act on.
 /// An error with its whole `source()` chain: IronRDP's own Display shows only the
 /// step and kind ("[TCP connect] custom error"), not the I/O error underneath.
-fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
+pub(crate) fn error_chain(e: &(dyn std::error::Error + 'static)) -> String {
     let mut out = e.to_string();
     let mut cur = e.source();
     while let Some(s) = cur {
@@ -624,19 +681,23 @@ async fn pump(
     cert_reject: Arc<StdMutex<Option<CertReject>>>,
 ) {
     let mut fb = Framebuffer::default();
+    let mut stats = Stats::new();
     let mut inflight: Option<Instant> = None;
     let mut finished = false;
     let mut last_error: Option<String> = None;
 
     loop {
         if inflight.is_none() && !fb.dirty.is_empty() {
-            if frames.send(InvokeResponseBody::Raw(fb.take_packet())).is_err() {
+            let packet = fb.take_packet();
+            stats.frame(packet.len());
+            if frames.send(InvokeResponseBody::Raw(packet)).is_err() {
                 // The pane is gone (webview reloaded / closed): end the session.
                 session.input.request_close();
                 break;
             }
             inflight = Some(Instant::now());
         }
+        stats.report(&events);
         let wait = inflight.map(|t| ACK_TIMEOUT.saturating_sub(t.elapsed())).unwrap_or(ACK_TIMEOUT);
         let ev = tokio::select! {
             ev = rx.recv() => ev,
@@ -646,6 +707,7 @@ async fn pump(
         let Some(ev) = ev else { break };
         match ev {
             RdpOutputEvent::DesktopUpdate(u) => {
+                stats.update();
                 let (buf, w, h, region) = u.into_parts();
                 if fb.resize(w.get(), h.get()) {
                     let _ = events.send(json!({ "type": "size", "width": w.get(), "height": h.get() }));

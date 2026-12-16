@@ -1,6 +1,6 @@
 export type SshAuth = "password" | "key" | "agent";
 
-export type ConnKind = "ssh" | "sftp" | "tunnel" | "db" | "api" | "rdp";
+export type ConnKind = "ssh" | "sftp" | "tunnel" | "db" | "api" | "rdp" | "vnc";
 
 /**
  * A distinct accent colour per connection kind, so the glyphs in the sidebar
@@ -15,6 +15,7 @@ export const CONN_COLOR: Record<ConnKind, string> = {
   db: "#2f6fed", // blue
   api: "#db2777", // pink
   rdp: "#0891b2", // cyan
+  vnc: "#0d9488", // teal
 };
 
 export function connColor(kind: string): string | undefined {
@@ -360,6 +361,27 @@ export interface ProfileStore {
   api_collections?: ApiCollectionRec[];
   api_envs?: ApiEnv[];
   rdp?: RdpProfile[];
+  vnc?: VncProfile[];
+}
+
+/** A saved VNC connection. The password lives in the keychain (`vnc:<id>:password`).
+ *  `user` is only for macOS Screen Sharing (sign in with a Mac account). */
+export interface VncProfile {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  /** Reach the computer through a port forward over this saved SSH host (VNC is unencrypted). */
+  via_ssh_profile_id?: string | null;
+  /** "server" (keep the server's size, default) or "fit" (ask the server to follow the pane). */
+  resolution?: string | null;
+  clipboard?: boolean | null;
+  view_only?: boolean | null;
+  /** Leave other viewers connected (default true). */
+  shared?: boolean | null;
+  folder_id?: string | null;
+  tags?: string[];
 }
 
 /** A saved Remote Desktop (RDP) connection. The password and RD Gateway
@@ -383,6 +405,8 @@ export interface RdpProfile {
   resolution?: string | null;
   /** Remote desktop scale percent (100–500); empty = follow this device. */
   scale?: number | null;
+  /** Desktop at physical pixels on HiDPI screens (sharper, but 4× the pixels). */
+  sharp?: boolean | null;
   /** Share text through the clipboard (default true). */
   clipboard?: boolean | null;
   admin_session?: boolean | null;
@@ -429,6 +453,7 @@ export interface ImportSummary {
   notes: number;
   api?: number;
   rdp?: number;
+  vnc?: number;
   secrets: number;
 }
 
@@ -623,8 +648,8 @@ export function cleanTags(raw: string | string[] | null | undefined): string[] {
 }
 
 /** Every tag used by any profile, sorted. */
-export function allTags(store: { ssh: { tags?: string[] }[]; sftp: { tags?: string[] }[]; tunnel: { tags?: string[] }[]; db: { tags?: string[] }[]; api_collections?: { tags?: string[] }[]; rdp?: { tags?: string[] }[] }): string[] {
+export function allTags(store: { ssh: { tags?: string[] }[]; sftp: { tags?: string[] }[]; tunnel: { tags?: string[] }[]; db: { tags?: string[] }[]; api_collections?: { tags?: string[] }[]; rdp?: { tags?: string[] }[]; vnc?: { tags?: string[] }[] }): string[] {
   const set = new Set<string>();
-  for (const list of [store.ssh, store.sftp, store.tunnel, store.db, store.api_collections ?? [], store.rdp ?? []]) for (const p of list) for (const t of p.tags ?? []) set.add(t);
+  for (const list of [store.ssh, store.sftp, store.tunnel, store.db, store.api_collections ?? [], store.rdp ?? [], store.vnc ?? []]) for (const p of list) for (const t of p.tags ?? []) set.add(t);
   return [...set].sort();
 }

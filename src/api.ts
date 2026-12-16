@@ -34,6 +34,7 @@ import type {
   TunnelInfo,
   TunnelProfile,
   RdpProfile,
+  VncProfile,
 } from "./types";
 
 /** What a Remote Desktop pane asks `rdp_connect` for. */
@@ -49,6 +50,16 @@ export type RdpConnectRequest = {
   scale?: number | null;
 };
 
+/** What a VNC pane asks `vnc_connect` for. */
+export type VncConnectRequest = {
+  session_id: string;
+  profile_id?: string | null;
+  adhoc?: VncProfile | null;
+  password?: string | null;
+  width: number;
+  height: number;
+};
+
 /** Events a Remote Desktop session reports to its pane. */
 export type RdpEvent =
   | { type: "status"; text: string }
@@ -56,6 +67,7 @@ export type RdpEvent =
   | { type: "reconnecting"; attempt: number; max: number }
   | { type: "auth"; kerberos: boolean }
   | { type: "size"; width: number; height: number }
+  | { type: "stats"; fps: number; ups: number; kbps: number }
   | { type: "pointer"; mode: "default" | "hidden" }
   | { type: "pointer"; mode: "bitmap"; width: number; height: number; hx: number; hy: number; rgba: string }
   | { type: "clipboard"; chars: number }
@@ -67,7 +79,8 @@ export type RdpEvent =
 
 /** One input event for `rdp_input` (keys are PC/AT set-1 scancodes, 0xE0xx = extended). */
 export type RdpInputEv =
-  | { t: "key"; code: number; down: boolean }
+  /** `k`: KeyboardEvent.key, used by VNC to send the typed character's keysym. */
+  | { t: "key"; code: number; down: boolean; k?: string }
   | { t: "uni"; ch: string; down: boolean }
   | { t: "move"; x: number; y: number }
   | { t: "btn"; b: number; down: boolean }
@@ -253,6 +266,28 @@ export const api = {
   rdpForgetCert: (hostKey: string) => invoke<void>("rdp_forget_cert", { hostKey }),
   rdpParseFile: (text: string, fileName?: string | null) =>
     invoke<RdpProfile>("rdp_parse_file", { text, fileName: fileName ?? null }),
+
+  // ---- VNC (vnc.rs) — same pane, frame format and input events as RDP ----
+  vncProfileSave: (profile: VncProfile, password?: string | null) =>
+    invoke<VncProfile>("vnc_profile_save", { profile, password: password ?? null }),
+  vncProfileDelete: (id: string) => invoke<void>("vnc_profile_delete", { id }),
+  vncConnect: (
+    req: VncConnectRequest,
+    onFrame: (buf: ArrayBuffer) => void,
+    onEvent: (ev: RdpEvent) => void,
+  ) => {
+    const frames = new Channel<ArrayBuffer>();
+    frames.onmessage = onFrame;
+    const events = new Channel<RdpEvent>();
+    events.onmessage = onEvent;
+    return invoke<{ session_id: string; label: string; via: string | null; desktop: string }>("vnc_connect", { req, frames, events });
+  },
+  vncInput: (sessionId: string, events: RdpInputEv[]) => invoke<void>("vnc_input", { sessionId, events }),
+  vncFrameAck: (sessionId: string) => invoke<void>("vnc_frame_ack", { sessionId }),
+  vncResize: (sessionId: string, width: number, height: number) => invoke<void>("vnc_resize", { sessionId, width, height }),
+  vncDisconnect: (sessionId: string) => invoke<void>("vnc_disconnect", { sessionId }),
+  vncClipboardPush: (sessionId: string, text?: string | null) =>
+    invoke<boolean>("vnc_clipboard_push", { sessionId, text: text ?? null }),
 
   folderCreate: (name: string) => invoke<Folder>("folder_create", { name, kind: "all" }),
   folderRename: (id: string, name: string) => invoke<void>("folder_rename", { id, name }),

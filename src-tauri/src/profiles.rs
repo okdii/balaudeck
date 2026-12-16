@@ -266,6 +266,10 @@ pub struct RdpProfile {
     /// Remote desktop scale in percent (100–500); None follows the device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scale: Option<u32>,
+    /// Desktop at this screen's physical pixels (sharper on Retina/HiDPI, but
+    /// 4× the pixels to send and draw). Default: the pane's logical size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharp: Option<bool>,
     /// Share text through the clipboard (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clipboard: Option<bool>,
@@ -286,6 +290,45 @@ pub struct RdpProfile {
 
 fn default_rdp_port() -> u16 {
     3389
+}
+
+/// A saved VNC connection (vnc.rs). The password (`vnc:<id>:password`) lives
+/// in the keychain. `user` is only for macOS Screen Sharing (Apple Remote
+/// Desktop sign-in with a Mac account); plain VNC servers use the password alone.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct VncProfile {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    #[serde(default = "default_vnc_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub user: String,
+    /// Reach the host through a local port forward over this saved SSH host
+    /// (VNC itself is unencrypted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_ssh_profile_id: Option<String>,
+    /// "server" (keep the server's size, default) or "fit" (ask the server to
+    /// follow the pane; only servers with ExtendedDesktopSize can).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    /// Share text through the clipboard (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard: Option<bool>,
+    /// Watch only: no keyboard or mouse input is sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_only: Option<bool>,
+    /// Leave other viewers connected (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<bool>,
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+fn default_vnc_port() -> u16 {
+    5900
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -314,6 +357,9 @@ pub struct ProfileStore {
     /// Remote Desktop (RDP) connections.
     #[serde(default)]
     pub rdp: Vec<RdpProfile>,
+    /// VNC connections.
+    #[serde(default)]
+    pub vnc: Vec<VncProfile>,
 }
 
 /// A saved HTTP request collection. The tree of folders/requests is owned by
@@ -1085,6 +1131,38 @@ pub fn rdp_profile_delete(app: AppHandle, id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Upsert a VNC profile. `password`: Some("") removes the stored one, None
+/// leaves it unchanged.
+#[tauri::command]
+pub fn vnc_profile_save(app: AppHandle, mut profile: VncProfile, password: Option<String>) -> Result<VncProfile, String> {
+    if profile.id.is_empty() {
+        profile.id = uuid::Uuid::new_v4().to_string();
+    }
+    if profile.port == 0 {
+        profile.port = 5900;
+    }
+    let mut store = read_store(&app)?;
+    if let Some(existing) = store.vnc.iter_mut().find(|p| p.id == profile.id) {
+        *existing = profile.clone();
+    } else {
+        store.vnc.push(profile.clone());
+    }
+    write_store(&app, &store)?;
+    if let Some(p) = password {
+        set_secret("vnc", &profile.id, "password", if p.is_empty() { None } else { Some(&p) })?;
+    }
+    Ok(profile)
+}
+
+#[tauri::command]
+pub fn vnc_profile_delete(app: AppHandle, id: String) -> Result<(), String> {
+    let mut store = read_store(&app)?;
+    store.vnc.retain(|p| p.id != id);
+    write_store(&app, &store)?;
+    delete_all_secrets("vnc", &id, &["password"]);
+    Ok(())
+}
+
 // ---- Folders ----------------------------------------------------------------
 
 #[tauri::command]
@@ -1146,6 +1224,11 @@ pub fn folder_delete(app: AppHandle, id: String) -> Result<(), String> {
         }
     }
     for p in store.rdp.iter_mut() {
+        if p.folder_id.as_deref() == Some(id.as_str()) {
+            p.folder_id = parent.clone();
+        }
+    }
+    for p in store.vnc.iter_mut() {
         if p.folder_id.as_deref() == Some(id.as_str()) {
             p.folder_id = parent.clone();
         }
@@ -1236,6 +1319,11 @@ pub fn profile_set_folder(
                 p.folder_id = folder_id;
             }
         }
+        "vnc" => {
+            if let Some(p) = store.vnc.iter_mut().find(|p| p.id == id) {
+                p.folder_id = folder_id;
+            }
+        }
         _ => {
             if let Some(p) = store.db.iter_mut().find(|p| p.id == id) {
                 p.folder_id = folder_id;
@@ -1318,6 +1406,14 @@ pub fn profile_duplicate(app: AppHandle, kind: String, id: String) -> Result<Pro
             store.rdp.push(dup);
             copy_secret("rdp", &id, &new_id, "password");
             copy_secret("rdp", &id, &new_id, "gateway_password");
+        }
+        "vnc" => {
+            let src = store.vnc.iter().find(|p| p.id == id).ok_or("profile not found")?;
+            let mut dup = src.clone();
+            dup.id = new_id.clone();
+            dup.name = format!("{} copy", src.name);
+            store.vnc.push(dup);
+            copy_secret("vnc", &id, &new_id, "password");
         }
         "api" => {
             let src = store.api_collections.iter().find(|c| c.id == id).ok_or("collection not found")?;
@@ -1749,6 +1845,9 @@ fn secret_accounts(store: &ProfileStore) -> Vec<String> {
         a.push(keychain_account("rdp", &p.id, "password"));
         a.push(keychain_account("rdp", &p.id, "gateway_password"));
     }
+    for p in &store.vnc {
+        a.push(keychain_account("vnc", &p.id, "password"));
+    }
     a.sort();
     a.dedup();
     a
@@ -1775,6 +1874,8 @@ pub struct ImportSummary {
     pub api: usize,
     /// Remote Desktop connections.
     pub rdp: usize,
+    /// VNC connections.
+    pub vnc: usize,
     pub secrets: usize,
 }
 
@@ -1866,6 +1967,10 @@ fn prune_dangling(store: &mut ProfileStore) {
         clear_if_absent(&mut p.folder_id, &folder_ids);
         clear_if_absent(&mut p.via_ssh_profile_id, &ssh_ids);
     }
+    for p in store.vnc.iter_mut() {
+        clear_if_absent(&mut p.folder_id, &folder_ids);
+        clear_if_absent(&mut p.via_ssh_profile_id, &ssh_ids);
+    }
     for q in store.queries.iter_mut() {
         clear_if_absent(&mut q.db_profile_id, &db_ids);
     }
@@ -1928,6 +2033,7 @@ pub fn connections_import(
     sum.api = upsert(&mut store.api_collections, incoming.store.api_collections, |c| &c.id)
         + upsert(&mut store.api_envs, incoming.store.api_envs, |e| &e.id);
     sum.rdp = upsert(&mut store.rdp, incoming.store.rdp, |p| &p.id);
+    sum.vnc = upsert(&mut store.vnc, incoming.store.vnc, |p| &p.id);
     prune_dangling(&mut store);
     write_store(&app, &store)?;
     // Count only the secrets that actually landed, so a keychain failure shows

@@ -58,6 +58,7 @@ const GLYPH: Record<ConnKind, IconName> = {
   db: "database",
   api: "api",
   rdp: "monitor",
+  vnc: "screenShare",
 };
 
 const NEW_TYPES: {
@@ -75,6 +76,7 @@ const NEW_TYPES: {
   { kind: "db", label: "Object storage", engine: "s3", icon: "bucket", color: DB_ENGINES.s3.color },
   { kind: "api", label: "HTTP API" },
   { kind: "rdp", label: "Remote Desktop" },
+  { kind: "vnc", label: "VNC" },
 ];
 
 /** Requests in a saved API collection tree (folders recursed). */
@@ -307,6 +309,18 @@ export function Sidebar(props: Props) {
           (p.via_ssh_profile_id ? " · tunnel" : "") +
           (p.gateway_host ? " · gateway" : ""),
         glyph: GLYPH.rdp,
+        folderId: p.folder_id ?? null,
+        tags: p.tags ?? [],
+      };
+    }),
+    ...(store.vnc ?? []).map((p) => {
+      const endp = p.host ? `${p.user ? p.user + "@" : ""}${p.host}${p.port && p.port !== 5900 ? ":" + p.port : ""}` : "";
+      return {
+        id: p.id,
+        kind: "vnc" as ConnKind,
+        name: p.name || endp || "VNC",
+        sub: (p.name ? endp : "") + (p.via_ssh_profile_id ? " · tunnel" : "") + (p.view_only ? " · view only" : ""),
+        glyph: GLYPH.vnc,
         folderId: p.folder_id ?? null,
         tags: p.tags ?? [],
       };

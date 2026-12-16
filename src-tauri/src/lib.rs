@@ -20,6 +20,7 @@ mod spa;
 mod profiles;
 mod rdp;
 mod rdp_audio;
+mod vnc;
 mod s3;
 mod sftp;
 mod ftp;
@@ -69,6 +70,7 @@ pub fn run() {
         .manage(ftp::FtpState::default())
         .manage(tunnel::TunnelState::default())
         .manage(rdp::RdpState::default())
+        .manage(vnc::VncState::default())
         .manage(local::LocalState::default())
         .manage(gdrive::GdriveState::default())
         .setup(|app| {
@@ -285,6 +287,14 @@ pub fn run() {
             rdp::rdp_known_certs,
             rdp::rdp_forget_cert,
             rdp::rdp_parse_file,
+            profiles::vnc_profile_save,
+            profiles::vnc_profile_delete,
+            vnc::vnc_connect,
+            vnc::vnc_input,
+            vnc::vnc_frame_ack,
+            vnc::vnc_resize,
+            vnc::vnc_disconnect,
+            vnc::vnc_clipboard_push,
             local::local_open,
             local::list_shells,
             local::local_write,

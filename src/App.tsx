@@ -13,6 +13,7 @@ import { ApiPanel } from "./ApiPanel";
 import { ApiConnEditor } from "./ApiConnEditor";
 import { RdpPanel } from "./RdpPanel";
 import { RdpEditor } from "./RdpEditor";
+import { VncEditor } from "./VncEditor";
 import { Sidebar } from "./Sidebar";
 import { refreshSupporter, useSupporter } from "./supporter";
 import { ProfileEditor } from "./ProfileEditor";
@@ -62,11 +63,12 @@ import type {
   SshProfile,
   TunnelProfile,
   RdpProfile,
+  VncProfile,
 } from "./types";
 import { ErDiagram, type ErdRequest } from "./ErDiagram";
 import "./App.css";
 
-type PaneKind = "local" | "ssh" | "sftp" | "tunnel" | "db" | "note" | "erd" | "api" | "rdp";
+type PaneKind = "local" | "ssh" | "sftp" | "tunnel" | "db" | "note" | "erd" | "api" | "rdp" | "vnc";
 
 interface Pane {
   id: string;
@@ -82,6 +84,8 @@ interface Pane {
   tunnelProfile?: TunnelProfile | null;
   /** Remote Desktop pane: the saved computer (refreshed from the store by id). */
   rdpProfile?: RdpProfile | null;
+  /** VNC pane: the saved computer (refreshed from the store by id). */
+  vncProfile?: VncProfile | null;
   noteId?: string | null;
   autoConnect?: boolean;
   /** ER diagram pane: key into the in-memory request map (connection details
@@ -217,6 +221,7 @@ type EditorState =
   | { kind: "tunnel"; profile?: TunnelProfile; folderId?: string | null }
   | { kind: "api"; profile?: ApiCollectionRec; folderId?: string | null }
   | { kind: "rdp"; profile?: RdpProfile; folderId?: string | null }
+  | { kind: "vnc"; profile?: VncProfile; folderId?: string | null }
   | null;
 
 const KIND_META: Record<PaneKind, { icon: IconName; label: string }> = {
@@ -229,6 +234,7 @@ const KIND_META: Record<PaneKind, { icon: IconName; label: string }> = {
   erd: { icon: "layers", label: "ER diagram" },
   api: { icon: "api", label: "HTTP API" },
   rdp: { icon: "monitor", label: "Remote Desktop" },
+  vnc: { icon: "screenShare", label: "VNC" },
 };
 
 // Entries the user can spawn from the +/split menus. Note panes aren't here —
@@ -252,6 +258,7 @@ const NEW_PANE_ITEMS: NewPaneItem[] = [
   { key: "db", label: "Database", icon: KIND_META.db.icon, color: connColor("db"), kind: "db", dbEngine: "mysql" },
   { key: "s3", label: "Object storage", icon: "bucket", color: DB_ENGINES.s3.color, kind: "db", dbEngine: "s3" },
   { key: "rdp", label: "Remote Desktop", icon: KIND_META.rdp.icon, color: connColor("rdp"), kind: "rdp" },
+  { key: "vnc", label: "VNC", icon: KIND_META.vnc.icon, color: connColor("vnc"), kind: "vnc" },
 ];
 
 /** A short tab/pane title for a note: its title, else its first line, capped. */
@@ -1266,6 +1273,9 @@ function App() {
     } else if (kind === "rdp") {
       const p = (store.rdp ?? []).find((x) => x.id === id);
       if (p) openTab({ kind: "rdp", title: p.name || p.host, rdpProfile: p, autoConnect: true });
+    } else if (kind === "vnc") {
+      const p = (store.vnc ?? []).find((x) => x.id === id);
+      if (p) openTab({ kind: "vnc", title: p.name || p.host, vncProfile: p, autoConnect: true });
     } else {
       const p = store.db.find((x) => x.id === id);
       if (p) openTab({ kind: "db", title: dbTitle(p), dbProfile: p });
@@ -1281,6 +1291,7 @@ function App() {
     else if (kind === "api")
       openEditor({ kind, profile: (store.api_collections ?? []).find((x) => x.id === id) });
     else if (kind === "rdp") openEditor({ kind, profile: (store.rdp ?? []).find((x) => x.id === id) });
+    else if (kind === "vnc") openEditor({ kind, profile: (store.vnc ?? []).find((x) => x.id === id) });
     else openEditor({ kind, profile: store.db.find((x) => x.id === id) });
   }
 
@@ -1290,6 +1301,7 @@ function App() {
     else if (kind === "tunnel") await api.tunnelProfileDelete(id);
     else if (kind === "api") await api.apiCollectionDelete(id);
     else if (kind === "rdp") await api.rdpProfileDelete(id);
+    else if (kind === "vnc") await api.vncProfileDelete(id);
     else await api.dbProfileDelete(id);
     reload();
   }
@@ -1368,6 +1380,17 @@ function App() {
         color: connColor("rdp"),
         run: () => selectProfile("rdp", p.id),
       });
+    for (const p of store.vnc ?? [])
+      items.push({
+        id: `vnc:${p.id}`,
+        group: "Connections",
+        title: p.name || p.host,
+        subtitle: sub(`vnc ${p.user ? p.user + "@" : ""}${p.host}`, p.folder_id),
+        keywords: "vnc screen sharing remote mac linux",
+        icon: KIND_META.vnc.icon,
+        color: connColor("vnc"),
+        run: () => selectProfile("vnc", p.id),
+      });
     for (const p of store.db) {
       const meta = DB_ENGINES[p.engine ?? "mysql"];
       items.push({
@@ -1405,6 +1428,7 @@ function App() {
     act("add-sftp", "Add SFTP connection…", "plus", () => openEditor({ kind: "sftp" }), { keywords: "new profile" });
     act("add-tunnel", "Add tunnel…", "plus", () => openEditor({ kind: "tunnel" }), { keywords: "new profile port forward" });
     act("add-rdp", "Add Remote Desktop…", "plus", () => openEditor({ kind: "rdp" }), { keywords: "new profile rdp windows" });
+    act("add-vnc", "Add VNC connection…", "plus", () => openEditor({ kind: "vnc" }), { keywords: "new profile vnc screen sharing mac" });
     act("settings", "Settings", "cog", () => setSettingsOpen(true), { keywords: "preferences options known hosts" });
     act("privacy", privacy ? "Privacy mode: turn off" : "Privacy mode: turn on", privacy ? "eye" : "eyeOff", togglePrivacy, {
       hint: `${mod}⇧.`,
@@ -1733,6 +1757,20 @@ function App() {
               dcSignal={paneDc[p.id] || 0}
               onSession={(label) => setSession(p.id, label)}
               onEdit={(prof) => openEditor({ kind: "rdp", profile: prof })}
+            />
+          )}
+          {p.kind === "vnc" && (
+            <RdpPanel
+              proto="vnc"
+              paneId={p.id}
+              profile={(p.vncProfile && (store.vnc ?? []).find((x) => x.id === p.vncProfile!.id)) ?? p.vncProfile}
+              rdpProfiles={store.vnc ?? []}
+              sshProfiles={store.ssh}
+              folders={store.folders}
+              autoConnect={p.autoConnect}
+              dcSignal={paneDc[p.id] || 0}
+              onSession={(label) => setSession(p.id, label)}
+              onEdit={(prof) => openEditor({ kind: "vnc", profile: prof as VncProfile })}
             />
           )}
           {p.kind === "note" && <NotePane note={noteForPane ?? undefined} onSave={saveNote} />}
@@ -2265,7 +2303,21 @@ function App() {
           }}
         />
       )}
-      {editor && editor.kind !== "api" && editor.kind !== "rdp" && (
+      {editor?.kind === "vnc" && (
+        <VncEditor
+          initial={editor.profile}
+          presetFolder={editor.folderId}
+          folders={store.folders}
+          sshProfiles={store.ssh}
+          knownTags={allTags(store)}
+          onClose={() => setEditor(null)}
+          onSaved={async (prof, isNew) => {
+            await reload();
+            if (isNew) openTab({ kind: "vnc", title: prof.name || prof.host, vncProfile: prof, autoConnect: true });
+          }}
+        />
+      )}
+      {editor && editor.kind !== "api" && editor.kind !== "rdp" && editor.kind !== "vnc" && (
         <ProfileEditor
           kind={editor.kind}
           initial={editor.profile}

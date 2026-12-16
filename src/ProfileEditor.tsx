@@ -48,6 +48,7 @@ const LABEL: Record<ConnKind, string> = {
   db: "Database",
   api: "HTTP API",
   rdp: "Remote Desktop",
+  vnc: "VNC",
 };
 
 /** Preset accent colours for tagging a connection (red…slate, spread round the

@@ -1,14 +1,15 @@
-// Remote Desktop (RDP) pane. The session itself runs in Rust (rdp.rs, on
-// IronRDP); this pane draws the frames it sends onto a <canvas> and turns
-// keyboard / mouse / touch input into RDP input events. Passwords never pass
-// through here for saved connections — the backend reads them from the keychain.
+// Remote Desktop (RDP) and VNC pane. The session itself runs in Rust (rdp.rs on
+// IronRDP, vnc.rs on vnc-rs); this pane draws the frames it sends onto a
+// <canvas> and turns keyboard / mouse / touch input into input events (the same
+// format for both: the VNC backend maps them to X11 keysyms). Passwords never
+// pass through here for saved connections — the backend reads the keychain.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type RdpEvent, type RdpInputEv } from "./api";
 import { Icon } from "./Icon";
 import { ConnectLauncher, type Preset } from "./SessionUI";
 import { SC, scancodeFor } from "./rdpKeys";
-import type { Folder, RdpProfile, SshProfile } from "./types";
+import type { Folder, RdpProfile, SshProfile, VncProfile } from "./types";
 
 type Phase = "idle" | "connecting" | "connected" | "closed";
 
@@ -42,9 +43,20 @@ function desktopSize(profile: RdpProfile | null, cssW: number, cssH: number): { 
     const w = Math.max(1024, Math.round(cssW));
     return { w, h: Math.max(600, Math.round(w * aspect)), scale: profile?.scale ?? 100 };
   }
-  // Desktop: physical pixels for crisp text, with a matching DPI scale.
+  if (!profile?.sharp) {
+    // Desktop default: the pane's logical size. On a Retina screen physical
+    // pixels are 4× the data to encode, send, decode and draw, which is what
+    // makes a session feel laggy; "Sharp" in the editor opts into it.
+    return { w: Math.round(cssW), h: Math.round(cssH), scale: profile?.scale ?? 100 };
+  }
+  // Sharp: physical pixels for crisp text, with a matching DPI scale.
   const scale = profile?.scale ?? Math.min(500, Math.max(100, Math.round((dpr * 100) / 25) * 25));
   return { w: Math.round(cssW * dpr), h: Math.round(cssH * dpr), scale };
+}
+
+/** Remote pixels per CSS pixel at 1:1: only a "Sharp" RDP desktop is in physical pixels. */
+function pixelRatio(proto: string, profile: RdpProfile | null): number {
+  return proto === "rdp" && profile?.sharp && !coarse() ? Math.max(1, Math.min(window.devicePixelRatio || 1, 3)) : 1;
 }
 
 function rgbaToDataUrl(b64: string, w: number, h: number): string | null {
@@ -62,7 +74,26 @@ function rgbaToDataUrl(b64: string, w: number, h: number): string | null {
   }
 }
 
+/** Backend calls for each protocol (same shapes; see api.ts). */
+const BACKEND = {
+  rdp: {
+    input: api.rdpInput,
+    ack: api.rdpFrameAck,
+    resize: (sid: string, w: number, h: number, scale?: number) => api.rdpResize(sid, w, h, scale),
+    disconnect: api.rdpDisconnect,
+    clip: api.rdpClipboardPush,
+  },
+  vnc: {
+    input: api.vncInput,
+    ack: api.vncFrameAck,
+    resize: (sid: string, w: number, h: number) => api.vncResize(sid, w, h),
+    disconnect: api.vncDisconnect,
+    clip: api.vncClipboardPush,
+  },
+};
+
 export function RdpPanel({
+  proto = "rdp",
   paneId,
   profile,
   rdpProfiles,
@@ -73,6 +104,8 @@ export function RdpPanel({
   onSession,
   onEdit,
 }: {
+  /** "vnc": the same pane drives a VNC session (profiles are VncProfile). */
+  proto?: "rdp" | "vnc";
   paneId: string;
   profile?: RdpProfile | null;
   rdpProfiles: RdpProfile[];
@@ -83,14 +116,17 @@ export function RdpPanel({
   onSession?: (label: string) => void;
   onEdit?: (p: RdpProfile) => void;
 }) {
-  const sid = `rdp-${paneId}`;
+  const vnc = proto === "vnc";
+  const P = BACKEND[proto];
+  const defaultPort = vnc ? 5900 : 3389;
+  const sid = `${proto}-${paneId}`;
   const [selectedId, setSelectedId] = useState(profile?.id ?? "");
   const saved = useMemo(
     () => rdpProfiles.find((p) => p.id === selectedId) ?? (profile && profile.id === selectedId ? profile : null),
     [rdpProfiles, selectedId, profile],
   );
   const [manualOpen, setManualOpen] = useState(!profile && rdpProfiles.length === 0);
-  const [adhoc, setAdhoc] = useState<RdpProfile>({ id: "", name: "", host: "", port: 3389, user: "" });
+  const [adhoc, setAdhoc] = useState<RdpProfile>({ id: "", name: "", host: "", port: defaultPort, user: "" });
   const [adhocPass, setAdhocPass] = useState("");
 
   const [phase, setPhase] = useState<Phase>("idle");
@@ -103,6 +139,8 @@ export function RdpPanel({
   const [credPass, setCredPass] = useState("");
   const [credSave, setCredSave] = useState(true);
   const [fb, setFb] = useState<{ w: number; h: number } | null>(null);
+  /** Throughput the backend reports every 2 s (shown on hover over the status). */
+  const [stats, setStats] = useState<{ fps: number; kbps: number } | null>(null);
   const [notice, setNotice] = useState("");
   const [zoom, setZoom] = useState<{ s: number; x: number; y: number }>({ s: 1, x: 0, y: 0 });
   const [fitMode, setFitMode] = useState(true);
@@ -144,10 +182,10 @@ export function RdpPanel({
       rdpProfiles.map((p) => ({
         id: p.id,
         label: p.name || p.host,
-        sub: `${p.user ? p.user + "@" : ""}${p.host}${p.port && p.port !== 3389 ? ":" + p.port : ""}`,
+        sub: `${p.user ? p.user + "@" : ""}${p.host}${p.port && p.port !== defaultPort ? ":" + p.port : ""}`,
         folderId: p.folder_id ?? null,
       })),
-    [rdpProfiles],
+    [rdpProfiles, defaultPort],
   );
 
   // ---- input plumbing ----------------------------------------------------------
@@ -166,8 +204,8 @@ export function RdpPanel({
     }
     const batch = queue.current;
     queue.current = [];
-    api.rdpInput(sid, batch).catch(() => {});
-  }, [sid]);
+    P.input(sid, batch).catch(() => {});
+  }, [sid, P]);
   const send = useCallback(
     (evs: RdpInputEv[], now = false) => {
       // A pending pointer move goes first: a click must land where the pointer
@@ -244,11 +282,11 @@ export function RdpPanel({
         ackScheduled.current = true;
         requestAnimationFrame(() => {
           ackScheduled.current = false;
-          api.rdpFrameAck(sid).catch(() => {});
+          P.ack(sid).catch(() => {});
         });
       }
     },
-    [sid],
+    [sid, P],
   );
 
   const onEvent = useCallback(
@@ -264,13 +302,16 @@ export function RdpPanel({
           setError("");
           setNotice(ev.reconnected ? "Reconnected" : "");
           canvasRef.current?.focus();
-          if (!coarse()) api.rdpClipboardPush(sid).catch(() => {});
+          if (!coarse()) P.clip(sid).catch(() => {});
           break;
         case "reconnecting":
           setStatus(`Connection lost — reconnecting (${ev.attempt}/${ev.max})…`);
           break;
         case "size":
           setFb({ w: ev.width, h: ev.height });
+          break;
+        case "stats":
+          setStats({ fps: ev.fps, kbps: ev.kbps });
           break;
         case "pointer":
           if (ev.mode === "hidden") setCursorHidden(true);
@@ -296,6 +337,8 @@ export function RdpPanel({
         case "error":
           setError(ev.message);
           setPhase("closed");
+          // Mobile: a link the OS dropped while we were in the background.
+          if (!userClosed.current && document.visibilityState === "hidden") resumeReconnect.current = true;
           break;
         case "closed":
           setPhase("closed");
@@ -306,7 +349,7 @@ export function RdpPanel({
           break;
       }
     },
-    [sid],
+    [sid, P],
   );
 
   // ---- connect / disconnect ---------------------------------------------------------
@@ -341,7 +384,13 @@ export function RdpPanel({
       };
       lastReq.current = { password: req.password ?? undefined, gatewayPassword: req.gateway_password ?? undefined };
       try {
-        const info = await api.rdpConnect(req, onFrame, onEvent(gen));
+        const info = vnc
+          ? await api.vncConnect(
+              { session_id: sid, profile_id: req.profile_id, adhoc: req.adhoc as VncProfile | null, password: req.password, width: w, height: h },
+              onFrame,
+              onEvent(gen),
+            )
+          : await api.rdpConnect(req, onFrame, onEvent(gen));
         if (gen !== generation.current) return;
         setLabel(info.via ? `${info.label} via ${info.via}` : info.label);
       } catch (e) {
@@ -359,16 +408,16 @@ export function RdpPanel({
         }
       }
     },
-    [saved, adhoc, adhocPass, sid, onFrame, onEvent],
+    [saved, adhoc, adhocPass, sid, onFrame, onEvent, vnc],
   );
 
   const disconnect = useCallback(() => {
     userClosed.current = true;
     generation.current++;
-    api.rdpDisconnect(sid).catch(() => {});
+    P.disconnect(sid).catch(() => {});
     setPhase("idle");
     setStatus("");
-  }, [sid]);
+  }, [sid, P]);
 
   // Session label in the pane head.
   const onSessionRef = useRef(onSession);
@@ -394,7 +443,7 @@ export function RdpPanel({
   }, [dcSignal]);
 
   // Closing the pane ends the session.
-  useEffect(() => () => void api.rdpDisconnect(sid).catch(() => {}), [sid]);
+  useEffect(() => () => void P.disconnect(sid).catch(() => {}), [sid, P]);
 
   // Mobile: the OS suspends us in the background and the link drops; reconnect
   // when the app comes back if the session ended while hidden.
@@ -404,12 +453,12 @@ export function RdpPanel({
         resumeReconnect.current = false;
         connect(lastReq.current ?? undefined);
       } else if (document.visibilityState === "visible" && phaseRef.current === "connected" && !coarse()) {
-        api.rdpClipboardPush(sid).catch(() => {});
+        P.clip(sid).catch(() => {});
       }
     };
     document.addEventListener("visibilitychange", onVis);
     return () => document.removeEventListener("visibilitychange", onVis);
-  }, [connect, sid]);
+  }, [connect, sid, P]);
 
   // Follow the pane size ("fit" resolution only), debounced.
   useEffect(() => {
@@ -421,13 +470,14 @@ export function RdpPanel({
       t = window.setTimeout(() => {
         if (phaseRef.current !== "connected") return;
         const target = saved ?? adhoc;
-        if (target.resolution && target.resolution !== "fit") return;
+        // RDP follows the pane unless a fixed size is set; VNC only when asked to.
+        if (vnc ? target.resolution !== "fit" : target.resolution && target.resolution !== "fit") return;
         const r = stage.getBoundingClientRect();
         if (r.width < 50 || r.height < 50) return; // hidden tab / collapsed pane
         const { w, h, scale } = desktopSize(target, r.width, r.height);
         const f = fbRef.current;
         if (f && Math.abs(f.w - w) < 8 && Math.abs(f.h - h) < 8) return;
-        api.rdpResize(sid, w, h, scale).catch(() => {});
+        P.resize(sid, w, h, scale).catch(() => {});
       }, 400);
     });
     ro.observe(stage);
@@ -435,7 +485,7 @@ export function RdpPanel({
       ro.disconnect();
       window.clearTimeout(t);
     };
-  }, [saved, adhoc, sid]);
+  }, [saved, adhoc, sid, vnc, P]);
 
   // ---- coordinates -----------------------------------------------------------------
   const toRemote = useCallback((clientX: number, clientY: number) => {
@@ -470,13 +520,12 @@ export function RdpPanel({
         e.stopPropagation();
         // Paste: hand the local clipboard to the remote first.
         if (down && e.code === "KeyV" && (e.ctrlKey || e.metaKey)) {
-          api
-            .rdpClipboardPush(sid)
+          P.clip(sid)
             .catch(() => {})
-            .finally(() => send([{ t: "key", code, down }], true));
+            .finally(() => send([{ t: "key", code, down, k: e.key }], true));
           return;
         }
-        send([{ t: "key", code, down }], true);
+        send([{ t: "key", code, down, k: e.key }], true);
       } else if (down && e.key.length === 1) {
         e.preventDefault();
         send([{ t: "uni", ch: e.key, down: true }], true);
@@ -486,7 +535,7 @@ export function RdpPanel({
     const ku = onKey(false);
     const blur = () => send([{ t: "release" }], true);
     const focus = () => {
-      if (phaseRef.current === "connected" && !coarse()) api.rdpClipboardPush(sid).catch(() => {});
+      if (phaseRef.current === "connected" && !coarse()) P.clip(sid).catch(() => {});
     };
     c.addEventListener("keydown", kd);
     c.addEventListener("keyup", ku);
@@ -498,7 +547,7 @@ export function RdpPanel({
       c.removeEventListener("blur", blur);
       c.removeEventListener("focus", focus);
     };
-  }, [mapCode, send, sid]);
+  }, [mapCode, send, sid, P]);
 
   // ---- mouse (precise pointers) ------------------------------------------------------
   const wheelAcc = useRef({ x: 0, y: 0 });
@@ -780,14 +829,14 @@ export function RdpPanel({
       const code = scancodeFor(e);
       if (code !== undefined && (e.key.length !== 1 || e.ctrlKey || e.altKey || e.metaKey)) {
         e.preventDefault();
-        send([{ t: "key", code: mapCode(code, e) ?? code, down: true }], true);
+        send([{ t: "key", code: mapCode(code, e) ?? code, down: true, k: e.key }], true);
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
       const code = scancodeFor(e);
       if (code !== undefined && (e.key.length !== 1 || e.ctrlKey || e.altKey || e.metaKey)) {
         e.preventDefault();
-        send([{ t: "key", code: mapCode(code, e) ?? code, down: false }], true);
+        send([{ t: "key", code: mapCode(code, e) ?? code, down: false, k: e.key }], true);
       }
     };
     ta.addEventListener("beforeinput", onBefore as EventListener);
@@ -818,7 +867,7 @@ export function RdpPanel({
   async function pasteText() {
     const text = window.prompt("Text to send to the remote clipboard (then paste there with Ctrl+V):");
     if (text) {
-      await api.rdpClipboardPush(sid, text).catch(() => {});
+      await P.clip(sid, text).catch(() => {});
       setNotice("Sent to the remote clipboard");
     }
   }
@@ -832,7 +881,11 @@ export function RdpPanel({
 
   async function submitCred() {
     const target = saved;
-    if (cred?.gateway) {
+    if (vnc) {
+      if (target && credSave) await api.vncProfileSave({ ...(target as VncProfile), user: credUser }, credPass);
+      else if (!target) setAdhoc((a) => ({ ...a, user: credUser }));
+      connect({ password: credPass, user: credUser });
+    } else if (cred?.gateway) {
       if (target && credSave) await api.rdpProfileSave({ ...target, gateway_user: credUser || target.gateway_user }, null, credPass);
       connect({ ...(lastReq.current ?? {}), gatewayPassword: credPass });
     } else {
@@ -855,7 +908,7 @@ export function RdpPanel({
   const scaleStyle: React.CSSProperties =
     fitMode || !fb
       ? { width: "100%", height: "100%", objectFit: "contain" }
-      : { width: fb.w / (window.devicePixelRatio || 1), height: fb.h / (window.devicePixelRatio || 1) };
+      : { width: fb.w / pixelRatio(proto, (saved as RdpProfile | null) ?? null), height: fb.h / pixelRatio(proto, (saved as RdpProfile | null) ?? null) };
 
   const vcPos = (() => {
     const c = canvasRef.current;
@@ -870,7 +923,10 @@ export function RdpPanel({
     <div className="rdp-panel">
       {phase === "connected" && (
         <div className="rdp-toolbar">
-          <span className="rdp-status">
+          <span
+            className="rdp-status"
+            title={stats ? `${fb ? `${fb.w}×${fb.h} · ` : ""}${stats.fps} fps · ${stats.kbps >= 1024 ? `${(stats.kbps / 1024).toFixed(1)} MB/s` : `${stats.kbps} KB/s`}` : undefined}
+          >
             <span className="dot ok" /> {label}
           </span>
           <span className="rdp-spacer" />
@@ -897,8 +953,8 @@ export function RdpPanel({
             </>
           )}
           {!touchUi && (
-            <button className="ghost sm" onClick={() => tapKey(SC.win)} title="Windows key (Start)">
-              Win
+            <button className="ghost sm" onClick={() => tapKey(SC.win)} title={vnc ? "Super (Windows / Command) key" : "Windows key (Start)"}>
+              {vnc ? "Super" : "Win"}
             </button>
           )}
           <button className="ghost sm" onClick={() => chord([SC.ctrl, SC.alt, SC.del])} title="Send Ctrl+Alt+Del">
@@ -938,9 +994,11 @@ export function RdpPanel({
                 <button className="ghost sm" onClick={() => chord([SC.alt, 0x3e])}>
                   Alt+F4
                 </button>
-                <button className="ghost sm" onClick={() => chord([SC.ctrl, SC.shift, SC.esc])}>
-                  Task Manager
-                </button>
+                {!vnc && (
+                  <button className="ghost sm" onClick={() => chord([SC.ctrl, SC.shift, SC.esc])}>
+                    Task Manager
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -980,14 +1038,14 @@ export function RdpPanel({
                   ⌘=Ctrl
                 </button>
               )}
-              {(saved ?? adhoc).resolution && (saved ?? adhoc).resolution !== "fit" && (
+              {(vnc ? (saved ?? adhoc).resolution !== "fit" : (saved ?? adhoc).resolution && (saved ?? adhoc).resolution !== "fit") && (
                 <button className="ghost sm" onClick={() => setFitMode((v) => !v)} title="Scale to fit / actual size">
                   {fitMode ? "Fit" : "1:1"}
                 </button>
               )}
             </>
           )}
-          <button className="ghost sm" onClick={disconnect} title="Disconnect (the remote session keeps running)">
+          <button className="ghost sm" onClick={disconnect} title={vnc ? "Disconnect" : "Disconnect (the remote session keeps running)"}>
             <Icon name="power" size={14} />
           </button>
         </div>
@@ -1095,11 +1153,12 @@ export function RdpPanel({
               }}
             >
               <h3>
-                <Icon name="user" size={16} /> {cred.gateway ? "RD Gateway sign-in" : "Sign in"}
+                <Icon name="user" size={16} /> {cred.gateway ? "RD Gateway sign-in" : vnc ? "VNC sign-in" : "Sign in"}
               </h3>
               <p className="muted">{cred.message}</p>
               <label>
-                User name <small>— DOMAIN\user, user@domain or a local account</small>
+                User name{" "}
+                <small>{vnc ? "— only for a Mac (Screen Sharing); leave empty for a VNC password" : "— DOMAIN\\user, user@domain or a local account"}</small>
                 <input value={credUser} onChange={(e) => setCredUser(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
               </label>
               <label>
@@ -1127,8 +1186,8 @@ export function RdpPanel({
         {(phase === "idle" || phase === "closed") && !cert && !cred && (
           <ConnectLauncher
             overlay={!!fb}
-            icon="monitor"
-            title="Remote Desktop"
+            icon={vnc ? "screenShare" : "monitor"}
+            title={vnc ? "VNC" : "Remote Desktop"}
             presets={presets}
             folders={folders}
             presetLabel="Choose a saved computer…"
@@ -1161,7 +1220,7 @@ export function RdpPanel({
                   <input
                     value={adhoc.host}
                     onChange={(e) => setAdhoc({ ...adhoc, host: e.target.value })}
-                    placeholder="server.example.com or 10.0.0.5"
+                    placeholder={vnc ? "mac.local or 10.0.0.5" : "server.example.com or 10.0.0.5"}
                     autoCapitalize="off"
                     autoCorrect="off"
                     spellCheck={false}
@@ -1178,11 +1237,11 @@ export function RdpPanel({
               </div>
               <div className="row">
                 <label className="grow">
-                  User name
+                  {vnc ? "Mac user (optional)" : "User name"}
                   <input
                     value={adhoc.user}
                     onChange={(e) => setAdhoc({ ...adhoc, user: e.target.value })}
-                    placeholder="DOMAIN\user"
+                    placeholder={vnc ? "only for macOS Screen Sharing" : "DOMAIN\\user"}
                     autoCapitalize="off"
                     autoCorrect="off"
                     spellCheck={false}
@@ -1208,6 +1267,9 @@ export function RdpPanel({
                     ))}
                   </select>
                 </label>
+              )}
+              {vnc && !adhoc.via_ssh_profile_id && (
+                <small className="muted">VNC isn't encrypted — go through an SSH host for anything outside your own network.</small>
               )}
               <button type="submit" disabled={!adhoc.host.trim()}>
                 <Icon name="play" size={14} /> Connect

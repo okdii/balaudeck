@@ -305,6 +305,10 @@ export function RdpEditor({
             </label>
           </div>
           <label className="check-row">
+            <input type="checkbox" checked={!!p.sharp} onChange={(e) => set("sharp", e.target.checked)} />
+            <span>Sharp on Retina / HiDPI screens (more data; can feel slower)</span>
+          </label>
+          <label className="check-row">
             <input type="checkbox" checked={p.clipboard !== false} onChange={(e) => set("clipboard", e.target.checked)} />
             <span>Share the clipboard (text)</span>
           </label>

@@ -105,6 +105,10 @@ ironrdp-tls = "0.3"
 # Remote audio playback (PCM via cpal; no Opus → no cmake). Linux builds need libasound2-dev.
 ironrdp-rdpsnd = "0.11"
 ironrdp-rdpsnd-native = { version = "0.9", default-features = false }
+# VNC (RFB) client engine for the VNC pane (vnc.rs): pure Rust, every platform.
+vnc-rs = "0.6"
+# Tight JPEG rectangles, if a VNC server sends them (already in the tree via image).
+zune-jpeg = "0.5"
 
 # HTTP API WebSocket mode (rustls; our own ClientConfig with the ring provider).
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
