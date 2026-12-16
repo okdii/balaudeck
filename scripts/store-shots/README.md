@@ -9,6 +9,13 @@ Renders the real React UI headlessly with a fake Tauri IPC (`mock.js` — invent
    - `node batch.cjs mac|ipad db,ai,ssh,schema,xfer,sftp,tunnel,s3,redis`
    - `node batch.cjs iphone|android db,ai,ssh,conn,redis,s3`
    - `node frame.cjs <device> <same scenes>` → `out/<device>/NN_<scene>.png`
+   - `a+b` in frame.cjs puts two raw scenes on one slide (store limits: 10 per Apple device, 8 on Play).
+   - New in 0.10: `draw` (Mac), `drawpad` (iPad), `drawphone` (phones), `rdp` (`WITH_VNC=0` on phones).
+     The 0.10.0 sets:
+     - mac: `draw,rdp,db,api,erd,ai,termai,ssh,schema+xfer,sftp+s3`
+     - ipad: `drawpad,rdp,db,api,ai,ssh,schema+xfer,sftp+s3,tunnel,redis`
+     - iphone: `drawphone,rdp,db,api,ai,ssh,conn,redis,s3,supporter`
+     - android: `drawphone,rdp,db,api,ai,ssh+conn,redis+s3,supporterand`
 4. Copy into fastlane: iPhone/iPad → `fastlane/screenshots/en-US/ios_{iphone,ipad}_NN_*.png`,
    Mac → `fastlane/screenshots-mac/en-US/`, Android → `fastlane/metadata/android/en-US/images/phoneScreenshots/`.
 

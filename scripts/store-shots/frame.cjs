@@ -22,6 +22,15 @@ const CAP = {
   supporter: ["Free. Every feature.", "Like it? Back it — supporters get a crown, app icons and extra themes."],
   supporterand: ["Free. Every feature.", "Like it? Back it — supporters get a crown, app icons and extra themes."],
   redis: ["Redis keys at a glance.", "Scan, inspect, set TTLs — plus a MongoDB document browser."],
+  draw: ["Draw it. Then run it.", "Architecture diagrams with a live request simulation — switch a server off and see what breaks, and why."],
+  drawpad: ["Draw it. Then run it.", "Architecture diagrams with a live request simulation — switch a server off and see what breaks, and why."],
+  drawphone: ["Draw it. Then run it.", "Architecture diagrams with a live request simulation."],
+  drawsteps: ["Draw it. Then run it.", "Architecture diagrams, story steps and a live request simulation."],
+  rdp: ["Remote Desktop and VNC.", "Windows over RDP, Macs over VNC — direct, through SSH or an RD Gateway."],
+  "schema+xfer": ["Compare schemas. Move data.", "Staging vs production → an ALTER script. Or copy MySQL to PostgreSQL."],
+  "sftp+s3": ["Server files and buckets.", "Edit configs over SFTP; browse, upload and preview S3 objects."],
+  "ssh+conn": ["Every server, a real terminal.", "SSH with tmux and auto-reconnect — servers in folders, synced."],
+  "redis+s3": ["Redis keys and S3 buckets.", "Inspect keys and TTLs; browse, upload and preview files."],
 };
 
 // canvas CSS size, scale, shot display width, top offset, font sizes
@@ -44,8 +53,18 @@ const DEV = {
   let n = 0;
   for (const sc of scenes.split(",")) {
     n++;
-    const img = "data:image/png;base64," + fs.readFileSync(`raw/${src}/${sc}.png`).toString("base64");
+    const parts = sc.split("+");
+    const imgs = parts.map((p) => "data:image/png;base64," + fs.readFileSync(`raw/${src}/${p}.png`).toString("base64"));
+    const img = imgs[0];
     const [h1, sub] = CAP[sc];
+    // Two scenes in one slide (store screenshot limits): landscape shots
+    // overlap, back-left and front-right; phone shots stand side by side.
+    const portrait = d.h > d.w;
+    const duo = imgs.length < 2 ? "" : portrait
+      ? `<div class="shot duo" style="left:${d.pad * 0.5}px;transform:none;width:${(d.w - d.pad * 1.5) / 2}px"><img src="${imgs[0]}"></div>
+         <div class="shot duo" style="left:auto;right:${d.pad * 0.5}px;transform:none;top:${d.top + d.h * 0.05}px;width:${(d.w - d.pad * 1.5) / 2}px"><img src="${imgs[1]}"></div>`
+      : `<div class="shot duo" style="left:${d.pad * 0.6}px;transform:none;width:${d.shotW * 0.8}px;opacity:.96"><img src="${imgs[0]}"></div>
+         <div class="shot duo" style="left:auto;right:${d.pad * 0.6}px;transform:none;top:${d.top + d.shotW * 0.13}px;width:${d.shotW * 0.8}px"><img src="${imgs[1]}"></div>`;
     const html = `<!doctype html><html><head><style>
       *{margin:0;box-sizing:border-box}
       body{width:${d.w}px;height:${d.h}px;overflow:hidden;font-family:-apple-system,"SF Pro Display","Helvetica Neue",Arial,sans-serif;
@@ -60,10 +79,10 @@ const DEV = {
       .shot img{display:block;width:100%}
     </style></head><body><div class="glow"></div>
       <div class="head"><h1>${h1}</h1><p>${sub}</p></div>
-      <div class="shot"><img src="${img}"></div></body></html>`;
+      ${duo || `<div class="shot"><img src="${img}"></div>`}</body></html>`;
     await page.setContent(html);
     await page.waitForTimeout(150);
-    const out = `out/${dev}/${String(n).padStart(2, "0")}_${sc}.png`;
+    const out = `out/${dev}/${String(n).padStart(2, "0")}_${sc.replace("+", "_")}.png`;
     await page.screenshot({ path: out });
     console.log(out);
   }

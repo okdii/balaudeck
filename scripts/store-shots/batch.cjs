@@ -11,6 +11,8 @@ const SC = {
   termai: ["s_termai.cjs", {}], erd: ["s_erd.cjs", {}], erdt: ["s_erd.cjs", { ERMODE: "Keys" }], erdk: ["s_erd.cjs", { ERMODE: "Keys" }],
   support: ["s_support.cjs", {}], supporter: ["s_support.cjs", { OWNED: "1", PRICES: "usd" }],
   supporterand: ["s_support.cjs", { OWNED: "1", PRICES: "usd", PLATFORM: "android" }],
+  draw: ["s_draw.cjs", {}], drawsteps: ["s_draw.cjs", { DRAW_MODE: "steps" }],
+  drawpad: ["s_draw.cjs", { DRAW_HIDEPANEL: "1" }], drawphone: ["s_draw.cjs", { DRAW_HIDEPANEL: "1", DRAW_SMALL: "1" }], rdp: ["s_rdp.cjs", {}],
   schema: ["s_sd.cjs", { MODE: "compare" }], xfer: ["s_sd.cjs", { MODE: "xfer" }],
 };
 const [dev, scenes] = process.argv.slice(2);
