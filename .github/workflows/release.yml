@@ -66,6 +66,7 @@ jobs:
             patchelf \
             libssl-dev \
             libxdo-dev \
+            libasound2-dev \
             build-essential
 
       - name: Install frontend deps
