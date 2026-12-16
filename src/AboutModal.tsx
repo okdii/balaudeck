@@ -3,7 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import licenseText from "../LICENSE?raw";
 import { Icon } from "./Icon";
-import { setPreviewTier, supporterPreview, useSupporter } from "./supporter";
+import { setPreviewTier, supporterLabel, supporterPreview, useSupporter } from "./supporter";
 import { api } from "./api";
 import { check, relaunch, storeBuild, updaterEnabled, DESKTOP_PLATFORMS, type Update } from "./updater";
 import { SupportModal } from "./SupportModal";
@@ -139,7 +139,7 @@ export function AboutModal({
             {supporter && (
               <div className="supporter-pill" title="Thank you for backing BalauDeck!">
                 <Icon name="crown" size={13} />
-                {supporter === "patron" ? "Patron" : "Supporter"}
+                {supporterLabel(supporter)}
               </div>
             )}
             {supporterPreview && (

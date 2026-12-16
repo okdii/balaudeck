@@ -39,7 +39,7 @@ export function GithubSponsorVerify() {
         const r = await githubSponsorApi.poll();
         if (!alive.current) return;
         if (r.status === "pending") poll(r.interval);
-        else if (r.status === "done") setPhase(r.tier ? { kind: "idle" } : { kind: "none", login: r.login });
+        else if (r.status === "done") setPhase(r.tier || r.contributor ? { kind: "idle" } : { kind: "none", login: r.login });
         else if (r.status === "denied") setPhase({ kind: "error", message: "Sign-in was cancelled on GitHub." });
         else setPhase({ kind: "error", message: "The code expired. Try again." });
       } catch (e) {
@@ -77,7 +77,7 @@ export function GithubSponsorVerify() {
     return (
       <div className="gh-sponsor">
         <span className="gh-sponsor-note ok">
-          <Icon name="crown" size={13} /> GitHub sponsor <b>@{verified.login}</b> — thank you!
+          <Icon name="crown" size={13} /> {verified.tier ? "GitHub sponsor" : "Contributor"} <b>@{verified.login}</b> — thank you!
         </span>
         <button className="ghost sm" onClick={forgetGithubSponsor} title="Remove the perks verified with GitHub on this device">
           Forget
@@ -91,7 +91,7 @@ export function GithubSponsorVerify() {
       {(phase.kind === "idle" || phase.kind === "starting") && (
         <button className="ghost sm" onClick={start} disabled={phase.kind === "starting"}>
           <Icon name="crown" size={13} />
-          {phase.kind === "starting" ? "Contacting GitHub…" : "Already sponsoring on GitHub? Get your supporter perks"}
+          {phase.kind === "starting" ? "Contacting GitHub…" : "Sponsor or contributor on GitHub? Get your supporter perks"}
         </button>
       )}
       {phase.kind === "code" && (
@@ -114,8 +114,8 @@ export function GithubSponsorVerify() {
       {phase.kind === "none" && (
         <div className="gh-sponsor-code">
           <span className="gh-sponsor-note">
-            <b>@{phase.login}</b> hasn't sponsored BalauDeck on GitHub yet. Sponsor with the link above, then check
-            again.
+            <b>@{phase.login}</b> hasn't sponsored or contributed to BalauDeck on GitHub yet. Sponsor with the link above, then
+            check again.
           </span>
           <button className="ghost sm" onClick={start}>
             Check again

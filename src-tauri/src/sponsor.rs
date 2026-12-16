@@ -20,6 +20,9 @@ use std::time::{Duration, Instant};
 const CLIENT_ID: &str = "Ov23linriny27j9YgkC2";
 /// The account people sponsor (github.com/sponsors/okdii).
 const SPONSORABLE: &str = "okdii";
+/// Anyone with a commit in this repo (as GitHub's contributor list counts them,
+/// squash-merged PRs included) gets the Supporter perks with a Contributor badge.
+const REPO: &str = "okdii/balaudeck";
 /// Monthly amount (USD) from which a sponsor gets the Patron tier. One-time
 /// sponsorships use the same threshold on the amount given.
 const PATRON_MIN_USD: i64 = 10;
@@ -58,8 +61,9 @@ pub struct DeviceStart {
 pub enum PollResult {
     /// Not entered / approved yet: poll again after `interval` seconds.
     Pending { interval: u64 },
-    /// Approved and checked. `tier` is null when this account hasn't sponsored.
-    Done { login: String, tier: Option<&'static str> },
+    /// Approved and checked. `tier` is null when this account hasn't sponsored;
+    /// `contributor` says whether it has commits in `REPO`.
+    Done { login: String, tier: Option<&'static str>, contributor: bool },
     Denied,
     Expired,
 }
@@ -207,7 +211,35 @@ async fn check(token: &str) -> Result<PollResult, String> {
         }
         after = page["pageInfo"]["endCursor"].as_str().map(String::from);
     }
-    Ok(PollResult::Done { login, tier: best.map(tier_for) })
+    let contributor = is_contributor(&c, token, &login).await;
+    Ok(PollResult::Done { login, tier: best.map(tier_for), contributor })
+}
+
+/// Whether `login` is in `REPO`'s contributor list. Errors count as "no": the
+/// sponsor result still stands, and the user can check again.
+async fn is_contributor(c: &reqwest::Client, token: &str, login: &str) -> bool {
+    if login.is_empty() {
+        return false;
+    }
+    for page in 1..=10 {
+        let Ok(resp) = c
+            .get(format!("https://api.github.com/repos/{REPO}/contributors?per_page=100&page={page}"))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+        else {
+            return false;
+        };
+        let Ok(list) = resp.json::<Vec<Value>>().await else { return false };
+        if list.iter().any(|u| u["login"].as_str().is_some_and(|l| l.eq_ignore_ascii_case(login))) {
+            return true;
+        }
+        if list.len() < 100 {
+            break;
+        }
+    }
+    false
 }
 
 /// Highest amount among sponsorships of `SPONSORABLE`; None if there are none.

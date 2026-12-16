@@ -70,7 +70,7 @@ const best = (...ts: (SupporterTier | null)[]) =>
 
 export function supporterTier(): SupporterTier | null {
   const preview = supporterPreview ? read(PREVIEW_KEY) : null;
-  return best(read(KEY), githubSponsor()?.tier ?? null, preview);
+  return best(read(KEY), githubTier(githubSponsor()), preview);
 }
 
 // --- GitHub Sponsors -------------------------------------------------------
@@ -81,16 +81,35 @@ export function supporterTier(): SupporterTier | null {
 
 export interface GithubSponsor {
   login: string;
-  tier: SupporterTier;
+  /** Sponsor tier; null for a contributor who hasn't sponsored. */
+  tier: SupporterTier | null;
+  /** Has commits in okdii/balaudeck: Supporter perks, "Contributor" badge. */
+  contributor?: boolean;
 }
 
 export function githubSponsor(): GithubSponsor | null {
   try {
     const v = JSON.parse(localStorage.getItem(GITHUB_KEY) ?? "null");
-    return v && typeof v.login === "string" && (v.tier === "supporter" || v.tier === "patron") ? v : null;
+    if (!v || typeof v.login !== "string") return null;
+    const tier = v.tier === "supporter" || v.tier === "patron" ? v.tier : null;
+    const contributor = v.contributor === true;
+    return tier || contributor ? { login: v.login, tier, contributor } : null;
   } catch {
     return null;
   }
+}
+
+/** Tier the GitHub check grants: the sponsor tier, else Supporter for a contributor. */
+const githubTier = (g: GithubSponsor | null): SupporterTier | null =>
+  g?.tier ?? (g?.contributor ? "supporter" : null);
+
+/** Badge text for a tier: "Contributor" when the Supporter perks come only
+ *  from contributing (no purchase, no sponsorship). */
+export function supporterLabel(tier: SupporterTier | null): string {
+  if (tier === "patron") return "Patron";
+  const g = githubSponsor();
+  const paid = read(KEY) || g?.tier || (supporterPreview ? read(PREVIEW_KEY) : null);
+  return !paid && g?.contributor ? "Contributor" : "Supporter";
 }
 
 export function forgetGithubSponsor() {
@@ -104,7 +123,7 @@ export function forgetGithubSponsor() {
 
 export type GithubPoll =
   | { status: "pending"; interval: number }
-  | { status: "done"; login: string; tier: SupporterTier | null }
+  | { status: "done"; login: string; tier: SupporterTier | null; contributor: boolean }
   | { status: "denied" }
   | { status: "expired" };
 
@@ -116,9 +135,9 @@ export const githubSponsorApi = {
     ),
   async poll(): Promise<GithubPoll> {
     const r = await invoke<GithubPoll>("github_sponsor_poll");
-    if (r.status === "done" && r.tier) {
+    if (r.status === "done" && (r.tier || r.contributor)) {
       try {
-        localStorage.setItem(GITHUB_KEY, JSON.stringify({ login: r.login, tier: r.tier }));
+        localStorage.setItem(GITHUB_KEY, JSON.stringify({ login: r.login, tier: r.tier, contributor: r.contributor }));
       } catch {
         /* ignore */
       }
