@@ -91,6 +91,21 @@ getrandom = "0.4"
 encoding_rs = "0.8"
 rust_xlsxwriter = "0.105.0"
 
+# Embedded Remote Desktop (RDP) panes: IronRDP's client engine (pure Rust, MIT/Apache-2.0),
+# rustls like the rest of the stack. `gateway` = RD Gateway (MS-TSGU); clipboard goes
+# through our own text backend (rdp.rs), so no native clipboard crate is pulled in.
+# No `sound` feature here: it bundles Opus (cmake). Audio is a PCM channel in rdp_audio.rs.
+ironrdp-client = { version = "0.2", default-features = false, features = ["rustls", "gateway", "clipboard"] }
+ironrdp-input = "0.9"
+ironrdp-cliprdr = "0.9"
+ironrdp-core = "0.3"
+ironrdp-connector = "0.13"
+ironrdp-pdu = "0.11"
+ironrdp-tls = "0.3"
+# Remote audio playback (PCM via cpal; no Opus → no cmake). Linux builds need libasound2-dev.
+ironrdp-rdpsnd = "0.11"
+ironrdp-rdpsnd-native = { version = "0.9", default-features = false }
+
 # HTTP API WebSocket mode (rustls; our own ClientConfig with the ring provider).
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect", "handshake", "rustls-tls-webpki-roots"] }
 

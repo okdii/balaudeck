@@ -33,7 +33,46 @@ import type {
   SshProfile,
   TunnelInfo,
   TunnelProfile,
+  RdpProfile,
 } from "./types";
+
+/** What a Remote Desktop pane asks `rdp_connect` for. */
+export type RdpConnectRequest = {
+  session_id: string;
+  profile_id?: string | null;
+  /** Ad-hoc connection typed in the pane (no saved profile). */
+  adhoc?: RdpProfile | null;
+  password?: string | null;
+  gateway_password?: string | null;
+  width: number;
+  height: number;
+  scale?: number | null;
+};
+
+/** Events a Remote Desktop session reports to its pane. */
+export type RdpEvent =
+  | { type: "status"; text: string }
+  | { type: "connected"; reconnected?: boolean }
+  | { type: "reconnecting"; attempt: number; max: number }
+  | { type: "auth"; kerberos: boolean }
+  | { type: "size"; width: number; height: number }
+  | { type: "pointer"; mode: "default" | "hidden" }
+  | { type: "pointer"; mode: "bitmap"; width: number; height: number; hx: number; hy: number; rgba: string }
+  | { type: "clipboard"; chars: number }
+  | { type: "locks"; value: string }
+  | { type: "notice"; text: string }
+  | { type: "cert"; host_key: string; fingerprint: string; previous: string | null; detail: string }
+  | { type: "error"; message: string }
+  | { type: "closed"; reason: string };
+
+/** One input event for `rdp_input` (keys are PC/AT set-1 scancodes, 0xE0xx = extended). */
+export type RdpInputEv =
+  | { t: "key"; code: number; down: boolean }
+  | { t: "uni"; ch: string; down: boolean }
+  | { t: "move"; x: number; y: number }
+  | { t: "btn"; b: number; down: boolean }
+  | { t: "wheel"; v: boolean; n: number }
+  | { t: "release" };
 
 /** Connection params sent to every DB/Mongo/Redis/S3 command. */
 export type DbConnParams = {
@@ -179,6 +218,41 @@ export const api = {
       jumpPassphrase: jump?.passphrase ?? null,
     }),
   tunnelProfileDelete: (id: string) => invoke<void>("tunnel_profile_delete", { id }),
+
+  /** Remote Desktop. `password` / `gatewayPassword`: "" removes, omit to keep. */
+  rdpProfileSave: (profile: RdpProfile, password?: string | null, gatewayPassword?: string | null) =>
+    invoke<RdpProfile>("rdp_profile_save", {
+      profile,
+      password: password ?? null,
+      gatewayPassword: gatewayPassword ?? null,
+    }),
+  rdpProfileDelete: (id: string) => invoke<void>("rdp_profile_delete", { id }),
+  /** Start a session. Frames arrive as ArrayBuffers on `onFrame` (see rdp.rs for
+   *  the layout); status / pointer / errors as JSON on `onEvent`. */
+  rdpConnect: (
+    req: RdpConnectRequest,
+    onFrame: (buf: ArrayBuffer) => void,
+    onEvent: (ev: RdpEvent) => void,
+  ) => {
+    const frames = new Channel<ArrayBuffer>();
+    frames.onmessage = onFrame;
+    const events = new Channel<RdpEvent>();
+    events.onmessage = onEvent;
+    return invoke<{ session_id: string; label: string; via: string | null }>("rdp_connect", { req, frames, events });
+  },
+  rdpInput: (sessionId: string, events: RdpInputEv[]) => invoke<void>("rdp_input", { sessionId, events }),
+  rdpFrameAck: (sessionId: string) => invoke<void>("rdp_frame_ack", { sessionId }),
+  rdpResize: (sessionId: string, width: number, height: number, scale?: number | null) =>
+    invoke<void>("rdp_resize", { sessionId, width, height, scale: scale ?? null }),
+  rdpDisconnect: (sessionId: string) => invoke<void>("rdp_disconnect", { sessionId }),
+  /** Offer text to the remote clipboard: `text`, or the system clipboard when omitted. */
+  rdpClipboardPush: (sessionId: string, text?: string | null) =>
+    invoke<boolean>("rdp_clipboard_push", { sessionId, text: text ?? null }),
+  rdpTrustCert: (hostKey: string, fingerprint: string) => invoke<void>("rdp_trust_cert", { hostKey, fingerprint }),
+  rdpKnownCerts: () => invoke<Record<string, string>>("rdp_known_certs"),
+  rdpForgetCert: (hostKey: string) => invoke<void>("rdp_forget_cert", { hostKey }),
+  rdpParseFile: (text: string, fileName?: string | null) =>
+    invoke<RdpProfile>("rdp_parse_file", { text, fileName: fileName ?? null }),
 
   folderCreate: (name: string) => invoke<Folder>("folder_create", { name, kind: "all" }),
   folderRename: (id: string, name: string) => invoke<void>("folder_rename", { id, name }),

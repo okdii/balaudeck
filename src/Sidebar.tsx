@@ -57,6 +57,7 @@ const GLYPH: Record<ConnKind, IconName> = {
   tunnel: "tunnel",
   db: "database",
   api: "api",
+  rdp: "monitor",
 };
 
 const NEW_TYPES: {
@@ -73,6 +74,7 @@ const NEW_TYPES: {
   { kind: "db", label: "Database" },
   { kind: "db", label: "Object storage", engine: "s3", icon: "bucket", color: DB_ENGINES.s3.color },
   { kind: "api", label: "HTTP API" },
+  { kind: "rdp", label: "Remote Desktop" },
 ];
 
 /** Requests in a saved API collection tree (folders recursed). */
@@ -290,6 +292,21 @@ export function Sidebar(props: Props) {
         // A profile's own colour (prod/staging/local tag) wins over the engine's.
         color: p.color || meta.color,
         badge: p.engine && p.engine !== "mysql" ? meta.badge : undefined,
+        folderId: p.folder_id ?? null,
+        tags: p.tags ?? [],
+      };
+    }),
+    ...(store.rdp ?? []).map((p) => {
+      const endp = p.host ? `${p.user ? p.user + "@" : ""}${p.host}${p.port && p.port !== 3389 ? ":" + p.port : ""}` : "";
+      return {
+        id: p.id,
+        kind: "rdp" as ConnKind,
+        name: p.name || endp || "Remote Desktop",
+        sub:
+          (p.name ? endp : "") +
+          (p.via_ssh_profile_id ? " · tunnel" : "") +
+          (p.gateway_host ? " · gateway" : ""),
+        glyph: GLYPH.rdp,
         folderId: p.folder_id ?? null,
         tags: p.tags ?? [],
       };

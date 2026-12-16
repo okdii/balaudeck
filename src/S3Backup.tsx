@@ -199,6 +199,7 @@ export function S3BackupBody({
           onImported();
           setMsg(
             `Restored ${b.name}: ${s.ssh} SSH · ${s.db} DB · ${s.sftp} SFTP · ${s.tunnel} tunnel · ` +
+              (s.rdp ? `${s.rdp} Remote Desktop · ` : "") +
               `${s.folders} folders · ${s.queries} queries · ${s.notes} notes · ${s.secrets} secrets.`,
           );
         } catch (e) {

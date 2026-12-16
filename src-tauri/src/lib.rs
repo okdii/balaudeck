@@ -18,6 +18,8 @@ mod rediskv;
 mod preconnect;
 mod spa;
 mod profiles;
+mod rdp;
+mod rdp_audio;
 mod s3;
 mod sftp;
 mod ftp;
@@ -66,6 +68,7 @@ pub fn run() {
         .manage(sftp::SftpState::default())
         .manage(ftp::FtpState::default())
         .manage(tunnel::TunnelState::default())
+        .manage(rdp::RdpState::default())
         .manage(local::LocalState::default())
         .manage(gdrive::GdriveState::default())
         .setup(|app| {
@@ -270,6 +273,18 @@ pub fn run() {
             tunnel::tunnel_start,
             tunnel::tunnel_stop,
             tunnel::tunnel_list,
+            profiles::rdp_profile_save,
+            profiles::rdp_profile_delete,
+            rdp::rdp_connect,
+            rdp::rdp_input,
+            rdp::rdp_frame_ack,
+            rdp::rdp_resize,
+            rdp::rdp_disconnect,
+            rdp::rdp_clipboard_push,
+            rdp::rdp_trust_cert,
+            rdp::rdp_known_certs,
+            rdp::rdp_forget_cert,
+            rdp::rdp_parse_file,
             local::local_open,
             local::list_shells,
             local::local_write,

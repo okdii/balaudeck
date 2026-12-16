@@ -1,0 +1,1221 @@
+// Remote Desktop (RDP) pane. The session itself runs in Rust (rdp.rs, on
+// IronRDP); this pane draws the frames it sends onto a <canvas> and turns
+// keyboard / mouse / touch input into RDP input events. Passwords never pass
+// through here for saved connections — the backend reads them from the keychain.
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { api, type RdpEvent, type RdpInputEv } from "./api";
+import { Icon } from "./Icon";
+import { ConnectLauncher, type Preset } from "./SessionUI";
+import { SC, scancodeFor } from "./rdpKeys";
+import type { Folder, RdpProfile, SshProfile } from "./types";
+
+type Phase = "idle" | "connecting" | "connected" | "closed";
+
+interface CertPrompt {
+  host_key: string;
+  fingerprint: string;
+  previous: string | null;
+  detail: string;
+}
+
+interface CredPrompt {
+  gateway: boolean;
+  message: string;
+}
+
+const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+const coarse = () => typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
+
+const CMD_AS_CTRL_KEY = "balaudeck.rdp.cmdAsCtrl";
+const TOUCH_MODE_KEY = "balaudeck.rdp.touchMode";
+
+/** Remote desktop size + DPI scale for a stage of `cssW`×`cssH` CSS pixels. */
+function desktopSize(profile: RdpProfile | null, cssW: number, cssH: number): { w: number; h: number; scale: number } {
+  const fixed = profile?.resolution?.match(/^(\d{3,4})x(\d{3,4})$/);
+  if (fixed) return { w: +fixed[1], h: +fixed[2], scale: profile?.scale ?? 100 };
+  const dpr = Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
+  if (coarse()) {
+    // Phones/tablets: a desktop-sized session (Windows at phone width is unusable),
+    // keeping the screen's aspect so it fills the pane when zoomed to fit.
+    const aspect = cssH / Math.max(cssW, 1);
+    const w = Math.max(1024, Math.round(cssW));
+    return { w, h: Math.max(600, Math.round(w * aspect)), scale: profile?.scale ?? 100 };
+  }
+  // Desktop: physical pixels for crisp text, with a matching DPI scale.
+  const scale = profile?.scale ?? Math.min(500, Math.max(100, Math.round((dpr * 100) / 25) * 25));
+  return { w: Math.round(cssW * dpr), h: Math.round(cssH * dpr), scale };
+}
+
+function rgbaToDataUrl(b64: string, w: number, h: number): string | null {
+  try {
+    const bin = atob(b64);
+    const bytes = new Uint8ClampedArray(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    c.getContext("2d")!.putImageData(new ImageData(bytes, w, h), 0, 0);
+    return c.toDataURL("image/png");
+  } catch {
+    return null;
+  }
+}
+
+export function RdpPanel({
+  paneId,
+  profile,
+  rdpProfiles,
+  sshProfiles,
+  folders,
+  autoConnect,
+  dcSignal,
+  onSession,
+  onEdit,
+}: {
+  paneId: string;
+  profile?: RdpProfile | null;
+  rdpProfiles: RdpProfile[];
+  sshProfiles: SshProfile[];
+  folders: Folder[];
+  autoConnect?: boolean;
+  dcSignal?: number;
+  onSession?: (label: string) => void;
+  onEdit?: (p: RdpProfile) => void;
+}) {
+  const sid = `rdp-${paneId}`;
+  const [selectedId, setSelectedId] = useState(profile?.id ?? "");
+  const saved = useMemo(
+    () => rdpProfiles.find((p) => p.id === selectedId) ?? (profile && profile.id === selectedId ? profile : null),
+    [rdpProfiles, selectedId, profile],
+  );
+  const [manualOpen, setManualOpen] = useState(!profile && rdpProfiles.length === 0);
+  const [adhoc, setAdhoc] = useState<RdpProfile>({ id: "", name: "", host: "", port: 3389, user: "" });
+  const [adhocPass, setAdhocPass] = useState("");
+
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState("");
+  const [label, setLabel] = useState("");
+  const [cert, setCert] = useState<CertPrompt | null>(null);
+  const [cred, setCred] = useState<CredPrompt | null>(null);
+  const [credUser, setCredUser] = useState("");
+  const [credPass, setCredPass] = useState("");
+  const [credSave, setCredSave] = useState(true);
+  const [fb, setFb] = useState<{ w: number; h: number } | null>(null);
+  const [notice, setNotice] = useState("");
+  const [zoom, setZoom] = useState<{ s: number; x: number; y: number }>({ s: 1, x: 0, y: 0 });
+  const [fitMode, setFitMode] = useState(true);
+  const [cmdAsCtrl, setCmdAsCtrl] = useState(() => localStorage.getItem(CMD_AS_CTRL_KEY) !== "0");
+  const [touchMode, setTouchMode] = useState<"trackpad" | "direct">(
+    () => (localStorage.getItem(TOUCH_MODE_KEY) as "trackpad" | "direct") || "trackpad",
+  );
+  const [sticky, setSticky] = useState<{ ctrl: boolean; alt: boolean; shift: boolean; win: boolean }>({
+    ctrl: false,
+    alt: false,
+    shift: false,
+    win: false,
+  });
+  const [kbOpen, setKbOpen] = useState(false);
+  const [fkeys, setFkeys] = useState(false);
+  const [cursorUrl, setCursorUrl] = useState<{ url: string; hx: number; hy: number } | null>(null);
+  const [cursorHidden, setCursorHidden] = useState(false);
+  const [vCursor, setVCursor] = useState<{ x: number; y: number }>({ x: 100, y: 100 });
+  const [touchUi] = useState(coarse);
+
+  const stageRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const kbRef = useRef<HTMLTextAreaElement>(null);
+  const phaseRef = useRef<Phase>("idle");
+  phaseRef.current = phase;
+  const fbRef = useRef<{ w: number; h: number } | null>(null);
+  fbRef.current = fb;
+  const lastReq = useRef<{ password?: string; gatewayPassword?: string } | null>(null);
+  const userClosed = useRef(false);
+  const resumeReconnect = useRef(false);
+  const generation = useRef(0);
+  const stickyRef = useRef(sticky);
+  stickyRef.current = sticky;
+  const vCursorRef = useRef(vCursor);
+  vCursorRef.current = vCursor;
+
+  const presets: Preset[] = useMemo(
+    () =>
+      rdpProfiles.map((p) => ({
+        id: p.id,
+        label: p.name || p.host,
+        sub: `${p.user ? p.user + "@" : ""}${p.host}${p.port && p.port !== 3389 ? ":" + p.port : ""}`,
+        folderId: p.folder_id ?? null,
+      })),
+    [rdpProfiles],
+  );
+
+  // ---- input plumbing ----------------------------------------------------------
+  const queue = useRef<RdpInputEv[]>([]);
+  const pendingMove = useRef<{ x: number; y: number } | null>(null);
+  const flushScheduled = useRef(false);
+  const flush = useCallback(() => {
+    flushScheduled.current = false;
+    if (pendingMove.current) {
+      queue.current.push({ t: "move", ...pendingMove.current });
+      pendingMove.current = null;
+    }
+    if (!queue.current.length || phaseRef.current !== "connected") {
+      queue.current = [];
+      return;
+    }
+    const batch = queue.current;
+    queue.current = [];
+    api.rdpInput(sid, batch).catch(() => {});
+  }, [sid]);
+  const send = useCallback(
+    (evs: RdpInputEv[], now = false) => {
+      // A pending pointer move goes first: a click must land where the pointer
+      // is now, not where the last flushed move left it.
+      if (pendingMove.current) {
+        queue.current.push({ t: "move", ...pendingMove.current });
+        pendingMove.current = null;
+      }
+      queue.current.push(...evs);
+      if (now) flush();
+      else if (!flushScheduled.current) {
+        flushScheduled.current = true;
+        requestAnimationFrame(flush);
+      }
+    },
+    [flush],
+  );
+  const moveTo = useCallback(
+    (x: number, y: number) => {
+      const f = fbRef.current;
+      if (!f) return;
+      pendingMove.current = {
+        x: Math.max(0, Math.min(f.w - 1, Math.round(x))),
+        y: Math.max(0, Math.min(f.h - 1, Math.round(y))),
+      };
+      if (!flushScheduled.current) {
+        flushScheduled.current = true;
+        requestAnimationFrame(flush);
+      }
+    },
+    [flush],
+  );
+  const tapKey = useCallback((code: number) => send([{ t: "key", code, down: true }, { t: "key", code, down: false }]), [send]);
+  const chord = useCallback(
+    (codes: number[]) =>
+      send([
+        ...codes.map((code) => ({ t: "key" as const, code, down: true })),
+        ...[...codes].reverse().map((code) => ({ t: "key" as const, code, down: false })),
+      ], true),
+    [send],
+  );
+
+  // ---- frames --------------------------------------------------------------------
+  const ackScheduled = useRef(false);
+  const onFrame = useCallback(
+    (buf: ArrayBuffer) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const dv = new DataView(buf);
+      if (dv.byteLength < 8 || dv.getUint8(0) !== 1) return;
+      const count = dv.getUint16(2, true);
+      const fw = dv.getUint16(4, true);
+      const fh = dv.getUint16(6, true);
+      if (canvas.width !== fw || canvas.height !== fh) {
+        canvas.width = fw;
+        canvas.height = fh;
+        setFb({ w: fw, h: fh });
+      }
+      const ctx = canvas.getContext("2d", { alpha: false })!;
+      let off = 8;
+      for (let i = 0; i < count && off + 8 <= dv.byteLength; i++) {
+        const x = dv.getUint16(off, true);
+        const y = dv.getUint16(off + 2, true);
+        const w = dv.getUint16(off + 4, true);
+        const h = dv.getUint16(off + 6, true);
+        off += 8;
+        const len = w * h * 4;
+        if (off + len > dv.byteLength) break;
+        ctx.putImageData(new ImageData(new Uint8ClampedArray(buf, off, len), w, h), x, y);
+        off += len;
+      }
+      // Ack once painted: caps the frame rate at the display's and keeps one frame in flight.
+      if (!ackScheduled.current) {
+        ackScheduled.current = true;
+        requestAnimationFrame(() => {
+          ackScheduled.current = false;
+          api.rdpFrameAck(sid).catch(() => {});
+        });
+      }
+    },
+    [sid],
+  );
+
+  const onEvent = useCallback(
+    (gen: number) => (ev: RdpEvent) => {
+      if (gen !== generation.current) return;
+      switch (ev.type) {
+        case "status":
+          setStatus(ev.text);
+          break;
+        case "connected":
+          setPhase("connected");
+          setStatus("");
+          setError("");
+          setNotice(ev.reconnected ? "Reconnected" : "");
+          canvasRef.current?.focus();
+          if (!coarse()) api.rdpClipboardPush(sid).catch(() => {});
+          break;
+        case "reconnecting":
+          setStatus(`Connection lost — reconnecting (${ev.attempt}/${ev.max})…`);
+          break;
+        case "size":
+          setFb({ w: ev.width, h: ev.height });
+          break;
+        case "pointer":
+          if (ev.mode === "hidden") setCursorHidden(true);
+          else if (ev.mode !== "bitmap") {
+            setCursorHidden(false);
+            setCursorUrl(null);
+          } else {
+            const url = rgbaToDataUrl(ev.rgba, ev.width, ev.height);
+            setCursorHidden(false);
+            setCursorUrl(url ? { url, hx: ev.hx, hy: ev.hy } : null);
+          }
+          break;
+        case "clipboard":
+          setNotice(`Copied ${ev.chars} character${ev.chars === 1 ? "" : "s"} from the remote computer`);
+          break;
+        case "notice":
+          setNotice(ev.text);
+          break;
+        case "cert":
+          setCert(ev);
+          setPhase("idle");
+          break;
+        case "error":
+          setError(ev.message);
+          setPhase("closed");
+          break;
+        case "closed":
+          setPhase("closed");
+          if (!userClosed.current && document.visibilityState === "hidden") resumeReconnect.current = true;
+          if (!userClosed.current && ev.reason && !/user initiated/i.test(ev.reason)) setError((e) => e || `Disconnected: ${ev.reason}`);
+          break;
+        default:
+          break;
+      }
+    },
+    [sid],
+  );
+
+  // ---- connect / disconnect ---------------------------------------------------------
+  const connect = useCallback(
+    async (extra?: { password?: string; gatewayPassword?: string; user?: string }) => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      const target = saved ?? (adhoc.host.trim() ? adhoc : null);
+      if (!target) {
+        setError("Choose a saved connection or enter a host.");
+        return;
+      }
+      const rect = stage.getBoundingClientRect();
+      const { w, h, scale } = desktopSize(target, rect.width || 1024, rect.height || 768);
+      const gen = ++generation.current;
+      userClosed.current = false;
+      setError("");
+      setCert(null);
+      setCred(null);
+      setPhase("connecting");
+      setStatus("Connecting…");
+      setZoom({ s: 1, x: 0, y: 0 });
+      const req = {
+        session_id: sid,
+        profile_id: saved ? saved.id : null,
+        adhoc: saved ? null : { ...target, user: extra?.user ?? target.user },
+        password: extra?.password ?? (saved ? undefined : adhocPass) ?? null,
+        gateway_password: extra?.gatewayPassword ?? null,
+        width: w,
+        height: h,
+        scale,
+      };
+      lastReq.current = { password: req.password ?? undefined, gatewayPassword: req.gateway_password ?? undefined };
+      try {
+        const info = await api.rdpConnect(req, onFrame, onEvent(gen));
+        if (gen !== generation.current) return;
+        setLabel(info.via ? `${info.label} via ${info.via}` : info.label);
+      } catch (e) {
+        if (gen !== generation.current) return;
+        const msg = String(e instanceof Error ? e.message : e);
+        setPhase("idle");
+        if (msg.startsWith("NEED_GATEWAY_CREDENTIALS")) {
+          setCred({ gateway: true, message: msg.replace(/^NEED_GATEWAY_CREDENTIALS:\s*/, "") });
+          setCredUser(target.gateway_user ?? "");
+        } else if (msg.startsWith("NEED_CREDENTIALS")) {
+          setCred({ gateway: false, message: msg.replace(/^NEED_CREDENTIALS:\s*/, "") });
+          setCredUser(extra?.user ?? target.user ?? "");
+        } else {
+          setError(msg);
+        }
+      }
+    },
+    [saved, adhoc, adhocPass, sid, onFrame, onEvent],
+  );
+
+  const disconnect = useCallback(() => {
+    userClosed.current = true;
+    generation.current++;
+    api.rdpDisconnect(sid).catch(() => {});
+    setPhase("idle");
+    setStatus("");
+  }, [sid]);
+
+  // Session label in the pane head.
+  const onSessionRef = useRef(onSession);
+  onSessionRef.current = onSession;
+  useEffect(() => {
+    onSessionRef.current?.(phase === "connected" ? label : "");
+  }, [phase, label]);
+
+  // Auto-connect when opened from the sidebar.
+  const autoDone = useRef(false);
+  useEffect(() => {
+    if (autoConnect && profile && !autoDone.current) {
+      autoDone.current = true;
+      // Wait a frame so the stage has its size.
+      requestAnimationFrame(() => connect());
+    }
+  }, [autoConnect, profile, connect]);
+
+  // Pane-head Disconnect button.
+  useEffect(() => {
+    if (dcSignal && dcSignal > 0) disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dcSignal]);
+
+  // Closing the pane ends the session.
+  useEffect(() => () => void api.rdpDisconnect(sid).catch(() => {}), [sid]);
+
+  // Mobile: the OS suspends us in the background and the link drops; reconnect
+  // when the app comes back if the session ended while hidden.
+  useEffect(() => {
+    const onVis = () => {
+      if (document.visibilityState === "visible" && resumeReconnect.current && phaseRef.current === "closed") {
+        resumeReconnect.current = false;
+        connect(lastReq.current ?? undefined);
+      } else if (document.visibilityState === "visible" && phaseRef.current === "connected" && !coarse()) {
+        api.rdpClipboardPush(sid).catch(() => {});
+      }
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, [connect, sid]);
+
+  // Follow the pane size ("fit" resolution only), debounced.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    let t: number | undefined;
+    const ro = new ResizeObserver(() => {
+      window.clearTimeout(t);
+      t = window.setTimeout(() => {
+        if (phaseRef.current !== "connected") return;
+        const target = saved ?? adhoc;
+        if (target.resolution && target.resolution !== "fit") return;
+        const r = stage.getBoundingClientRect();
+        if (r.width < 50 || r.height < 50) return; // hidden tab / collapsed pane
+        const { w, h, scale } = desktopSize(target, r.width, r.height);
+        const f = fbRef.current;
+        if (f && Math.abs(f.w - w) < 8 && Math.abs(f.h - h) < 8) return;
+        api.rdpResize(sid, w, h, scale).catch(() => {});
+      }, 400);
+    });
+    ro.observe(stage);
+    return () => {
+      ro.disconnect();
+      window.clearTimeout(t);
+    };
+  }, [saved, adhoc, sid]);
+
+  // ---- coordinates -----------------------------------------------------------------
+  const toRemote = useCallback((clientX: number, clientY: number) => {
+    const c = canvasRef.current;
+    const f = fbRef.current;
+    if (!c || !f) return null;
+    const r = c.getBoundingClientRect();
+    return { x: ((clientX - r.left) / r.width) * f.w, y: ((clientY - r.top) / r.height) * f.h };
+  }, []);
+
+  // ---- keyboard ------------------------------------------------------------------------
+  const mapCode = useCallback(
+    (code: number | undefined, e: KeyboardEvent): number | undefined => {
+      if (code === undefined) return undefined;
+      if (isMac && cmdAsCtrl) {
+        if (e.code === "MetaLeft") return SC.ctrl;
+        if (e.code === "MetaRight") return 0xe01d;
+      }
+      return code;
+    },
+    [cmdAsCtrl],
+  );
+
+  useEffect(() => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const onKey = (down: boolean) => (e: KeyboardEvent) => {
+      if (phaseRef.current !== "connected") return;
+      const code = mapCode(scancodeFor(e), e);
+      if (code !== undefined) {
+        e.preventDefault();
+        e.stopPropagation();
+        // Paste: hand the local clipboard to the remote first.
+        if (down && e.code === "KeyV" && (e.ctrlKey || e.metaKey)) {
+          api
+            .rdpClipboardPush(sid)
+            .catch(() => {})
+            .finally(() => send([{ t: "key", code, down }], true));
+          return;
+        }
+        send([{ t: "key", code, down }], true);
+      } else if (down && e.key.length === 1) {
+        e.preventDefault();
+        send([{ t: "uni", ch: e.key, down: true }], true);
+      }
+    };
+    const kd = onKey(true);
+    const ku = onKey(false);
+    const blur = () => send([{ t: "release" }], true);
+    const focus = () => {
+      if (phaseRef.current === "connected" && !coarse()) api.rdpClipboardPush(sid).catch(() => {});
+    };
+    c.addEventListener("keydown", kd);
+    c.addEventListener("keyup", ku);
+    c.addEventListener("blur", blur);
+    c.addEventListener("focus", focus);
+    return () => {
+      c.removeEventListener("keydown", kd);
+      c.removeEventListener("keyup", ku);
+      c.removeEventListener("blur", blur);
+      c.removeEventListener("focus", focus);
+    };
+  }, [mapCode, send, sid]);
+
+  // ---- mouse (precise pointers) ------------------------------------------------------
+  const wheelAcc = useRef({ x: 0, y: 0 });
+  useEffect(() => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const onWheel = (e: WheelEvent) => {
+      if (phaseRef.current !== "connected") return;
+      e.preventDefault();
+      if (e.ctrlKey && coarse()) return; // pinch on trackpads handled by zoom gestures
+      const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 800 : 1;
+      wheelAcc.current.y += -e.deltaY * k * 1.2;
+      wheelAcc.current.x += e.deltaX * k * 1.2;
+      const evs: RdpInputEv[] = [];
+      for (const axis of ["y", "x"] as const) {
+        let v = Math.trunc(wheelAcc.current[axis]);
+        while (Math.abs(v) >= 1) {
+          const n = Math.max(-240, Math.min(240, v));
+          evs.push({ t: "wheel", v: axis === "y", n });
+          v -= n;
+        }
+        wheelAcc.current[axis] -= Math.trunc(wheelAcc.current[axis]);
+      }
+      if (evs.length) send(evs);
+    };
+    c.addEventListener("wheel", onWheel, { passive: false });
+    return () => c.removeEventListener("wheel", onWheel);
+  }, [send]);
+
+  // ---- touch gestures ------------------------------------------------------------------
+  const touches = useRef(new Map<number, { x: number; y: number; sx: number; sy: number; t: number }>());
+  const gesture = useRef<{
+    kind: "none" | "one" | "two" | "drag";
+    moved: boolean;
+    startDist: number;
+    startZoom: { s: number; x: number; y: number };
+    midX: number;
+    midY: number;
+    longTimer?: number;
+    lastTapAt: number;
+    scrollAcc: number;
+  }>({ kind: "none", moved: false, startDist: 0, startZoom: { s: 1, x: 0, y: 0 }, midX: 0, midY: 0, lastTapAt: 0, scrollAcc: 0 });
+
+  const remoteScale = useCallback(() => {
+    // Remote pixels per CSS pixel at the current zoom.
+    const c = canvasRef.current;
+    const f = fbRef.current;
+    if (!c || !f) return 1;
+    return f.w / c.getBoundingClientRect().width;
+  }, []);
+
+  const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (phase !== "connected") return;
+    const c = e.currentTarget;
+    if (e.pointerType !== "touch") {
+      c.focus();
+      c.setPointerCapture(e.pointerId);
+      const p = toRemote(e.clientX, e.clientY);
+      if (p) moveTo(p.x, p.y);
+      send([{ t: "btn", b: e.button, down: true }], true);
+      e.preventDefault();
+      return;
+    }
+    e.preventDefault();
+    c.setPointerCapture(e.pointerId);
+    touches.current.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, t: Date.now() });
+    const g = gesture.current;
+    if (touches.current.size === 1) {
+      const now = Date.now();
+      const tapDrag = now - g.lastTapAt < 300;
+      g.kind = tapDrag && touchMode === "trackpad" ? "drag" : "one";
+      g.moved = false;
+      if (touchMode === "direct") {
+        const p = toRemote(e.clientX, e.clientY);
+        if (p) {
+          moveTo(p.x, p.y);
+          setVCursor(p);
+        }
+        send([{ t: "btn", b: 0, down: true }]);
+      } else if (g.kind === "drag") {
+        send([{ t: "btn", b: 0, down: true }]);
+      } else {
+        // Long press = right click.
+        window.clearTimeout(g.longTimer);
+        g.longTimer = window.setTimeout(() => {
+          if (!g.moved && touches.current.size === 1) {
+            g.kind = "none";
+            send([{ t: "btn", b: 2, down: true }, { t: "btn", b: 2, down: false }], true);
+            navigator.vibrate?.(15);
+          }
+        }, 550);
+      }
+    } else if (touches.current.size === 2) {
+      window.clearTimeout(g.longTimer);
+      if (g.kind === "drag" || touchMode === "direct") send([{ t: "btn", b: 0, down: false }]);
+      const [a, b] = [...touches.current.values()];
+      g.kind = "two";
+      g.moved = false;
+      g.startDist = Math.hypot(a.x - b.x, a.y - b.y);
+      g.startZoom = zoom;
+      g.midX = (a.x + b.x) / 2;
+      g.midY = (a.y + b.y) / 2;
+      g.scrollAcc = 0;
+    }
+  };
+
+  const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (phase !== "connected") return;
+    if (e.pointerType !== "touch") {
+      const p = toRemote(e.clientX, e.clientY);
+      if (p) moveTo(p.x, p.y);
+      return;
+    }
+    const t = touches.current.get(e.pointerId);
+    if (!t) return;
+    const dx = e.clientX - t.x;
+    const dy = e.clientY - t.y;
+    t.x = e.clientX;
+    t.y = e.clientY;
+    const g = gesture.current;
+    if (Math.hypot(t.x - t.sx, t.y - t.sy) > 8) g.moved = true;
+    if (g.kind === "one" || g.kind === "drag") {
+      if (touchMode === "direct") {
+        const p = toRemote(e.clientX, e.clientY);
+        if (p) {
+          moveTo(p.x, p.y);
+          setVCursor(p);
+        }
+      } else {
+        // Trackpad: relative motion, a little accelerated.
+        const k = remoteScale() * (1 + Math.min(2, Math.hypot(dx, dy) / 25));
+        const f = fbRef.current;
+        if (!f) return;
+        const nx = Math.max(0, Math.min(f.w - 1, vCursorRef.current.x + dx * k));
+        const ny = Math.max(0, Math.min(f.h - 1, vCursorRef.current.y + dy * k));
+        setVCursor({ x: nx, y: ny });
+        moveTo(nx, ny);
+      }
+    } else if (g.kind === "two" && touches.current.size === 2) {
+      const [a, b] = [...touches.current.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const midX = (a.x + b.x) / 2;
+      const midY = (a.y + b.y) / 2;
+      const ratio = dist / Math.max(1, g.startDist);
+      if (Math.abs(ratio - 1) > 0.08 || zoom.s > 1.01) {
+        // Pinch zoom (and pan while zoomed), anchored at the gesture's midpoint.
+        g.moved = true;
+        const s = Math.max(1, Math.min(5, g.startZoom.s * ratio));
+        const stage = stageRef.current!.getBoundingClientRect();
+        const ox = g.midX - stage.left;
+        const oy = g.midY - stage.top;
+        const x = ox - ((ox - g.startZoom.x) * s) / g.startZoom.s + (midX - g.midX);
+        const y = oy - ((oy - g.startZoom.y) * s) / g.startZoom.s + (midY - g.midY);
+        setZoom(clampZoom({ s, x, y }));
+      } else {
+        // Two-finger scroll.
+        g.scrollAcc += (midY - (g.midY + 0)) * 3;
+        g.midY = midY;
+        g.midX = midX;
+        const n = Math.trunc(g.scrollAcc);
+        if (Math.abs(n) >= 30) {
+          g.moved = true;
+          send([{ t: "wheel", v: true, n: Math.max(-240, Math.min(240, n)) }]);
+          g.scrollAcc -= n;
+        }
+      }
+    }
+  };
+
+  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType !== "touch") {
+      if (phase === "connected") send([{ t: "btn", b: e.button, down: false }], true);
+      return;
+    }
+    const g = gesture.current;
+    const t = touches.current.get(e.pointerId);
+    touches.current.delete(e.pointerId);
+    window.clearTimeout(g.longTimer);
+    if (phase !== "connected" || !t) return;
+    if (touchMode === "direct" && g.kind === "one") {
+      send([{ t: "btn", b: 0, down: false }], true);
+    } else if (g.kind === "drag") {
+      send([{ t: "btn", b: 0, down: false }], true);
+      if (!g.moved) send([{ t: "btn", b: 0, down: true }, { t: "btn", b: 0, down: false }], true); // double click
+      g.lastTapAt = 0;
+    } else if (g.kind === "one" && !g.moved && Date.now() - t.t < 300) {
+      send([{ t: "btn", b: 0, down: true }, { t: "btn", b: 0, down: false }], true);
+      g.lastTapAt = Date.now();
+    } else if (g.kind === "two" && !g.moved && touches.current.size === 1) {
+      send([{ t: "btn", b: 2, down: true }, { t: "btn", b: 2, down: false }], true);
+    }
+    if (touches.current.size === 0) g.kind = "none";
+  };
+
+  const clampZoom = (z: { s: number; x: number; y: number }) => {
+    const stage = stageRef.current?.getBoundingClientRect();
+    if (!stage || z.s <= 1) return { s: 1, x: 0, y: 0 };
+    const minX = stage.width - stage.width * z.s;
+    const minY = stage.height - stage.height * z.s;
+    return { s: z.s, x: Math.min(0, Math.max(minX, z.x)), y: Math.min(0, Math.max(minY, z.y)) };
+  };
+
+  // ---- soft keyboard (mobile) --------------------------------------------------------
+  const withSticky = useCallback(
+    (evs: RdpInputEv[]) => {
+      const s = stickyRef.current;
+      const mods = [s.ctrl && SC.ctrl, s.alt && SC.alt, s.shift && SC.shift, s.win && SC.win].filter(Boolean) as number[];
+      if (!mods.length) return send(evs, true);
+      send(
+        [
+          ...mods.map((code) => ({ t: "key" as const, code, down: true })),
+          ...evs,
+          ...mods.reverse().map((code) => ({ t: "key" as const, code, down: false })),
+        ],
+        true,
+      );
+      setSticky({ ctrl: false, alt: false, shift: false, win: false });
+    },
+    [send],
+  );
+  const typeText = useCallback(
+    (text: string) => {
+      const s = stickyRef.current;
+      const anyMod = s.ctrl || s.alt || s.win;
+      for (const ch of text) {
+        if (ch === "\n") {
+          withSticky([{ t: "key", code: SC.enter, down: true }, { t: "key", code: SC.enter, down: false }]);
+        } else if (anyMod && /^[a-z0-9]$/i.test(ch)) {
+          // Ctrl+C etc. need the physical key, not a Unicode character.
+          const code = /[0-9]/.test(ch)
+            ? ch === "0"
+              ? 0x0b
+              : 0x01 + Number(ch)
+            : ({ a: 0x1e, b: 0x30, c: 0x2e, d: 0x20, e: 0x12, f: 0x21, g: 0x22, h: 0x23, i: 0x17, j: 0x24, k: 0x25, l: 0x26, m: 0x32, n: 0x31, o: 0x18, p: 0x19, q: 0x10, r: 0x13, s: 0x1f, t: 0x14, u: 0x16, v: 0x2f, w: 0x11, x: 0x2d, y: 0x15, z: 0x2c } as Record<string, number>)[ch.toLowerCase()];
+          withSticky([{ t: "key", code, down: true }, { t: "key", code, down: false }]);
+        } else {
+          withSticky([{ t: "uni", ch, down: true }]);
+        }
+      }
+    },
+    [withSticky],
+  );
+
+  useEffect(() => {
+    const ta = kbRef.current;
+    if (!ta) return;
+    const onBefore = (e: InputEvent) => {
+      if (phaseRef.current !== "connected") return;
+      switch (e.inputType) {
+        case "insertText":
+        case "insertReplacementText":
+          if (e.data) typeText(e.data);
+          e.preventDefault();
+          break;
+        case "insertLineBreak":
+        case "insertParagraph":
+          typeText("\n");
+          e.preventDefault();
+          break;
+        case "deleteContentBackward":
+          withSticky([{ t: "key", code: SC.backspace, down: true }, { t: "key", code: SC.backspace, down: false }]);
+          e.preventDefault();
+          break;
+        case "deleteContentForward":
+          withSticky([{ t: "key", code: SC.del, down: true }, { t: "key", code: SC.del, down: false }]);
+          e.preventDefault();
+          break;
+        default:
+          break;
+      }
+    };
+    const onCompEnd = (e: CompositionEvent) => {
+      if (e.data) typeText(e.data);
+      ta.value = "";
+    };
+    // Hardware keys typed while the hidden field has focus (Bluetooth keyboards).
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (phaseRef.current !== "connected" || e.isComposing) return;
+      const code = scancodeFor(e);
+      if (code !== undefined && (e.key.length !== 1 || e.ctrlKey || e.altKey || e.metaKey)) {
+        e.preventDefault();
+        send([{ t: "key", code: mapCode(code, e) ?? code, down: true }], true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      const code = scancodeFor(e);
+      if (code !== undefined && (e.key.length !== 1 || e.ctrlKey || e.altKey || e.metaKey)) {
+        e.preventDefault();
+        send([{ t: "key", code: mapCode(code, e) ?? code, down: false }], true);
+      }
+    };
+    ta.addEventListener("beforeinput", onBefore as EventListener);
+    ta.addEventListener("compositionend", onCompEnd);
+    ta.addEventListener("keydown", onKeyDown);
+    ta.addEventListener("keyup", onKeyUp);
+    return () => {
+      ta.removeEventListener("beforeinput", onBefore as EventListener);
+      ta.removeEventListener("compositionend", onCompEnd);
+      ta.removeEventListener("keydown", onKeyDown);
+      ta.removeEventListener("keyup", onKeyUp);
+    };
+  }, [typeText, withSticky, send, mapCode]);
+
+  const toggleKeyboard = () => {
+    const ta = kbRef.current;
+    if (!ta) return;
+    if (kbOpen) {
+      ta.blur();
+      setKbOpen(false);
+    } else {
+      ta.value = "";
+      ta.focus();
+      setKbOpen(true);
+    }
+  };
+
+  async function pasteText() {
+    const text = window.prompt("Text to send to the remote clipboard (then paste there with Ctrl+V):");
+    if (text) {
+      await api.rdpClipboardPush(sid, text).catch(() => {});
+      setNotice("Sent to the remote clipboard");
+    }
+  }
+
+  async function trustCert() {
+    if (!cert) return;
+    await api.rdpTrustCert(cert.host_key, cert.fingerprint);
+    setCert(null);
+    connect(lastReq.current ?? undefined);
+  }
+
+  async function submitCred() {
+    const target = saved;
+    if (cred?.gateway) {
+      if (target && credSave) await api.rdpProfileSave({ ...target, gateway_user: credUser || target.gateway_user }, null, credPass);
+      connect({ ...(lastReq.current ?? {}), gatewayPassword: credPass });
+    } else {
+      if (target && credSave) await api.rdpProfileSave({ ...target, user: credUser || target.user }, credPass);
+      else if (!target) setAdhoc((a) => ({ ...a, user: credUser }));
+      connect({ password: credPass, user: credUser });
+    }
+    setCredPass("");
+  }
+
+  // Notices fade out.
+  useEffect(() => {
+    if (!notice) return;
+    const t = window.setTimeout(() => setNotice(""), 2500);
+    return () => window.clearTimeout(t);
+  }, [notice]);
+
+  const live = phase === "connected" || phase === "connecting";
+  const canvasCursor = touchUi ? "none" : cursorHidden ? "none" : cursorUrl ? `url(${cursorUrl.url}) ${cursorUrl.hx} ${cursorUrl.hy}, default` : "default";
+  const scaleStyle: React.CSSProperties =
+    fitMode || !fb
+      ? { width: "100%", height: "100%", objectFit: "contain" }
+      : { width: fb.w / (window.devicePixelRatio || 1), height: fb.h / (window.devicePixelRatio || 1) };
+
+  const vcPos = (() => {
+    const c = canvasRef.current;
+    const st = stageRef.current;
+    if (!c || !fb || !st) return null;
+    const r = c.getBoundingClientRect();
+    const s = st.getBoundingClientRect();
+    return { left: r.left - s.left + (vCursor.x / fb.w) * r.width, top: r.top - s.top + (vCursor.y / fb.h) * r.height };
+  })();
+
+  return (
+    <div className="rdp-panel">
+      {phase === "connected" && (
+        <div className="rdp-toolbar">
+          <span className="rdp-status">
+            <span className="dot ok" /> {label}
+          </span>
+          <span className="rdp-spacer" />
+          {touchUi && (
+            <>
+              <button className={"ghost sm" + (kbOpen ? " active" : "")} onClick={toggleKeyboard} title="Keyboard">
+                <Icon name="keyboard" size={15} />
+              </button>
+              {(["ctrl", "alt", "shift", "win"] as const).map((k) => (
+                <button
+                  key={k}
+                  className={"ghost sm rdp-mod" + (sticky[k] ? " active" : "")}
+                  onClick={() => setSticky((s) => ({ ...s, [k]: !s[k] }))}
+                >
+                  {k === "win" ? "Win" : k[0].toUpperCase() + k.slice(1)}
+                </button>
+              ))}
+              <button className="ghost sm" onClick={() => withSticky([{ t: "key", code: SC.esc, down: true }, { t: "key", code: SC.esc, down: false }])}>
+                Esc
+              </button>
+              <button className="ghost sm" onClick={() => withSticky([{ t: "key", code: SC.tab, down: true }, { t: "key", code: SC.tab, down: false }])}>
+                Tab
+              </button>
+            </>
+          )}
+          {!touchUi && (
+            <button className="ghost sm" onClick={() => tapKey(SC.win)} title="Windows key (Start)">
+              Win
+            </button>
+          )}
+          <button className="ghost sm" onClick={() => chord([SC.ctrl, SC.alt, SC.del])} title="Send Ctrl+Alt+Del">
+            Ctrl+Alt+Del
+          </button>
+          <div className="rdp-fkeys">
+            <button className={"ghost sm" + (fkeys ? " active" : "")} onClick={() => setFkeys((v) => !v)} title="Function & navigation keys">
+              F…
+            </button>
+            {fkeys && (
+              <div className="rdp-fkeys-menu" onMouseLeave={() => setFkeys(false)}>
+                {Array.from({ length: 12 }, (_, i) => (
+                  <button key={i} className="ghost sm" onClick={() => withSticky([{ t: "key", code: SC.f(i + 1), down: true }, { t: "key", code: SC.f(i + 1), down: false }])}>
+                    F{i + 1}
+                  </button>
+                ))}
+                {(
+                  [
+                    ["↑", SC.up],
+                    ["↓", SC.down],
+                    ["←", SC.left],
+                    ["→", SC.right],
+                    ["Home", SC.home],
+                    ["End", SC.end],
+                    ["PgUp", SC.pgup],
+                    ["PgDn", SC.pgdn],
+                    ["Del", SC.del],
+                  ] as [string, number][]
+                ).map(([n, code]) => (
+                  <button key={n} className="ghost sm" onClick={() => withSticky([{ t: "key", code, down: true }, { t: "key", code, down: false }])}>
+                    {n}
+                  </button>
+                ))}
+                <button className="ghost sm" onClick={() => chord([SC.alt, SC.tab])}>
+                  Alt+Tab
+                </button>
+                <button className="ghost sm" onClick={() => chord([SC.alt, 0x3e])}>
+                  Alt+F4
+                </button>
+                <button className="ghost sm" onClick={() => chord([SC.ctrl, SC.shift, SC.esc])}>
+                  Task Manager
+                </button>
+              </div>
+            )}
+          </div>
+          {touchUi ? (
+            <>
+              <button className="ghost sm" onClick={pasteText} title="Send text to the remote clipboard">
+                <Icon name="paste" size={14} />
+              </button>
+              <button
+                className="ghost sm"
+                onClick={() => {
+                  const m = touchMode === "trackpad" ? "direct" : "trackpad";
+                  setTouchMode(m);
+                  localStorage.setItem(TOUCH_MODE_KEY, m);
+                }}
+                title="Touch: trackpad (move a cursor) or direct (tap where you touch)"
+              >
+                {touchMode === "trackpad" ? "Trackpad" : "Direct"}
+              </button>
+              {zoom.s > 1 && (
+                <button className="ghost sm" onClick={() => setZoom({ s: 1, x: 0, y: 0 })}>
+                  1×
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              {isMac && (
+                <button
+                  className={"ghost sm" + (cmdAsCtrl ? " active" : "")}
+                  onClick={() => {
+                    localStorage.setItem(CMD_AS_CTRL_KEY, cmdAsCtrl ? "0" : "1");
+                    setCmdAsCtrl(!cmdAsCtrl);
+                  }}
+                  title="⌘ acts as Ctrl on the remote computer (⌘C / ⌘V copy and paste)"
+                >
+                  ⌘=Ctrl
+                </button>
+              )}
+              {(saved ?? adhoc).resolution && (saved ?? adhoc).resolution !== "fit" && (
+                <button className="ghost sm" onClick={() => setFitMode((v) => !v)} title="Scale to fit / actual size">
+                  {fitMode ? "Fit" : "1:1"}
+                </button>
+              )}
+            </>
+          )}
+          <button className="ghost sm" onClick={disconnect} title="Disconnect (the remote session keeps running)">
+            <Icon name="power" size={14} />
+          </button>
+        </div>
+      )}
+
+      <div className="rdp-stage" ref={stageRef}>
+        <div
+          className="rdp-zoom"
+          style={{ transform: `translate(${zoom.x}px, ${zoom.y}px) scale(${zoom.s})`, visibility: live || fb ? "visible" : "hidden" }}
+        >
+          <canvas
+            ref={canvasRef}
+            className="rdp-canvas"
+            tabIndex={0}
+            style={{ ...scaleStyle, cursor: canvasCursor, opacity: phase === "connected" ? 1 : 0.35 }}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerUp}
+            onContextMenu={(e) => e.preventDefault()}
+          />
+        </div>
+        {touchUi && phase === "connected" && touchMode === "trackpad" && vcPos && !cursorHidden && (
+          <div
+            className="rdp-vcursor"
+            style={{
+              left: vcPos.left - (cursorUrl ? cursorUrl.hx : 0),
+              top: vcPos.top - (cursorUrl ? cursorUrl.hy : 0),
+              backgroundImage: cursorUrl ? `url(${cursorUrl.url})` : undefined,
+            }}
+          />
+        )}
+        <textarea
+          ref={kbRef}
+          className="rdp-kb"
+          autoCapitalize="off"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          onBlur={() => setKbOpen(false)}
+          aria-hidden
+        />
+
+        {phase === "connecting" && (
+          <div className="rdp-overlay">
+            <div className="rdp-spinner" />
+            <div>{status || "Connecting…"}</div>
+            <button className="ghost sm" onClick={disconnect}>
+              Cancel
+            </button>
+          </div>
+        )}
+        {phase === "connected" && status && <div className="rdp-banner">{status}</div>}
+        {notice && <div className="rdp-toast">{notice}</div>}
+
+        {cert && (
+          <div className="rdp-overlay">
+            <div className="rdp-dialog">
+              <h3>
+                <Icon name="lock" size={16} /> {cert.previous ? "The certificate changed" : "Verify this computer"}
+              </h3>
+              <p>
+                {cert.previous ? (
+                  <>
+                    <b>{cert.host_key}</b> now presents a different certificate than the one you trusted. This happens
+                    after a reinstall or certificate renewal — or if someone is intercepting the connection.
+                  </>
+                ) : (
+                  <>
+                    <b>{cert.host_key}</b> uses a certificate that isn't signed by a trusted authority (normal for
+                    Remote Desktop). Compare its fingerprint with the server's before trusting it.
+                  </>
+                )}
+              </p>
+              <code className="rdp-fp">{cert.fingerprint}</code>
+              {cert.previous && (
+                <>
+                  <small>Previously trusted:</small>
+                  <code className="rdp-fp old">{cert.previous}</code>
+                </>
+              )}
+              <details>
+                <summary>Details</summary>
+                <small>{cert.detail}</small>
+              </details>
+              <div className="rdp-dialog-actions">
+                <button className="ghost" onClick={() => setCert(null)}>
+                  Cancel
+                </button>
+                <button className={cert.previous ? "danger" : "primary"} onClick={trustCert}>
+                  Trust &amp; connect
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {cred && (
+          <div className="rdp-overlay">
+            <form
+              className="rdp-dialog"
+              onSubmit={(e) => {
+                e.preventDefault();
+                submitCred();
+              }}
+            >
+              <h3>
+                <Icon name="user" size={16} /> {cred.gateway ? "RD Gateway sign-in" : "Sign in"}
+              </h3>
+              <p className="muted">{cred.message}</p>
+              <label>
+                User name <small>— DOMAIN\user, user@domain or a local account</small>
+                <input value={credUser} onChange={(e) => setCredUser(e.target.value)} autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+              </label>
+              <label>
+                Password
+                <input type="password" value={credPass} onChange={(e) => setCredPass(e.target.value)} autoFocus />
+              </label>
+              {saved && (
+                <label className="check">
+                  <input type="checkbox" checked={credSave} onChange={(e) => setCredSave(e.target.checked)} /> Save in the
+                  keychain
+                </label>
+              )}
+              <div className="rdp-dialog-actions">
+                <button type="button" className="ghost" onClick={() => setCred(null)}>
+                  Cancel
+                </button>
+                <button type="submit" className="primary" disabled={!credPass}>
+                  Connect
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+
+        {(phase === "idle" || phase === "closed") && !cert && !cred && (
+          <ConnectLauncher
+            overlay={!!fb}
+            icon="monitor"
+            title="Remote Desktop"
+            presets={presets}
+            folders={folders}
+            presetLabel="Choose a saved computer…"
+            selectedId={selectedId}
+            onSelect={setSelectedId}
+            onConnect={() => connect()}
+            connecting={false}
+            manualOpen={manualOpen}
+            onToggleManual={() => setManualOpen((v) => !v)}
+            error={error}
+            errorAction={
+              saved && onEdit ? (
+                <button className="ghost sm" onClick={() => onEdit(saved)}>
+                  <Icon name="edit" size={13} /> Edit connection
+                </button>
+              ) : undefined
+            }
+          >
+            <form
+              className="rdp-adhoc"
+              onSubmit={(e) => {
+                e.preventDefault();
+                setSelectedId("");
+                connect();
+              }}
+            >
+              <div className="row">
+                <label className="grow">
+                  Computer
+                  <input
+                    value={adhoc.host}
+                    onChange={(e) => setAdhoc({ ...adhoc, host: e.target.value })}
+                    placeholder="server.example.com or 10.0.0.5"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                  />
+                </label>
+                <label style={{ width: 90 }}>
+                  Port
+                  <input
+                    value={String(adhoc.port || "")}
+                    onChange={(e) => setAdhoc({ ...adhoc, port: Number(e.target.value.replace(/\D/g, "")) || 0 })}
+                    inputMode="numeric"
+                  />
+                </label>
+              </div>
+              <div className="row">
+                <label className="grow">
+                  User name
+                  <input
+                    value={adhoc.user}
+                    onChange={(e) => setAdhoc({ ...adhoc, user: e.target.value })}
+                    placeholder="DOMAIN\user"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                  />
+                </label>
+                <label className="grow">
+                  Password
+                  <input type="password" value={adhocPass} onChange={(e) => setAdhocPass(e.target.value)} />
+                </label>
+              </div>
+              {sshProfiles.length > 0 && (
+                <label>
+                  Through SSH host
+                  <select
+                    value={adhoc.via_ssh_profile_id ?? ""}
+                    onChange={(e) => setAdhoc({ ...adhoc, via_ssh_profile_id: e.target.value || null })}
+                  >
+                    <option value="">— direct —</option>
+                    {sshProfiles.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name || `${p.user}@${p.host}`}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              <button type="submit" disabled={!adhoc.host.trim()}>
+                <Icon name="play" size={14} /> Connect
+              </button>
+            </form>
+          </ConnectLauncher>
+        )}
+      </div>
+    </div>
+  );
+}

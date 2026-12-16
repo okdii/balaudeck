@@ -11,6 +11,8 @@ import { S3Panel } from "./S3Panel";
 import { NotePane } from "./NotePane";
 import { ApiPanel } from "./ApiPanel";
 import { ApiConnEditor } from "./ApiConnEditor";
+import { RdpPanel } from "./RdpPanel";
+import { RdpEditor } from "./RdpEditor";
 import { Sidebar } from "./Sidebar";
 import { refreshSupporter, useSupporter } from "./supporter";
 import { ProfileEditor } from "./ProfileEditor";
@@ -59,11 +61,12 @@ import type {
   SftpProfile,
   SshProfile,
   TunnelProfile,
+  RdpProfile,
 } from "./types";
 import { ErDiagram, type ErdRequest } from "./ErDiagram";
 import "./App.css";
 
-type PaneKind = "local" | "ssh" | "sftp" | "tunnel" | "db" | "note" | "erd" | "api";
+type PaneKind = "local" | "ssh" | "sftp" | "tunnel" | "db" | "note" | "erd" | "api" | "rdp";
 
 interface Pane {
   id: string;
@@ -77,6 +80,8 @@ interface Pane {
   dbEngine?: DbEngine;
   sftpProfile?: SftpProfile | null;
   tunnelProfile?: TunnelProfile | null;
+  /** Remote Desktop pane: the saved computer (refreshed from the store by id). */
+  rdpProfile?: RdpProfile | null;
   noteId?: string | null;
   autoConnect?: boolean;
   /** ER diagram pane: key into the in-memory request map (connection details
@@ -211,6 +216,7 @@ type EditorState =
   | { kind: "sftp"; profile?: SftpProfile; folderId?: string | null }
   | { kind: "tunnel"; profile?: TunnelProfile; folderId?: string | null }
   | { kind: "api"; profile?: ApiCollectionRec; folderId?: string | null }
+  | { kind: "rdp"; profile?: RdpProfile; folderId?: string | null }
   | null;
 
 const KIND_META: Record<PaneKind, { icon: IconName; label: string }> = {
@@ -222,6 +228,7 @@ const KIND_META: Record<PaneKind, { icon: IconName; label: string }> = {
   note: { icon: "note", label: "Note" },
   erd: { icon: "layers", label: "ER diagram" },
   api: { icon: "api", label: "HTTP API" },
+  rdp: { icon: "monitor", label: "Remote Desktop" },
 };
 
 // Entries the user can spawn from the +/split menus. Note panes aren't here —
@@ -244,6 +251,7 @@ const NEW_PANE_ITEMS: NewPaneItem[] = [
   { key: "tunnel", label: "Tunnel", icon: KIND_META.tunnel.icon, color: connColor("tunnel"), kind: "tunnel" },
   { key: "db", label: "Database", icon: KIND_META.db.icon, color: connColor("db"), kind: "db", dbEngine: "mysql" },
   { key: "s3", label: "Object storage", icon: "bucket", color: DB_ENGINES.s3.color, kind: "db", dbEngine: "s3" },
+  { key: "rdp", label: "Remote Desktop", icon: KIND_META.rdp.icon, color: connColor("rdp"), kind: "rdp" },
 ];
 
 /** A short tab/pane title for a note: its title, else its first line, capped. */
@@ -1255,6 +1263,9 @@ function App() {
     } else if (kind === "api") {
       const c = (store.api_collections ?? []).find((x) => x.id === id);
       if (c) openTab({ kind: "api", title: c.name || "HTTP API", apiCollectionId: c.id });
+    } else if (kind === "rdp") {
+      const p = (store.rdp ?? []).find((x) => x.id === id);
+      if (p) openTab({ kind: "rdp", title: p.name || p.host, rdpProfile: p, autoConnect: true });
     } else {
       const p = store.db.find((x) => x.id === id);
       if (p) openTab({ kind: "db", title: dbTitle(p), dbProfile: p });
@@ -1269,6 +1280,7 @@ function App() {
       openEditor({ kind, profile: store.tunnel.find((x) => x.id === id) });
     else if (kind === "api")
       openEditor({ kind, profile: (store.api_collections ?? []).find((x) => x.id === id) });
+    else if (kind === "rdp") openEditor({ kind, profile: (store.rdp ?? []).find((x) => x.id === id) });
     else openEditor({ kind, profile: store.db.find((x) => x.id === id) });
   }
 
@@ -1277,6 +1289,7 @@ function App() {
     else if (kind === "sftp") await api.sftpProfileDelete(id);
     else if (kind === "tunnel") await api.tunnelProfileDelete(id);
     else if (kind === "api") await api.apiCollectionDelete(id);
+    else if (kind === "rdp") await api.rdpProfileDelete(id);
     else await api.dbProfileDelete(id);
     reload();
   }
@@ -1344,6 +1357,17 @@ function App() {
         color: connColor("tunnel"),
         run: () => selectProfile("tunnel", p.id),
       });
+    for (const p of store.rdp ?? [])
+      items.push({
+        id: `rdp:${p.id}`,
+        group: "Connections",
+        title: p.name || p.host,
+        subtitle: sub(`rdp ${p.user ? p.user + "@" : ""}${p.host}`, p.folder_id),
+        keywords: "remote desktop rdp windows",
+        icon: KIND_META.rdp.icon,
+        color: connColor("rdp"),
+        run: () => selectProfile("rdp", p.id),
+      });
     for (const p of store.db) {
       const meta = DB_ENGINES[p.engine ?? "mysql"];
       items.push({
@@ -1380,6 +1404,7 @@ function App() {
     act("add-db", "Add database connection…", "plus", () => openEditor({ kind: "db" }), { keywords: "new profile mysql postgres" });
     act("add-sftp", "Add SFTP connection…", "plus", () => openEditor({ kind: "sftp" }), { keywords: "new profile" });
     act("add-tunnel", "Add tunnel…", "plus", () => openEditor({ kind: "tunnel" }), { keywords: "new profile port forward" });
+    act("add-rdp", "Add Remote Desktop…", "plus", () => openEditor({ kind: "rdp" }), { keywords: "new profile rdp windows" });
     act("settings", "Settings", "cog", () => setSettingsOpen(true), { keywords: "preferences options known hosts" });
     act("privacy", privacy ? "Privacy mode: turn off" : "Privacy mode: turn on", privacy ? "eye" : "eyeOff", togglePrivacy, {
       hint: `${mod}⇧.`,
@@ -1697,6 +1722,19 @@ function App() {
                 />
               );
             })()}
+          {p.kind === "rdp" && (
+            <RdpPanel
+              paneId={p.id}
+              profile={(p.rdpProfile && (store.rdp ?? []).find((x) => x.id === p.rdpProfile!.id)) ?? p.rdpProfile}
+              rdpProfiles={store.rdp ?? []}
+              sshProfiles={store.ssh}
+              folders={store.folders}
+              autoConnect={p.autoConnect}
+              dcSignal={paneDc[p.id] || 0}
+              onSession={(label) => setSession(p.id, label)}
+              onEdit={(prof) => openEditor({ kind: "rdp", profile: prof })}
+            />
+          )}
           {p.kind === "note" && <NotePane note={noteForPane ?? undefined} onSave={saveNote} />}
           {p.kind === "api" && (
             <ApiPanel
@@ -2213,7 +2251,21 @@ function App() {
           }}
         />
       )}
-      {editor && editor.kind !== "api" && (
+      {editor?.kind === "rdp" && (
+        <RdpEditor
+          initial={editor.profile}
+          presetFolder={editor.folderId}
+          folders={store.folders}
+          sshProfiles={store.ssh}
+          knownTags={allTags(store)}
+          onClose={() => setEditor(null)}
+          onSaved={async (prof, isNew) => {
+            await reload();
+            if (isNew) openTab({ kind: "rdp", title: prof.name || prof.host, rdpProfile: prof, autoConnect: true });
+          }}
+        />
+      )}
+      {editor && editor.kind !== "api" && editor.kind !== "rdp" && (
         <ProfileEditor
           kind={editor.kind}
           initial={editor.profile}

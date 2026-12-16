@@ -234,6 +234,60 @@ pub struct TunnelProfile {
     pub tags: Vec<String>,
 }
 
+/// A saved Remote Desktop (RDP) connection, shown in an embedded pane (rdp.rs).
+/// The password (`rdp:<id>:password`) and RD Gateway password
+/// (`rdp:<id>:gateway_password`) live in the keychain, never in this file.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct RdpProfile {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    #[serde(default = "default_rdp_port")]
+    pub port: u16,
+    #[serde(default)]
+    pub user: String,
+    /// Windows domain (NetBIOS or DNS); blank for a local account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// Reach the host through a local port forward over this saved SSH host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via_ssh_profile_id: Option<String>,
+    /// RD Gateway (MS-TSGU) endpoint, e.g. `rdg.example.com` or `rdg.example.com:443`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_user: Option<String>,
+    /// Sign in to the gateway with the server's own credentials (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_same_creds: Option<bool>,
+    /// "fit" (follow the pane, default) or a fixed "WIDTHxHEIGHT".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
+    /// Remote desktop scale in percent (100–500); None follows the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<u32>,
+    /// Share text through the clipboard (default true).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard: Option<bool>,
+    /// Connect to the console / admin session (`mstsc /admin`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_session: Option<bool>,
+    /// Play the remote computer's sound here (default false).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<bool>,
+    /// Kerberos: a KDC proxy URL (`https://kdc.example.com/KdcProxy`); None = NTLM/Negotiate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdc_proxy: Option<String>,
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+}
+
+fn default_rdp_port() -> u16 {
+    3389
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct ProfileStore {
     #[serde(default)]
@@ -257,6 +311,9 @@ pub struct ProfileStore {
     /// the keychain (`apienv:<env id>:<key>`), never in this file.
     #[serde(default)]
     pub api_envs: Vec<ApiEnv>,
+    /// Remote Desktop (RDP) connections.
+    #[serde(default)]
+    pub rdp: Vec<RdpProfile>,
 }
 
 /// A saved HTTP request collection. The tree of folders/requests is owned by
@@ -988,6 +1045,46 @@ pub fn tunnel_profile_delete(app: AppHandle, id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// Upsert an RDP profile. `password` / `gateway_password`: Some("") removes the
+/// stored secret, None leaves it unchanged.
+#[tauri::command]
+pub fn rdp_profile_save(
+    app: AppHandle,
+    mut profile: RdpProfile,
+    password: Option<String>,
+    gateway_password: Option<String>,
+) -> Result<RdpProfile, String> {
+    if profile.id.is_empty() {
+        profile.id = uuid::Uuid::new_v4().to_string();
+    }
+    if profile.port == 0 {
+        profile.port = 3389;
+    }
+    let mut store = read_store(&app)?;
+    if let Some(existing) = store.rdp.iter_mut().find(|p| p.id == profile.id) {
+        *existing = profile.clone();
+    } else {
+        store.rdp.push(profile.clone());
+    }
+    write_store(&app, &store)?;
+    if let Some(p) = password {
+        set_secret("rdp", &profile.id, "password", if p.is_empty() { None } else { Some(&p) })?;
+    }
+    if let Some(p) = gateway_password {
+        set_secret("rdp", &profile.id, "gateway_password", if p.is_empty() { None } else { Some(&p) })?;
+    }
+    Ok(profile)
+}
+
+#[tauri::command]
+pub fn rdp_profile_delete(app: AppHandle, id: String) -> Result<(), String> {
+    let mut store = read_store(&app)?;
+    store.rdp.retain(|p| p.id != id);
+    write_store(&app, &store)?;
+    delete_all_secrets("rdp", &id, &["password", "gateway_password"]);
+    Ok(())
+}
+
 // ---- Folders ----------------------------------------------------------------
 
 #[tauri::command]
@@ -1044,6 +1141,11 @@ pub fn folder_delete(app: AppHandle, id: String) -> Result<(), String> {
         }
     }
     for p in store.tunnel.iter_mut() {
+        if p.folder_id.as_deref() == Some(id.as_str()) {
+            p.folder_id = parent.clone();
+        }
+    }
+    for p in store.rdp.iter_mut() {
         if p.folder_id.as_deref() == Some(id.as_str()) {
             p.folder_id = parent.clone();
         }
@@ -1129,6 +1231,11 @@ pub fn profile_set_folder(
                 c.folder_id = folder_id;
             }
         }
+        "rdp" => {
+            if let Some(p) = store.rdp.iter_mut().find(|p| p.id == id) {
+                p.folder_id = folder_id;
+            }
+        }
         _ => {
             if let Some(p) = store.db.iter_mut().find(|p| p.id == id) {
                 p.folder_id = folder_id;
@@ -1202,6 +1309,15 @@ pub fn profile_duplicate(app: AppHandle, kind: String, id: String) -> Result<Pro
             dup.name = format!("{} copy", src.name);
             store.db.push(dup);
             copy_secret("db", &id, &new_id, "password");
+        }
+        "rdp" => {
+            let src = store.rdp.iter().find(|p| p.id == id).ok_or("profile not found")?;
+            let mut dup = src.clone();
+            dup.id = new_id.clone();
+            dup.name = format!("{} copy", src.name);
+            store.rdp.push(dup);
+            copy_secret("rdp", &id, &new_id, "password");
+            copy_secret("rdp", &id, &new_id, "gateway_password");
         }
         "api" => {
             let src = store.api_collections.iter().find(|c| c.id == id).ok_or("collection not found")?;
@@ -1629,6 +1745,10 @@ fn secret_accounts(store: &ProfileStore) -> Vec<String> {
             a.push(keychain_account("apienv", &e.id, &v.key));
         }
     }
+    for p in &store.rdp {
+        a.push(keychain_account("rdp", &p.id, "password"));
+        a.push(keychain_account("rdp", &p.id, "gateway_password"));
+    }
     a.sort();
     a.dedup();
     a
@@ -1653,6 +1773,8 @@ pub struct ImportSummary {
     pub notes: usize,
     /// API collections + environments.
     pub api: usize,
+    /// Remote Desktop connections.
+    pub rdp: usize,
     pub secrets: usize,
 }
 
@@ -1740,6 +1862,10 @@ fn prune_dangling(store: &mut ProfileStore) {
         clear_if_absent(&mut p.jump_profile_id, &ssh_ids);
         clear_if_absent(&mut p.ssh_profile_id, &ssh_ids);
     }
+    for p in store.rdp.iter_mut() {
+        clear_if_absent(&mut p.folder_id, &folder_ids);
+        clear_if_absent(&mut p.via_ssh_profile_id, &ssh_ids);
+    }
     for q in store.queries.iter_mut() {
         clear_if_absent(&mut q.db_profile_id, &db_ids);
     }
@@ -1801,6 +1927,7 @@ pub fn connections_import(
     sum.notes = upsert(&mut store.notes, incoming.store.notes, |n| &n.id);
     sum.api = upsert(&mut store.api_collections, incoming.store.api_collections, |c| &c.id)
         + upsert(&mut store.api_envs, incoming.store.api_envs, |e| &e.id);
+    sum.rdp = upsert(&mut store.rdp, incoming.store.rdp, |p| &p.id);
     prune_dangling(&mut store);
     write_store(&app, &store)?;
     // Count only the secrets that actually landed, so a keychain failure shows

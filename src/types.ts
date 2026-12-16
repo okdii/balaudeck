@@ -1,6 +1,6 @@
 export type SshAuth = "password" | "key" | "agent";
 
-export type ConnKind = "ssh" | "sftp" | "tunnel" | "db" | "api";
+export type ConnKind = "ssh" | "sftp" | "tunnel" | "db" | "api" | "rdp";
 
 /**
  * A distinct accent colour per connection kind, so the glyphs in the sidebar
@@ -14,6 +14,7 @@ export const CONN_COLOR: Record<ConnKind, string> = {
   tunnel: "#9333ea", // purple
   db: "#2f6fed", // blue
   api: "#db2777", // pink
+  rdp: "#0891b2", // cyan
 };
 
 export function connColor(kind: string): string | undefined {
@@ -358,6 +359,39 @@ export interface ProfileStore {
   notes: Note[];
   api_collections?: ApiCollectionRec[];
   api_envs?: ApiEnv[];
+  rdp?: RdpProfile[];
+}
+
+/** A saved Remote Desktop (RDP) connection. The password and RD Gateway
+ *  password live in the keychain (`rdp:<id>:password` / `gateway_password`). */
+export interface RdpProfile {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  user: string;
+  /** Windows domain; blank for a local account (or put it in user as DOMAIN\user). */
+  domain?: string | null;
+  /** Reach the computer through a port forward over this saved SSH host. */
+  via_ssh_profile_id?: string | null;
+  /** RD Gateway, e.g. rdg.example.com[:443]. */
+  gateway_host?: string | null;
+  gateway_user?: string | null;
+  /** Sign in to the gateway with the computer's credentials (default true). */
+  gateway_same_creds?: boolean | null;
+  /** "fit" (follow the pane, default) or "WIDTHxHEIGHT". */
+  resolution?: string | null;
+  /** Remote desktop scale percent (100–500); empty = follow this device. */
+  scale?: number | null;
+  /** Share text through the clipboard (default true). */
+  clipboard?: boolean | null;
+  admin_session?: boolean | null;
+  /** Play the remote computer's sound here (default false). */
+  audio?: boolean | null;
+  /** Kerberos KDC proxy URL (https://…/KdcProxy); empty = NTLM. */
+  kdc_proxy?: string | null;
+  folder_id?: string | null;
+  tags?: string[];
 }
 
 /** HTTP API collection as stored; `data` holds the folder/request tree. */
@@ -394,6 +428,7 @@ export interface ImportSummary {
   queries: number;
   notes: number;
   api?: number;
+  rdp?: number;
   secrets: number;
 }
 
@@ -588,8 +623,8 @@ export function cleanTags(raw: string | string[] | null | undefined): string[] {
 }
 
 /** Every tag used by any profile, sorted. */
-export function allTags(store: { ssh: { tags?: string[] }[]; sftp: { tags?: string[] }[]; tunnel: { tags?: string[] }[]; db: { tags?: string[] }[]; api_collections?: { tags?: string[] }[] }): string[] {
+export function allTags(store: { ssh: { tags?: string[] }[]; sftp: { tags?: string[] }[]; tunnel: { tags?: string[] }[]; db: { tags?: string[] }[]; api_collections?: { tags?: string[] }[]; rdp?: { tags?: string[] }[] }): string[] {
   const set = new Set<string>();
-  for (const list of [store.ssh, store.sftp, store.tunnel, store.db, store.api_collections ?? []]) for (const p of list) for (const t of p.tags ?? []) set.add(t);
+  for (const list of [store.ssh, store.sftp, store.tunnel, store.db, store.api_collections ?? [], store.rdp ?? []]) for (const p of list) for (const t of p.tags ?? []) set.add(t);
   return [...set].sort();
 }

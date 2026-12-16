@@ -102,6 +102,8 @@ targets:
       - sdk: Security.framework
       # Required by the `whoami` crate (via tokio-postgres) — SCDynamicStoreCopyComputerName.
       - sdk: SystemConfiguration.framework
+      # zlib for flate2 (reqwest gzip, pulled in by IronRDP / Remote Desktop).
+      - sdk: libz.tbd
       - sdk: UIKit.framework
       - sdk: WebKit.framework
     preBuildScripts:

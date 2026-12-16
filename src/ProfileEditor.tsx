@@ -47,6 +47,7 @@ const LABEL: Record<ConnKind, string> = {
   tunnel: "Tunnel",
   db: "Database",
   api: "HTTP API",
+  rdp: "Remote Desktop",
 };
 
 /** Preset accent colours for tagging a connection (red…slate, spread round the
