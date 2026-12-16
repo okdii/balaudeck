@@ -9,6 +9,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=BALAUDECK_GOOGLE_IOS_CLIENT_ID");
     println!("cargo:rerun-if-env-changed=BALAUDECK_GOOGLE_ANDROID_CLIENT_ID");
     println!("cargo:rerun-if-env-changed=BALAUDECK_STORE_BUILD");
+    println!("cargo:rerun-if-env-changed=BALAUDECK_GITHUB_CLIENT_ID");
 
     // 16 KB page-size support for Android: align the native library's LOAD
     // segments to 16384 bytes so it loads on Android 15+ devices with 16 KB

@@ -6319,6 +6319,52 @@ button.ghost.danger-btn:hover {
 .about-support svg {
   color: #d4991f;
 }
+.gh-sponsor {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.gh-sponsor > button svg,
+.gh-sponsor-note.ok svg {
+  color: #d4991f;
+}
+.gh-sponsor > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.gh-sponsor-code {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+.gh-sponsor-actions {
+  display: flex;
+  gap: 8px;
+}
+.gh-sponsor-note {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.gh-sponsor-note.ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+}
+.gh-sponsor-note.err {
+  color: var(--danger, #e5534b);
+}
+.gh-sponsor-usercode {
+  font-size: 20px;
+  letter-spacing: 3px;
+  padding: 4px 12px;
+  border-radius: 6px;
+  background: var(--bg-2, rgba(127, 127, 127, 0.12));
+  user-select: all;
+}
 .about-links a.about-sponsor {
   color: #db61a2;
 }

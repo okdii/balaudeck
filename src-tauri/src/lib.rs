@@ -17,6 +17,7 @@ mod mongo;
 mod rediskv;
 mod preconnect;
 mod spa;
+mod sponsor;
 mod profiles;
 mod rdp;
 #[cfg(not(target_os = "android"))]
@@ -308,6 +309,10 @@ pub fn run() {
             local::local_resize,
             local::local_close,
             local::local_exec,
+            sponsor::github_sponsor_available,
+            sponsor::github_sponsor_start,
+            sponsor::github_sponsor_poll,
+            sponsor::github_sponsor_cancel,
             gdrive::gdrive_auth_status,
             gdrive::gdrive_auth_start,
             gdrive::gdrive_auth_disconnect,

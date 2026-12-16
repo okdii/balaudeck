@@ -7,6 +7,7 @@ import { setPreviewTier, supporterPreview, useSupporter } from "./supporter";
 import { api } from "./api";
 import { check, relaunch, storeBuild, updaterEnabled, DESKTOP_PLATFORMS, type Update } from "./updater";
 import { SupportModal } from "./SupportModal";
+import { GithubSponsorVerify } from "./GithubSponsorVerify";
 
 /** Self-update flow state for the About dialog. */
 type UpdatePhase =
@@ -181,6 +182,8 @@ export function AboutModal({
             <Icon name="crown" size={14} /> {supporter ? "Thank you for your support!" : "Support BalauDeck"}
           </button>
         )}
+
+        {!iap && !hideSponsor && <GithubSponsorVerify />}
 
         {showUpdater && (
           <div className="about-update">

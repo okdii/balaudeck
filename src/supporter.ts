@@ -28,6 +28,9 @@ export const PRODUCTS = {
 } as const;
 
 const KEY = "bd.supporter"; // tier from the store
+// Tier verified through GitHub Sponsors (direct desktop builds only), stored as
+// JSON { login, tier }. Kept apart from KEY so a store refresh never clears it.
+const GITHUB_KEY = "bd.supporter.github";
 const PREVIEW_KEY = "bd.supporter.preview"; // test builds only
 // Set once the store has shown a monthly subscription. Never cleared: the perks
 // stay after the subscription lapses. iOS can also re-derive it from the
@@ -62,11 +65,69 @@ function write(key: string, tier: SupporterTier | null) {
 
 const rank = (t: SupporterTier | null) => (t === "patron" ? 2 : t === "supporter" ? 1 : 0);
 
+const best = (...ts: (SupporterTier | null)[]) =>
+  ts.reduce<SupporterTier | null>((a, t) => (rank(t) > rank(a) ? t : a), null);
+
 export function supporterTier(): SupporterTier | null {
-  const bought = read(KEY);
   const preview = supporterPreview ? read(PREVIEW_KEY) : null;
-  return rank(preview) > rank(bought) ? preview : bought;
+  return best(read(KEY), githubSponsor()?.tier ?? null, preview);
 }
+
+// --- GitHub Sponsors -------------------------------------------------------
+// Direct-download desktop builds only (store rules forbid unlocking perks with
+// outside payment). The check runs in Rust (src-tauri/src/sponsor.rs): GitHub
+// device flow, then "has this account ever sponsored okdii?". The token never
+// reaches the webview and isn't kept; only the login and tier are stored here.
+
+export interface GithubSponsor {
+  login: string;
+  tier: SupporterTier;
+}
+
+export function githubSponsor(): GithubSponsor | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(GITHUB_KEY) ?? "null");
+    return v && typeof v.login === "string" && (v.tier === "supporter" || v.tier === "patron") ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+export function forgetGithubSponsor() {
+  try {
+    localStorage.removeItem(GITHUB_KEY);
+  } catch {
+    /* ignore */
+  }
+  listeners.forEach((l) => l());
+}
+
+export type GithubPoll =
+  | { status: "pending"; interval: number }
+  | { status: "done"; login: string; tier: SupporterTier | null }
+  | { status: "denied" }
+  | { status: "expired" };
+
+export const githubSponsorApi = {
+  available: () => invoke<boolean>("github_sponsor_available").catch(() => false),
+  start: () =>
+    invoke<{ user_code: string; verification_uri: string; interval: number; expires_in: number }>(
+      "github_sponsor_start",
+    ),
+  async poll(): Promise<GithubPoll> {
+    const r = await invoke<GithubPoll>("github_sponsor_poll");
+    if (r.status === "done" && r.tier) {
+      try {
+        localStorage.setItem(GITHUB_KEY, JSON.stringify({ login: r.login, tier: r.tier }));
+      } catch {
+        /* ignore */
+      }
+      listeners.forEach((l) => l());
+    }
+    return r;
+  },
+  cancel: () => invoke("github_sponsor_cancel").catch(() => {}),
+};
 
 /** Test-build switch (About). Never touches the purchased state. */
 export function setPreviewTier(tier: SupporterTier | null) {
