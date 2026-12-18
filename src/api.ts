@@ -68,6 +68,8 @@ export type RdpEvent =
   | { type: "auth"; kerberos: boolean }
   | { type: "size"; width: number; height: number }
   | { type: "stats"; fps: number; ups: number; kbps: number }
+  /** RDP only: what the sound channel is doing (see rdp_audio.rs). */
+  | { type: "audio"; stage: "waiting" | "formats" | "playing" | "muted" | "error"; text: string }
   /** VNC only: where the time goes (see VncTrace in vnc.rs). */
   | {
       type: "trace";

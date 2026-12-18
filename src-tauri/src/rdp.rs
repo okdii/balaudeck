@@ -379,9 +379,17 @@ pub async fn rdp_connect(
     builder = builder.with_clipboard(if clipboard_on { ClipboardType::Enable } else { ClipboardType::Disable });
 
     // Remote audio (PCM over RDPSND) — see rdp_audio.rs. Not on Android (AAudio needs API 26+).
+    // Windows only redirects sound to clients that also offer device
+    // redirection, so IronRDP's no-op RDPDR comes with it (no devices are
+    // shared); without audio it stays off, as before.
     #[cfg(not(target_os = "android"))]
-    if profile.audio.unwrap_or(false) {
-        builder = crate::rdp_audio::attach(builder);
+    let audio_on = profile.audio.unwrap_or(false);
+    #[cfg(target_os = "android")]
+    let audio_on = false;
+    builder = builder.with_rdpdr(audio_on);
+    #[cfg(not(target_os = "android"))]
+    if audio_on {
+        builder = crate::rdp_audio::attach(builder, events.clone());
     }
 
     for field in builder.missing() {

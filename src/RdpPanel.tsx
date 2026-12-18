@@ -143,6 +143,7 @@ export function RdpPanel({
   /** Throughput the backend reports every 2 s (shown on hover over the status). */
   const [stats, setStats] = useState<{ fps: number; kbps: number } | null>(null);
   const [trace, setTrace] = useState<string | null>(null);
+  const [audio, setAudio] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [zoom, setZoom] = useState<{ s: number; x: number; y: number }>({ s: 1, x: 0, y: 0 });
   const [fitMode, setFitMode] = useState(true);
@@ -314,6 +315,10 @@ export function RdpPanel({
           break;
         case "stats":
           setStats({ fps: ev.fps, kbps: ev.kbps });
+          break;
+        case "audio":
+          setAudio(ev.text);
+          if (ev.stage === "error") setNotice(ev.text);
           break;
         case "trace":
           setTrace(
@@ -934,7 +939,7 @@ export function RdpPanel({
         <div className="rdp-toolbar">
           <span
             className="rdp-status"
-            title={stats ? `${fb ? `${fb.w}×${fb.h} · ` : ""}${stats.fps} fps · ${stats.kbps >= 1024 ? `${(stats.kbps / 1024).toFixed(1)} MB/s` : `${stats.kbps} KB/s`}${trace ? `\n${trace}` : ""}` : undefined}
+            title={stats ? `${fb ? `${fb.w}×${fb.h} · ` : ""}${stats.fps} fps · ${stats.kbps >= 1024 ? `${(stats.kbps / 1024).toFixed(1)} MB/s` : `${stats.kbps} KB/s`}${trace ? `\n${trace}` : ""}${audio ? `\n${audio}` : ""}` : undefined}
           >
             <span className="dot ok" /> {maskText(label)}
           </span>

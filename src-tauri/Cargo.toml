@@ -95,7 +95,7 @@ rust_xlsxwriter = "0.105.0"
 # rustls like the rest of the stack. `gateway` = RD Gateway (MS-TSGU); clipboard goes
 # through our own text backend (rdp.rs), so no native clipboard crate is pulled in.
 # No `sound` feature here: it bundles Opus (cmake). Audio is a PCM channel in rdp_audio.rs.
-ironrdp-client = { version = "0.2", default-features = false, features = ["rustls", "gateway", "clipboard"] }
+ironrdp-client = { version = "0.2", default-features = false, features = ["rustls", "gateway", "clipboard", "rdpdr"] }
 ironrdp-input = "0.9"
 ironrdp-cliprdr = "0.9"
 ironrdp-core = "0.3"
@@ -143,6 +143,8 @@ objc2-local-authentication = { version = "0.3", default-features = false, featur
 objc2 = "0.6"
 block2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+# RDP audio: put the audio session in the Playback category (rdp_audio.rs).
+objc2-avf-audio = { version = "0.3", default-features = false, features = ["std", "AVAudioSession", "AVAudioSessionTypes"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store = "1"
