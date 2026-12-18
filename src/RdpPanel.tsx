@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type RdpEvent, type RdpInputEv } from "./api";
 import { Icon } from "./Icon";
 import { ConnectLauncher, type Preset } from "./SessionUI";
+import { RESOLUTIONS } from "./RdpEditor";
 import { maskText, redactText } from "./privacy";
 import { SC, scancodeFor } from "./rdpKeys";
 import type { Folder, RdpProfile, SshProfile, VncProfile } from "./types";
@@ -104,6 +105,7 @@ export function RdpPanel({
   dcSignal,
   onSession,
   onEdit,
+  onProfileSaved,
 }: {
   /** "vnc": the same pane drives a VNC session (profiles are VncProfile). */
   proto?: "rdp" | "vnc";
@@ -116,6 +118,8 @@ export function RdpPanel({
   dcSignal?: number;
   onSession?: (label: string) => void;
   onEdit?: (p: RdpProfile) => void;
+  /** A setting changed from the pane's toolbar was saved (refresh the store). */
+  onProfileSaved?: (p: RdpProfile) => void;
 }) {
   const vnc = proto === "vnc";
   const P = BACKEND[proto];
@@ -159,6 +163,7 @@ export function RdpPanel({
   });
   const [kbOpen, setKbOpen] = useState(false);
   const [fkeys, setFkeys] = useState(false);
+  const [displayOpen, setDisplayOpen] = useState(false);
   const [cursorUrl, setCursorUrl] = useState<{ url: string; hx: number; hy: number } | null>(null);
   const [cursorHidden, setCursorHidden] = useState(false);
   const [vCursor, setVCursor] = useState<{ x: number; y: number }>({ x: 100, y: 100 });
@@ -368,10 +373,12 @@ export function RdpPanel({
 
   // ---- connect / disconnect ---------------------------------------------------------
   const connect = useCallback(
-    async (extra?: { password?: string; gatewayPassword?: string; user?: string }) => {
+    async (extra?: { password?: string; gatewayPassword?: string; user?: string }, override?: RdpProfile) => {
       const stage = stageRef.current;
       if (!stage) return;
-      const target = saved ?? (adhoc.host.trim() ? adhoc : null);
+      // `override`: the saved profile with a toolbar change applied, before the
+      // store (and so `saved`) has caught up.
+      const target = override ?? saved ?? (adhoc.host.trim() ? adhoc : null);
       if (!target) {
         setError("Choose a saved connection or enter a host.");
         return;
@@ -388,9 +395,9 @@ export function RdpPanel({
       setZoom({ s: 1, x: 0, y: 0 });
       const req = {
         session_id: sid,
-        profile_id: saved ? saved.id : null,
-        adhoc: saved ? null : { ...target, user: extra?.user ?? target.user },
-        password: extra?.password ?? (saved ? undefined : adhocPass) ?? null,
+        profile_id: target.id && (override || saved) ? target.id : null,
+        adhoc: override || saved ? null : { ...target, user: extra?.user ?? target.user },
+        password: extra?.password ?? (override || saved ? undefined : adhocPass) ?? null,
         gateway_password: extra?.gatewayPassword ?? null,
         width: w,
         height: h,
@@ -423,6 +430,26 @@ export function RdpPanel({
       }
     },
     [saved, adhoc, adhocPass, sid, onFrame, onEvent, vnc],
+  );
+
+  /** Toolbar display/sound change: save it to the profile, then reconnect so it
+   *  applies (the backend replaces this pane's session). The remote session
+   *  itself keeps running, as with Disconnect. */
+  const applyDisplay = useCallback(
+    async (change: Partial<RdpProfile>) => {
+      setDisplayOpen(false);
+      if (!saved) return;
+      const next = { ...saved, ...change };
+      try {
+        const stored = await api.rdpProfileSave(next, null, null);
+        onProfileSaved?.(stored);
+        setNotice("Reconnecting with the new settings…");
+        await connect(lastReq.current ?? undefined, stored);
+      } catch (e) {
+        setError(String(e instanceof Error ? e.message : e));
+      }
+    },
+    [saved, connect, onProfileSaved],
   );
 
   const disconnect = useCallback(() => {
@@ -970,6 +997,42 @@ export function RdpPanel({
             <button className="ghost sm" onClick={() => tapKey(SC.win)} title={vnc ? "Super (Windows / Command) key" : "Windows key (Start)"}>
               {vnc ? "Super" : "Win"}
             </button>
+          )}
+          {!vnc && saved && (
+            <div className="rdp-fkeys">
+              <button
+                className={"ghost sm" + (displayOpen ? " active" : "")}
+                onClick={() => setDisplayOpen((v) => !v)}
+                title="Resolution & sound (reconnects to apply)"
+              >
+                <Icon name="monitor" size={15} />
+              </button>
+              {displayOpen && (
+                <div className="rdp-display-menu" onMouseLeave={() => setDisplayOpen(false)}>
+                  <label>
+                    Resolution
+                    <select
+                      value={saved.resolution || "fit"}
+                      onChange={(e) => applyDisplay({ resolution: e.target.value === "fit" ? null : e.target.value })}
+                    >
+                      {RESOLUTIONS.map((r) => (
+                        <option key={r} value={r}>
+                          {r === "fit" ? "Fit the window" : r.replace("x", " × ")}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {/* No RDP audio on Android: the native backend needs API 26+ (see rdp_audio.rs). */}
+                  {!/Android/i.test(navigator.userAgent) && (
+                    <label className="check-row">
+                      <input type="checkbox" checked={!!saved.audio} onChange={(e) => applyDisplay({ audio: e.target.checked })} />
+                      <span>Play the remote sound here</span>
+                    </label>
+                  )}
+                  <small>Changes are saved to this connection and reconnect the session.</small>
+                </div>
+              )}
+            </div>
           )}
           <button className="ghost sm" onClick={() => chord([SC.ctrl, SC.alt, SC.del])} title="Send Ctrl+Alt+Del">
             Ctrl+Alt+Del

@@ -1815,6 +1815,7 @@ function App() {
               dcSignal={paneDc[p.id] || 0}
               onSession={(label) => setSession(p.id, label)}
               onEdit={(prof) => openEditor({ kind: "rdp", profile: prof })}
+              onProfileSaved={() => void reload()}
             />
           )}
           {p.kind === "vnc" && (
