@@ -146,6 +146,9 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-native-keyring-store = "1"
+# crashlog.rs: SetStdHandle points stderr at crash.log (release builds have no
+# console, so stack-overflow/abort messages would otherwise vanish).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # dbus-secret-service 4 refuses to build without a crypto backend (keyring 3 did not

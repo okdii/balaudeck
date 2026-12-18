@@ -905,6 +905,7 @@ dependencies = [
  "webpki-root-certs",
  "webpki-roots 1.0.12",
  "windows-native-keyring-store",
+ "windows-sys 0.61.2",
  "zune-jpeg",
 ]
 

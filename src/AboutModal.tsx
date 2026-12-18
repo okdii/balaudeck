@@ -8,6 +8,7 @@ import { api } from "./api";
 import { check, relaunch, storeBuild, updaterEnabled, DESKTOP_PLATFORMS, type Update } from "./updater";
 import { SupportModal } from "./SupportModal";
 import { GithubSponsorVerify } from "./GithubSponsorVerify";
+import { CrashLogNote } from "./CrashLogNote";
 
 /** Self-update flow state for the About dialog. */
 type UpdatePhase =
@@ -184,6 +185,8 @@ export function AboutModal({
         )}
 
         {!iap && !hideSponsor && <GithubSponsorVerify />}
+
+        <CrashLogNote />
 
         {showUpdater && (
           <div className="about-update">

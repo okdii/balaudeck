@@ -3,6 +3,7 @@ mod applock;
 mod appicon;
 mod blobs;
 mod bridge;
+mod crashlog;
 mod db;
 mod engines;
 mod ext_import;
@@ -80,6 +81,7 @@ pub fn run() {
         .manage(local::LocalState::default())
         .manage(gdrive::GdriveState::default())
         .setup(|app| {
+            crashlog::install(app.handle());
             staging::sweep_stale();
             profiles::init_secret_store(app.handle());
             // On mobile, the Google OAuth redirect returns via a custom URL
@@ -309,6 +311,8 @@ pub fn run() {
             local::local_resize,
             local::local_close,
             local::local_exec,
+            crashlog::crash_log_info,
+            crashlog::crash_log_reveal,
             sponsor::github_sponsor_available,
             sponsor::github_sponsor_start,
             sponsor::github_sponsor_poll,

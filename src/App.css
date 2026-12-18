@@ -6319,6 +6319,17 @@ button.ghost.danger-btn:hover {
 .about-support svg {
   color: #d4991f;
 }
+.about-crashlog {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.about-crashlog button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
 .gh-sponsor {
   display: flex;
   align-items: center;
