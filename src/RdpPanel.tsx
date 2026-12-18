@@ -94,6 +94,19 @@ const BACKEND = {
   },
 };
 
+/** Where the remote picture is drawn inside the canvas element. In fit mode the
+ *  canvas fills the pane with object-fit: contain, so a desktop whose shape
+ *  differs from the pane's (a fixed resolution) is letterboxed: map pointers
+ *  against the picture, not the whole element. */
+function imageRect(c: HTMLCanvasElement, f: { w: number; h: number }) {
+  const r = c.getBoundingClientRect();
+  if (!r.width || !r.height || !f.w || !f.h) return r;
+  const s = Math.min(r.width / f.w, r.height / f.h);
+  const w = f.w * s;
+  const h = f.h * s;
+  return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
+}
+
 export function RdpPanel({
   proto = "rdp",
   paneId,
@@ -557,8 +570,11 @@ export function RdpPanel({
     const c = canvasRef.current;
     const f = fbRef.current;
     if (!c || !f) return null;
-    const r = c.getBoundingClientRect();
-    return { x: ((clientX - r.left) / r.width) * f.w, y: ((clientY - r.top) / r.height) * f.h };
+    const r = imageRect(c, f);
+    return {
+      x: Math.min(f.w - 1, Math.max(0, ((clientX - r.left) / r.width) * f.w)),
+      y: Math.min(f.h - 1, Math.max(0, ((clientY - r.top) / r.height) * f.h)),
+    };
   }, []);
 
   // ---- keyboard ------------------------------------------------------------------------
@@ -661,7 +677,7 @@ export function RdpPanel({
     const c = canvasRef.current;
     const f = fbRef.current;
     if (!c || !f) return 1;
-    return f.w / c.getBoundingClientRect().width;
+    return f.w / imageRect(c, f).width;
   }, []);
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -979,7 +995,7 @@ export function RdpPanel({
     const c = canvasRef.current;
     const st = stageRef.current;
     if (!c || !fb || !st) return null;
-    const r = c.getBoundingClientRect();
+    const r = imageRect(c, fb);
     const s = st.getBoundingClientRect();
     return { left: r.left - s.left + (vCursor.x / fb.w) * r.width, top: r.top - s.top + (vCursor.y / fb.h) * r.height };
   })();
