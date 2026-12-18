@@ -580,7 +580,11 @@ async fn pump(
                 }
             }
             _ = session.stop.notified() => break,
-            _ = tokio::time::sleep(POLL) => {}
+            // While pixels are arriving, come straight back: vnc-rs hands
+            // decoded rects over a 2-slot channel, so sleeping POLL between
+            // drains capped a busy screen at ~2 rects per 4 ms (video lagged).
+            _ = tokio::task::yield_now(), if got_pixels => {}
+            _ = tokio::time::sleep(POLL), if !got_pixels => {}
         }
         if session.stopped.load(Ordering::SeqCst) {
             break;
