@@ -163,6 +163,13 @@ export function RdpPanel({
   });
   const [kbOpen, setKbOpen] = useState(false);
   const [fkeys, setFkeys] = useState(false);
+  /** Where a toolbar menu opens: the toolbar scrolls sideways (overflow-x), which
+   *  clips anything hanging below it, so menus are fixed-positioned under their button. */
+  const [menuAt, setMenuAt] = useState<{ top: number; right: number }>({ top: 0, right: 0 });
+  const placeMenu = (e: { currentTarget: HTMLElement }) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setMenuAt({ top: r.bottom + 4, right: Math.max(4, window.innerWidth - r.right) });
+  };
   const [displayOpen, setDisplayOpen] = useState(false);
   const displayRef = useRef<HTMLDivElement>(null);
   // The display menu holds a <select>, whose native list opens outside the
@@ -1019,13 +1026,16 @@ export function RdpPanel({
             <div className="rdp-fkeys" ref={displayRef}>
               <button
                 className={"ghost sm" + (displayOpen ? " active" : "")}
-                onClick={() => setDisplayOpen((v) => !v)}
+                onClick={(e) => {
+                  placeMenu(e);
+                  setDisplayOpen((v) => !v);
+                }}
                 title="Resolution & sound (reconnects to apply)"
               >
                 <Icon name="monitor" size={15} />
               </button>
               {displayOpen && (
-                <div className="rdp-display-menu">
+                <div className="rdp-display-menu" style={menuAt}>
                   <label>
                     Resolution
                     <select
@@ -1055,11 +1065,18 @@ export function RdpPanel({
             Ctrl+Alt+Del
           </button>
           <div className="rdp-fkeys">
-            <button className={"ghost sm" + (fkeys ? " active" : "")} onClick={() => setFkeys((v) => !v)} title="Function & navigation keys">
+            <button
+              className={"ghost sm" + (fkeys ? " active" : "")}
+              onClick={(e) => {
+                placeMenu(e);
+                setFkeys((v) => !v);
+              }}
+              title="Function & navigation keys"
+            >
               F…
             </button>
             {fkeys && (
-              <div className="rdp-fkeys-menu" onMouseLeave={() => setFkeys(false)}>
+              <div className="rdp-fkeys-menu" style={menuAt} onMouseLeave={() => setFkeys(false)}>
                 {Array.from({ length: 12 }, (_, i) => (
                   <button key={i} className="ghost sm" onClick={() => withSticky([{ t: "key", code: SC.f(i + 1), down: true }, { t: "key", code: SC.f(i + 1), down: false }])}>
                     F{i + 1}
