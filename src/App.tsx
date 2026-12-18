@@ -33,10 +33,10 @@ import {
   cacheStoreUpdate,
   updateDismissed,
   dismissUpdate,
+  openStore,
   type StoreUpdate,
 } from "./storeUpdate";
 import { getVersion } from "@tauri-apps/api/app";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { SettingsModal } from "./SettingsModal";
 import { HostKeyPrompt, SshAuthPrompt } from "./HostKeys";
 import { CommandPalette, type PaletteItem } from "./CommandPalette";
@@ -661,6 +661,9 @@ function App() {
         // Store builds (self-updater compiled out): ask the store for its live
         // version and, if newer, light up a pill that opens the store. Throttled
         // and best-effort — a flaky network never surfaces anything.
+        // Older Mac builds cached an iOS-only version (see STORE_PLATFORMS);
+        // drop it so the notice doesn't linger.
+        if (storeUpdateEnabled && !STORE_PLATFORMS.includes(p)) cacheStoreUpdate(null);
         if (storeUpdateEnabled && STORE_PLATFORMS.includes(p)) {
           const storeCheck = (force: boolean) => {
             if (!force && !storeCheckDue()) return;
@@ -707,7 +710,7 @@ function App() {
   const showNotice = !!noticeVersion && noticeHidden !== noticeVersion && !updateDismissed(noticeVersion);
   function openUpdate() {
     if (updateReady) setAboutOpen(true);
-    else if (storeUpdate) openUrl(storeUpdate.url).catch(() => {});
+    else if (storeUpdate) openStore(storeUpdate.url).catch((e) => console.warn("open store", e));
   }
   // Pane launchers offered in the "+"/split menus — drop desktop-only ones on
   // mobile. Local stays listed on desktop INCLUDING the sandboxed App Store
@@ -2015,7 +2018,7 @@ function App() {
           <button
             className="topbar-update"
             title={`Version ${storeUpdate.version} is available on the store`}
-            onClick={() => openUrl(storeUpdate.url).catch(() => {})}
+            onClick={() => openStore(storeUpdate.url).catch((e) => console.warn("open store", e))}
           >
             <Icon name="download" size={13} /> Update
           </button>

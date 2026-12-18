@@ -1,3 +1,4 @@
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { updaterEnabled } from "./updater";
 
 /**
@@ -9,8 +10,23 @@ import { updaterEnabled } from "./updater";
  */
 export const storeUpdateEnabled = !updaterEnabled;
 
-/** Platforms that have a store to point at. */
-export const STORE_PLATFORMS = ["ios", "macos", "android"];
+/** Platforms whose store version we can look up. Not macOS: BalauDeck is a
+ *  universal purchase and Apple's lookup only reports the iOS version, so a
+ *  Mac build announced releases the Mac App Store didn't have yet (see
+ *  storeupdate.rs). The Mac App Store updates apps by itself. */
+export const STORE_PLATFORMS = ["ios", "android"];
+
+/** Open the store listing. The `itms-apps://` deep link opens the App Store
+ *  directly; if it won't open, fall back to the same page over https. */
+export async function openStore(url: string): Promise<void> {
+  try {
+    await openUrl(url);
+  } catch (e) {
+    const web = url.replace(/^(itms-apps|macappstore):\/\//, "https://");
+    if (web === url) throw e;
+    await openUrl(web);
+  }
+}
 
 export interface StoreUpdate {
   version: string;

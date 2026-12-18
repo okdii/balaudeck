@@ -3,9 +3,13 @@
 //! must not self-update. We can't replace the binary, but we can look up the
 //! store's latest version and nudge the user to update via the store.
 //!
-//! iOS / macOS use Apple's public iTunes lookup API, which reports the version
+//! iOS uses Apple's public iTunes lookup API, which reports the version
 //! actually LIVE on the store (so no false prompt while a build is still in
-//! review). Android has no official lookup, so we reuse the GitHub `latest.json`
+//! review). macOS gets no check: BalauDeck is a universal purchase (one App
+//! Store record for iPhone/iPad and Mac), and the lookup only reports the iOS
+//! version — `entity=macSoftware` and `country` don't change that — so a Mac
+//! build announced iOS releases its storefront didn't have yet. The Mac App
+//! Store updates apps by itself anyway. Android has no official lookup, so we reuse the GitHub `latest.json`
 //! version — bumped in lockstep with every store release — as the source.
 //!
 //! Done Rust-side (reqwest, already a dep) so it isn't blocked by the webview's
@@ -26,7 +30,7 @@ const LATEST_JSON: &str = "https://github.com/okdii/balaudeck/releases/latest/do
 const PLAY_URL: &str = "https://play.google.com/store/apps/details?id=com.okdii.balaudeck";
 
 /// Latest store version + a store deep link for `platform`
-/// ("ios" | "macos" | "android"). Returns `None` on any error / unknown so a
+/// ("ios" | "android"; anything else, macOS included, gets `None`). Returns `None` on any error / unknown so a
 /// flaky network never surfaces an error — the frontend just shows no prompt.
 #[tauri::command]
 pub async fn store_latest_version(platform: String) -> Result<Option<StoreUpdate>, String> {
@@ -38,23 +42,16 @@ async fn fetch(platform: &str) -> Result<Option<StoreUpdate>, reqwest::Error> {
         .timeout(std::time::Duration::from_secs(10))
         .build()?;
     match platform {
-        "ios" | "macos" => {
-            // `macSoftware` selects the Mac App Store record when the bundle id
-            // has both an iOS and a macOS app.
-            let entity = if platform == "macos" { "macSoftware" } else { "software" };
-            let url = format!("https://itunes.apple.com/lookup?bundleId={BUNDLE_ID}&entity={entity}");
+        "ios" => {
+            let url = format!("https://itunes.apple.com/lookup?bundleId={BUNDLE_ID}&entity=software");
             let j: serde_json::Value = client.get(url).send().await?.json().await?;
             let r = &j["results"][0];
             let track = r["trackViewUrl"].as_str().unwrap_or("");
             Ok(r["version"].as_str().map(|v| {
                 // App-Store deep-link scheme so the tap opens the store app
-                // directly rather than bouncing through the browser.
-                let scheme = if platform == "ios" { "itms-apps://" } else { "macappstore://" };
-                let url = if track.is_empty() {
-                    track.to_string()
-                } else {
-                    track.replacen("https://", scheme, 1)
-                };
+                // directly rather than bouncing through Safari (the frontend
+                // falls back to the https link if the scheme won't open).
+                let url = track.replacen("https://", "itms-apps://", 1);
                 StoreUpdate { version: v.to_string(), url }
             }))
         }
