@@ -382,9 +382,19 @@ export interface VncProfile {
   view_only?: boolean | null;
   /** Leave other viewers connected (default true). */
   shared?: boolean | null;
+  /** Picture quality: "low", "medium" (default), "high" (JPEG for photos and video) or "lossless". */
+  quality?: string | null;
   folder_id?: string | null;
   tags?: string[];
 }
+
+/** VNC picture quality choices (see `quality_levels` in vnc.rs). */
+export const VNC_QUALITIES: [string, string][] = [
+  ["low", "Low — least data, for slow links"],
+  ["medium", "Medium — JPEG for photos and video (default)"],
+  ["high", "High — sharper JPEG, more data"],
+  ["lossless", "Lossless — exact pixels, most data"],
+];
 
 /** A saved Remote Desktop (RDP) connection. The password and RD Gateway
  *  password live in the keychain (`rdp:<id>:password` / `gateway_password`). */

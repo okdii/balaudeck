@@ -11,7 +11,7 @@ import { ConnectLauncher, type Preset } from "./SessionUI";
 import { RESOLUTIONS } from "./RdpEditor";
 import { maskText, redactText } from "./privacy";
 import { SC, scancodeFor } from "./rdpKeys";
-import type { Folder, RdpProfile, SshProfile, VncProfile } from "./types";
+import { VNC_QUALITIES, type Folder, type RdpProfile, type SshProfile, type VncProfile } from "./types";
 
 type Phase = "idle" | "connecting" | "connected" | "closed";
 
@@ -492,7 +492,9 @@ export function RdpPanel({
       if (!saved) return;
       const next = { ...saved, ...change };
       try {
-        const stored = await api.rdpProfileSave(next, null, null);
+        const stored = vnc
+          ? ((await api.vncProfileSave(next as unknown as VncProfile, null)) as unknown as RdpProfile)
+          : await api.rdpProfileSave(next, null, null);
         onProfileSaved?.(stored);
         setNotice("Reconnecting with the new settings…");
         await connect(lastReq.current ?? undefined, stored);
@@ -500,7 +502,7 @@ export function RdpPanel({
         setError(String(e instanceof Error ? e.message : e));
       }
     },
-    [saved, connect, onProfileSaved],
+    [saved, vnc, connect, onProfileSaved],
   );
 
   const disconnect = useCallback(() => {
@@ -1052,7 +1054,7 @@ export function RdpPanel({
               {vnc ? "Super" : "Win"}
             </button>
           )}
-          {!vnc && saved && (
+          {saved && (
             <div className="rdp-fkeys" ref={displayRef}>
               <button
                 className={"ghost sm" + (displayOpen ? " active" : "")}
@@ -1060,45 +1062,66 @@ export function RdpPanel({
                   placeMenu(e);
                   setDisplayOpen((v) => !v);
                 }}
-                title="Resolution & sound (reconnects to apply)"
+                title={vnc ? "Picture quality (reconnects to apply)" : "Resolution & sound (reconnects to apply)"}
               >
                 <Icon name="monitor" size={15} />
               </button>
               {displayOpen && (
                 <div className="rdp-display-menu" style={menuAt}>
-                  <label>
-                    Resolution
-                    <select
-                      value={saved.resolution || "fit"}
-                      onChange={(e) => applyDisplay({ resolution: e.target.value === "fit" ? null : e.target.value })}
-                    >
-                      {RESOLUTIONS.map((r) => (
-                        <option key={r} value={r}>
-                          {r === "fit" ? "Fit the window" : r.replace("x", " × ")}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  {/* No RDP audio on Android: the native backend needs API 26+ (see rdp_audio.rs). */}
-                  {!/Android/i.test(navigator.userAgent) && (
-                    <label className="check-row">
-                      <input type="checkbox" checked={!!saved.audio} onChange={(e) => applyDisplay({ audio: e.target.checked })} />
-                      <span>Play the remote sound here</span>
-                    </label>
+                  {vnc ? (
+                    <>
+                      <label>
+                        Picture quality
+                        <select
+                          value={(saved as unknown as VncProfile).quality || "medium"}
+                          onChange={(e) => applyDisplay({ quality: e.target.value === "medium" ? null : e.target.value } as Partial<RdpProfile>)}
+                        >
+                          {VNC_QUALITIES.map(([v, l]) => (
+                            <option key={v} value={v}>
+                              {l}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <small>Saved to this connection; the session reconnects to apply it.</small>
+                    </>
+                  ) : (
+                    <>
+                      <label>
+                        Resolution
+                        <select
+                          value={saved.resolution || "fit"}
+                          onChange={(e) => applyDisplay({ resolution: e.target.value === "fit" ? null : e.target.value })}
+                        >
+                          {RESOLUTIONS.map((r) => (
+                            <option key={r} value={r}>
+                              {r === "fit" ? "Fit the window" : r.replace("x", " × ")}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {/* No RDP audio on Android: the native backend needs API 26+ (see rdp_audio.rs). */}
+                      {!/Android/i.test(navigator.userAgent) && (
+                        <label className="check-row">
+                          <input type="checkbox" checked={!!saved.audio} onChange={(e) => applyDisplay({ audio: e.target.checked })} />
+                          <span>Play the remote sound here</span>
+                        </label>
+                      )}
+                      {saved.audio && !/Android/i.test(navigator.userAgent) && (
+                        <label>
+                          <span className="rdp-volume-head">
+                            Volume
+                            <button className="ghost sm" onClick={() => setVolume(volume === 0 ? 100 : 0)} title={volume === 0 ? "Unmute" : "Mute"}>
+                              {volume === 0 ? "Unmute" : "Mute"}
+                            </button>
+                            <span>{volume}%</span>
+                          </span>
+                          <input type="range" min={0} max={100} step={5} value={volume} onChange={(e) => setVolume(+e.target.value)} />
+                        </label>
+                      )}
+                      <small>Resolution and sound on/off are saved to this connection and reconnect the session; volume applies at once.</small>
+                    </>
                   )}
-                  {saved.audio && !/Android/i.test(navigator.userAgent) && (
-                    <label>
-                      <span className="rdp-volume-head">
-                        Volume
-                        <button className="ghost sm" onClick={() => setVolume(volume === 0 ? 100 : 0)} title={volume === 0 ? "Unmute" : "Mute"}>
-                          {volume === 0 ? "Unmute" : "Mute"}
-                        </button>
-                        <span>{volume}%</span>
-                      </span>
-                      <input type="range" min={0} max={100} step={5} value={volume} onChange={(e) => setVolume(+e.target.value)} />
-                    </label>
-                  )}
-                  <small>Resolution and sound on/off are saved to this connection and reconnect the session; volume applies at once.</small>
                 </div>
               )}
             </div>

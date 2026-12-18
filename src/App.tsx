@@ -1830,6 +1830,7 @@ function App() {
               dcSignal={paneDc[p.id] || 0}
               onSession={(label) => setSession(p.id, label)}
               onEdit={(prof) => openEditor({ kind: "vnc", profile: prof as VncProfile })}
+              onProfileSaved={() => void reload()}
             />
           )}
           {p.kind === "note" && <NotePane note={noteForPane ?? undefined} onSave={saveNote} />}
