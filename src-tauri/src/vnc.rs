@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::future::Ready;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
@@ -69,6 +69,117 @@ struct Session {
     last_remote: StdMutex<Option<String>>,
     last_local: StdMutex<Option<String>>,
     tunnel_id: Option<String>,
+    /// Input counters for the trace (vnc_input runs outside the pump).
+    input_events: AtomicU64,
+    input_wait_max_us: AtomicU64,
+}
+
+// ---- trace ----------------------------------------------------------------------
+
+/// Where a session's time goes, reported every couple of seconds as a `trace`
+/// event (shown in the pane's status tooltip) and, with `BALAUDECK_VNC_TRACE=1`,
+/// printed to stderr. vnc-rs decodes on its own task and doesn't say which
+/// encoding a rectangle came in or when an update ends, so this measures what
+/// the pump sees: how many update requests it sends, how fast decoded
+/// rectangles arrive, how long the pane takes to draw a frame, and how long
+/// input waits to be queued.
+struct VncTrace {
+    since: Instant,
+    /// Incremental FramebufferUpdateRequests sent.
+    requests: u32,
+    /// Decoded rectangles (Raw/Tight/ZRLE/TRLE) and their pixels; JPEG rects; CopyRects.
+    rects: u32,
+    pixels: u64,
+    jpeg: u32,
+    copies: u32,
+    /// Most rectangles taken in one drain of the engine's queue.
+    max_drain: u32,
+    /// Drains that found the queue empty while an update was still arriving.
+    starved: u32,
+    /// Longest wait between two rectangles of the same burst.
+    max_gap: Duration,
+    last_rect: Option<Instant>,
+    /// Frame sent → pane acked (drawn).
+    acks: u32,
+    ack_total: Duration,
+    ack_max: Duration,
+    ack_timeouts: u32,
+    stderr: bool,
+}
+
+impl VncTrace {
+    fn new(stderr: bool) -> Self {
+        Self {
+            since: Instant::now(),
+            requests: 0,
+            rects: 0,
+            pixels: 0,
+            jpeg: 0,
+            copies: 0,
+            max_drain: 0,
+            starved: 0,
+            max_gap: Duration::ZERO,
+            last_rect: None,
+            acks: 0,
+            ack_total: Duration::ZERO,
+            ack_max: Duration::ZERO,
+            ack_timeouts: 0,
+            stderr,
+        }
+    }
+
+    fn rect(&mut self, pixels: u64) {
+        let now = Instant::now();
+        if let Some(t) = self.last_rect {
+            let gap = now - t;
+            // Gaps over half a second are the screen going idle, not a stall.
+            if gap < Duration::from_millis(500) && gap > self.max_gap {
+                self.max_gap = gap;
+            }
+        }
+        self.last_rect = Some(now);
+        self.rects += 1;
+        self.pixels += pixels;
+    }
+
+    fn ack(&mut self, sent: Instant) {
+        let d = sent.elapsed();
+        self.acks += 1;
+        self.ack_total += d;
+        self.ack_max = self.ack_max.max(d);
+    }
+
+    fn report(&mut self, events: &Channel<serde_json::Value>, session: &Session) {
+        let dt = self.since.elapsed().as_secs_f64();
+        if dt < 2.0 {
+            return;
+        }
+        let ms = |d: Duration| (d.as_secs_f64() * 10_000.0).round() / 10.0;
+        let per_s = |n: f64| (n / dt * 10.0).round() / 10.0;
+        let inputs = session.input_events.swap(0, Ordering::Relaxed);
+        let input_wait = session.input_wait_max_us.swap(0, Ordering::Relaxed);
+        let v = json!({
+            "type": "trace",
+            "req_s": per_s(self.requests as f64),
+            "rects_s": per_s(self.rects as f64),
+            "mpx_s": ((self.pixels as f64 / dt / 1e6) * 100.0).round() / 100.0,
+            "jpeg": self.jpeg,
+            "copies": self.copies,
+            "max_drain": self.max_drain,
+            "starved": self.starved,
+            "max_gap_ms": ms(self.max_gap),
+            "ack_avg_ms": if self.acks > 0 { ms(self.ack_total / self.acks) } else { 0.0 },
+            "ack_max_ms": ms(self.ack_max),
+            "ack_timeouts": self.ack_timeouts,
+            "input_s": per_s(inputs as f64),
+            "input_wait_max_ms": (input_wait as f64 / 100.0).round() / 10.0,
+        });
+        if self.stderr {
+            eprintln!("[vnc trace] {v}");
+        }
+        let _ = events.send(v);
+        *self = Self::new(self.stderr);
+    }
 }
 
 #[derive(Default)]
@@ -282,6 +393,8 @@ pub async fn vnc_connect(
         last_remote: StdMutex::new(None),
         last_local: StdMutex::new(None),
         tunnel_id: tunnel_id.clone(),
+        input_events: AtomicU64::new(0),
+        input_wait_max_us: AtomicU64::new(0),
     });
     state.sessions.lock().unwrap().insert(req.session_id.clone(), session.clone());
 
@@ -318,6 +431,7 @@ async fn pump(
 ) {
     let mut fb = Framebuffer::default();
     let mut stats = Stats::new();
+    let mut trace = VncTrace::new(std::env::var_os("BALAUDECK_VNC_TRACE").is_some());
     let mut inflight: Option<Instant> = None;
     let mut last_refresh = Instant::now();
     let mut connected = false;
@@ -328,6 +442,7 @@ async fn pump(
     'outer: loop {
         // Decode whatever is ready.
         let mut got_pixels = false;
+        let mut drained = 0u32;
         for _ in 0..512 {
             match client.poll_event().await {
                 Ok(Some(ev)) => match ev {
@@ -349,11 +464,16 @@ async fn pump(
                     }
                     VncEvent::RawImage(r, data) => {
                         got_pixels = true;
+                        drained += 1;
+                        trace.rect(r.width as u64 * r.height as u64);
                         stats.update();
                         fb.blit_rows(r.x as usize, r.y as usize, r.width as usize, r.height as usize, &rgba_to_rgb32(&data));
                     }
                     VncEvent::JpegImage(r, data) => {
                         got_pixels = true;
+                        drained += 1;
+                        trace.jpeg += 1;
+                        trace.rect(r.width as u64 * r.height as u64);
                         stats.update();
                         if let Some(px) = jpeg_to_rgb32(&data) {
                             fb.blit_rows(r.x as usize, r.y as usize, r.width as usize, r.height as usize, &px);
@@ -361,6 +481,8 @@ async fn pump(
                     }
                     VncEvent::Copy(dst, src) => {
                         got_pixels = true;
+                        drained += 1;
+                        trace.copies += 1;
                         stats.update();
                         fb.copy_within(
                             Rect { x: dst.x, y: dst.y, w: dst.width, h: dst.height },
@@ -395,7 +517,14 @@ async fn pump(
                     // quality level, which we don't; Bell / pixel format: nothing to do.
                     _ => {}
                 },
-                Ok(None) => break,
+                Ok(None) => {
+                    // Empty while a burst is still coming in (a rect within the
+                    // last few polls): the pump is waiting on the decoder.
+                    if trace.last_rect.is_some_and(|t| t.elapsed() < Duration::from_millis(20)) {
+                        trace.starved += 1;
+                    }
+                    break;
+                }
                 Err(e) => {
                     if !session.stopped.load(Ordering::SeqCst) {
                         reason = Some(error_chain(&e));
@@ -404,6 +533,8 @@ async fn pump(
                 }
             }
         }
+
+        trace.max_drain = trace.max_drain.max(drained);
 
         // Ask the server to follow the pane once it is drawing.
         // The layout (and so resize support) is known after the server's first
@@ -421,6 +552,7 @@ async fn pump(
         let since = last_refresh.elapsed();
         if connected && ((got_pixels && since >= REFRESH_MIN) || since >= REFRESH_IDLE) {
             last_refresh = Instant::now();
+            trace.requests += 1;
             if client.input(X11Event::Refresh).await.is_err() {
                 break;
             }
@@ -436,11 +568,17 @@ async fn pump(
         }
         if inflight.is_some_and(|t| t.elapsed() > ACK_TIMEOUT) {
             inflight = None;
+            trace.ack_timeouts += 1;
         }
         stats.report(&events);
+        trace.report(&events, &session);
 
         tokio::select! {
-            _ = session.ack.notified(), if inflight.is_some() => { inflight = None; }
+            _ = session.ack.notified(), if inflight.is_some() => {
+                if let Some(t) = inflight.take() {
+                    trace.ack(t);
+                }
+            }
             _ = session.stop.notified() => break,
             _ = tokio::time::sleep(POLL) => {}
         }
@@ -711,11 +849,14 @@ pub async fn vnc_input(state: State<'_, VncState>, session_id: String, events: V
         return Ok(());
     }
     let out = translate(&mut s.input.lock().unwrap(), events);
+    let t0 = Instant::now();
+    s.input_events.fetch_add(out.len() as u64, Ordering::Relaxed);
     for e in out {
         if s.client.input(e).await.is_err() {
             break;
         }
     }
+    s.input_wait_max_us.fetch_max(t0.elapsed().as_micros() as u64, Ordering::Relaxed);
     Ok(())
 }
 

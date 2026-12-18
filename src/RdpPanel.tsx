@@ -142,6 +142,7 @@ export function RdpPanel({
   const [fb, setFb] = useState<{ w: number; h: number } | null>(null);
   /** Throughput the backend reports every 2 s (shown on hover over the status). */
   const [stats, setStats] = useState<{ fps: number; kbps: number } | null>(null);
+  const [trace, setTrace] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [zoom, setZoom] = useState<{ s: number; x: number; y: number }>({ s: 1, x: 0, y: 0 });
   const [fitMode, setFitMode] = useState(true);
@@ -313,6 +314,13 @@ export function RdpPanel({
           break;
         case "stats":
           setStats({ fps: ev.fps, kbps: ev.kbps });
+          break;
+        case "trace":
+          setTrace(
+            `${ev.req_s} req/s · ${ev.rects_s} rects/s · ${ev.mpx_s} Mpx/s · drain≤${ev.max_drain} · starved ${ev.starved} · gap≤${ev.max_gap_ms} ms` +
+              `\ndraw ${ev.ack_avg_ms}/${ev.ack_max_ms} ms (avg/max)${ev.ack_timeouts ? ` · ${ev.ack_timeouts} ack timeouts` : ""}` +
+              ` · input ${ev.input_s}/s, wait≤${ev.input_wait_max_ms} ms${ev.jpeg ? ` · ${ev.jpeg} JPEG` : ""}${ev.copies ? ` · ${ev.copies} CopyRect` : ""}`,
+          );
           break;
         case "pointer":
           if (ev.mode === "hidden") setCursorHidden(true);
@@ -926,7 +934,7 @@ export function RdpPanel({
         <div className="rdp-toolbar">
           <span
             className="rdp-status"
-            title={stats ? `${fb ? `${fb.w}×${fb.h} · ` : ""}${stats.fps} fps · ${stats.kbps >= 1024 ? `${(stats.kbps / 1024).toFixed(1)} MB/s` : `${stats.kbps} KB/s`}` : undefined}
+            title={stats ? `${fb ? `${fb.w}×${fb.h} · ` : ""}${stats.fps} fps · ${stats.kbps >= 1024 ? `${(stats.kbps / 1024).toFixed(1)} MB/s` : `${stats.kbps} KB/s`}${trace ? `\n${trace}` : ""}` : undefined}
           >
             <span className="dot ok" /> {maskText(label)}
           </span>

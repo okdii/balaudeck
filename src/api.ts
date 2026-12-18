@@ -68,6 +68,23 @@ export type RdpEvent =
   | { type: "auth"; kerberos: boolean }
   | { type: "size"; width: number; height: number }
   | { type: "stats"; fps: number; ups: number; kbps: number }
+  /** VNC only: where the time goes (see VncTrace in vnc.rs). */
+  | {
+      type: "trace";
+      req_s: number;
+      rects_s: number;
+      mpx_s: number;
+      jpeg: number;
+      copies: number;
+      max_drain: number;
+      starved: number;
+      max_gap_ms: number;
+      ack_avg_ms: number;
+      ack_max_ms: number;
+      ack_timeouts: number;
+      input_s: number;
+      input_wait_max_ms: number;
+    }
   | { type: "pointer"; mode: "default" | "hidden" }
   | { type: "pointer"; mode: "bitmap"; width: number; height: number; hx: number; hy: number; rgba: string }
   | { type: "clipboard"; chars: number }
