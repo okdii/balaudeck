@@ -164,6 +164,23 @@ export function RdpPanel({
   const [kbOpen, setKbOpen] = useState(false);
   const [fkeys, setFkeys] = useState(false);
   const [displayOpen, setDisplayOpen] = useState(false);
+  const displayRef = useRef<HTMLDivElement>(null);
+  // The display menu holds a <select>, whose native list opens outside the
+  // menu: close on a click elsewhere or Esc, not on mouse-leave (which fired
+  // as soon as the list opened and took the menu, and the choice, away).
+  useEffect(() => {
+    if (!displayOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!displayRef.current?.contains(e.target as Node)) setDisplayOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setDisplayOpen(false);
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [displayOpen]);
   const [cursorUrl, setCursorUrl] = useState<{ url: string; hx: number; hy: number } | null>(null);
   const [cursorHidden, setCursorHidden] = useState(false);
   const [vCursor, setVCursor] = useState<{ x: number; y: number }>({ x: 100, y: 100 });
@@ -999,7 +1016,7 @@ export function RdpPanel({
             </button>
           )}
           {!vnc && saved && (
-            <div className="rdp-fkeys">
+            <div className="rdp-fkeys" ref={displayRef}>
               <button
                 className={"ghost sm" + (displayOpen ? " active" : "")}
                 onClick={() => setDisplayOpen((v) => !v)}
@@ -1008,7 +1025,7 @@ export function RdpPanel({
                 <Icon name="monitor" size={15} />
               </button>
               {displayOpen && (
-                <div className="rdp-display-menu" onMouseLeave={() => setDisplayOpen(false)}>
+                <div className="rdp-display-menu">
                   <label>
                     Resolution
                     <select
