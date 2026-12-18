@@ -11956,6 +11956,18 @@ button.primary.small {
   flex-direction: row;
   align-items: center;
 }
+.rdp-volume-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rdp-volume-head span {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.rdp-display-menu input[type="range"] {
+  width: 100%;
+}
 .rdp-display-menu small {
   color: var(--muted, inherit);
   opacity: 0.8;

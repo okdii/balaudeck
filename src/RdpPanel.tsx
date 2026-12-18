@@ -184,6 +184,19 @@ export function RdpPanel({
     setMenuAt({ top: r.bottom + 4, right: Math.max(4, window.innerWidth - r.right) });
   };
   const [displayOpen, setDisplayOpen] = useState(false);
+  // Local volume for remote sound (0–100), kept per connection on this device.
+  const volumeKey = `balaudeck.rdpVolume.${saved?.id ?? "adhoc"}`;
+  const [volume, setVolumeState] = useState(() => {
+    const v = Number(localStorage.getItem(volumeKey));
+    return localStorage.getItem(volumeKey) !== null && Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 100;
+  });
+  const volumeRef = useRef(volume);
+  const setVolume = (v: number) => {
+    volumeRef.current = v;
+    setVolumeState(v);
+    localStorage.setItem(volumeKey, String(v));
+    if (!vnc) api.rdpAudioVolume(sid, v).catch(() => {});
+  };
   const displayRef = useRef<HTMLDivElement>(null);
   // The display menu holds a <select>, whose native list opens outside the
   // menu: close on a click elsewhere or Esc, not on mouse-leave (which fired
@@ -439,6 +452,7 @@ export function RdpPanel({
         width: w,
         height: h,
         scale,
+        audio_volume: volumeRef.current,
       };
       lastReq.current = { password: req.password ?? undefined, gatewayPassword: req.gateway_password ?? undefined };
       try {
@@ -1072,7 +1086,19 @@ export function RdpPanel({
                       <span>Play the remote sound here</span>
                     </label>
                   )}
-                  <small>Changes are saved to this connection and reconnect the session.</small>
+                  {saved.audio && !/Android/i.test(navigator.userAgent) && (
+                    <label>
+                      <span className="rdp-volume-head">
+                        Volume
+                        <button className="ghost sm" onClick={() => setVolume(volume === 0 ? 100 : 0)} title={volume === 0 ? "Unmute" : "Mute"}>
+                          {volume === 0 ? "Unmute" : "Mute"}
+                        </button>
+                        <span>{volume}%</span>
+                      </span>
+                      <input type="range" min={0} max={100} step={5} value={volume} onChange={(e) => setVolume(+e.target.value)} />
+                    </label>
+                  )}
+                  <small>Resolution and sound on/off are saved to this connection and reconnect the session; volume applies at once.</small>
                 </div>
               )}
             </div>
