@@ -313,6 +313,8 @@ pub fn run() {
             local::local_exec,
             crashlog::crash_log_info,
             crashlog::crash_log_reveal,
+            crashlog::crash_log_read,
+            crashlog::crash_log_clear,
             sponsor::github_sponsor_available,
             sponsor::github_sponsor_start,
             sponsor::github_sponsor_poll,

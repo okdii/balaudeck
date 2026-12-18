@@ -103,6 +103,34 @@ pub fn crash_log_info() -> Option<CrashLogInfo> {
     Some(CrashLogInfo { path: p.to_string_lossy().into_owned(), size })
 }
 
+/// Most recent part of crash.log (the last `MAX_READ` bytes) for Settings → Crash log.
+#[tauri::command]
+pub fn crash_log_read() -> String {
+    const MAX_READ: usize = 256 * 1024;
+    let Some(bytes) = PATH.get().and_then(|p| fs::read(p).ok()) else { return String::new() };
+    let start = bytes.len().saturating_sub(MAX_READ);
+    let text = String::from_utf8_lossy(&bytes[start..]).into_owned();
+    if start > 0 {
+        format!("… (earlier entries trimmed)\n{text}")
+    } else {
+        text
+    }
+}
+
+/// Empty crash.log (and drop crash.old.log). Truncates rather than deletes: on
+/// Windows stderr keeps the file open for the life of the process.
+#[tauri::command]
+pub fn crash_log_clear() -> Result<(), String> {
+    let p = PATH.get().ok_or("No crash log on this device.")?;
+    if p.exists() {
+        OpenOptions::new().write(true).truncate(true).open(p).map_err(|e| e.to_string())?;
+    }
+    if let Some(dir) = p.parent() {
+        let _ = fs::remove_file(dir.join("crash.old.log"));
+    }
+    Ok(())
+}
+
 /// Show crash.log in Explorer / Finder.
 #[tauri::command]
 pub fn crash_log_reveal(app: AppHandle) -> Result<(), String> {
