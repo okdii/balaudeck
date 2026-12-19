@@ -7,7 +7,7 @@ import { DEFAULT_STYLE, containerTextWidth, restoreDoc } from "./scene";
 import { fontCss, loadFonts, PICKER_FONTS } from "./fonts";
 import { isLinear } from "./geometry";
 import { DIcon } from "./icons";
-import { exportPng, exportSvgFile, isSceneFile, pickFile, prepareImage, readSceneFile, saveSceneFile, sceneSize } from "./io";
+import { exportPng, exportSvgFile, isSceneFile, pickFile, prepareImage, readSceneFile, saveSceneFile, SCENE_ACCEPT, sceneSize } from "./io";
 import { readFileAsText } from "./util";
 import { DRAW_NOTICES, MIT_TEXT } from "./notices";
 import { copyToClipboard, readClipboard, readClipboardImage } from "../clipboard";
@@ -713,7 +713,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
 
   const openFile = () =>
     run(async () => {
-      const f = await pickFile(".excalidraw,.json,application/json");
+      const f = await pickFile(SCENE_ACCEPT);
       if (!f) return;
       const doc = await readSceneFile(f);
       engineRef.current!.replaceScene(doc);
@@ -883,8 +883,9 @@ export default function DrawPane({ drawing, onSave }: Props) {
                 Paste <kbd>⌘V</kbd>
               </button>
             )}
-            <button onClick={openFile}>Open .excalidraw…</button>
-            <button onClick={() => run(() => saveSceneFile(docNow(), drawing.name))}>Save as .excalidraw…</button>
+            <button onClick={openFile}>Open…</button>
+            <button onClick={() => run(() => saveSceneFile(docNow(), drawing.name, "balaudeck"))}>Save as .balaudeck…</button>
+            <button onClick={() => run(() => saveSceneFile(docNow(), drawing.name, "excalidraw"))}>Save as .excalidraw…</button>
             <button onClick={() => run(() => exportPng(docNow(), drawing.name, { background: true, dark, scale: 2, elements: exportTarget() }))}>
               Export PNG{selected.length ? " (selection)" : ""}…
             </button>
