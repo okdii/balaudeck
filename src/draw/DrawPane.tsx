@@ -14,7 +14,7 @@ import { copyToClipboard, readClipboard, readClipboardImage } from "../clipboard
 import { getSettings, subscribeSettings } from "../settings";
 import { complete } from "../ai/termAi";
 import { ATTACH_ACCEPT, attachmentPayload, MAX_ATTACHMENTS, toAttachment, type AiAttachment } from "./aiAttach";
-import { AI_SYSTEM, describeSelection, graphToElements, parseGraph } from "./ai";
+import { AI_SYSTEM, describeSelection, graphToElements, parseGraph , AI_LAYOUTS, layoutDirective, type AiLayoutChoice } from "./ai";
 import { ISO_KINDS, isoFile, isoOf, type IsoKind } from "./iso";
 import { k8sOf, rolloutLeft } from "./k8s";
 import { SimPanel } from "./SimPanel";
@@ -201,6 +201,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
   const [aiBusy, setAiBusy] = useState(false);
   const [aiErr, setAiErr] = useState<string | null>(null);
   const [aiAtts, setAiAtts] = useState<AiAttachment[]>([]);
+  const [aiLayout, setAiLayout] = useState<AiLayoutChoice>("auto");
   const [aiDrag, setAiDrag] = useState(false);
   const aiRun = useRef(0);
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving" | "error">("saved");
@@ -678,9 +679,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
     const sel = eng.selectedElements();
     const context = describeSelection(sel);
     const { blocks, text: ask } = attachmentPayload(prompt, aiAtts);
-    const user = context
-      ? `Existing diagram (selected on the whiteboard):\n${context}\n\nRequest: ${ask}`
-      : ask;
+    const user = (context ? `Existing diagram (selected on the whiteboard):\n${context}\n\nRequest: ${ask}` : ask) + layoutDirective(aiLayout);
     const id = ++aiRun.current;
     setAiBusy(true);
     setAiErr(null);
@@ -1147,6 +1146,20 @@ export default function DrawPane({ drawing, onSave }: Props) {
             >
               <DIcon name="paperclip" size={15} />
             </button>
+            <select
+              className="draw-ai-layout"
+              title="Layout: let the AI choose, or pick one"
+              value={aiLayout}
+              disabled={aiBusy}
+              onChange={(e) => setAiLayout(e.target.value as AiLayoutChoice)}
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              {AI_LAYOUTS.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
             <span className="draw-ai-hint">
               {aiBusy
                 ? "Drawing…"

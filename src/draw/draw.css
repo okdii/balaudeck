@@ -505,6 +505,16 @@
   opacity: 1;
   background: var(--d-border);
 }
+.draw-ai-layout {
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--d-border);
+  border-radius: 6px;
+  background: var(--d-hover);
+  color: var(--d-fg);
+  font: inherit;
+  font-size: 12px;
+}
 .draw-ai-row {
   display: flex;
   align-items: center;
