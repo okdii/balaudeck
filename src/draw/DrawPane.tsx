@@ -19,6 +19,7 @@ import { ISO_KINDS, isoFile, isoOf, type IsoKind } from "./iso";
 import { k8sOf, rolloutLeft } from "./k8s";
 import { SimPanel } from "./SimPanel";
 import { StepsBar, focusSets } from "./StepsPanel";
+import { FLOW_STYLES, fxOf, isDarkColor, THEMES, type FlowSpeed, type FlowStyle, type Fx, type Pattern, type Theme } from "./themes";
 import { roleOf, simCfgOf, SIM_ROLES, type SimRole } from "./sim";
 
 interface Props {
@@ -50,7 +51,13 @@ const ISO_COLORS = ["#3ec7a9", "#4c6ef5", "#6c8cff", "#f6c343", "#f0604d", "#f78
 
 const STROKES = ["#1e1e1e", "#e03131", "#2f9e44", "#1971c2", "#f08c00"];
 const FILLS = ["transparent", "#ffc9c9", "#b2f2bb", "#a5d8ff", "#ffec99"];
-const BACKGROUNDS = ["#ffffff", "#f8f9fa", "#f5faff", "#fffce8", "#fdf8f6"];
+const BACKGROUNDS = ["#ffffff", "#f8f9fa", "#f5faff", "#fffce8", "#fdf8f6", "#1e1e2e", "#0f0d1f", "#0b3a6e"];
+const PATTERNS: [Pattern, string][] = [
+  ["none", "None"],
+  ["dots", "Dots"],
+  ["lines", "Grid"],
+  ["iso", "Iso"],
+];
 const FONT_SIZES = [
   { v: 16, l: "S" },
   { v: 20, l: "M" },
@@ -125,6 +132,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
     });
   }, []);
   const [isoOpen, setIsoOpen] = useState(false);
+  const [themeOpen, setThemeOpen] = useState(false);
   const [simOpen, setSimOpen] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(() => !!initialDoc.balaudeck?.steps?.length);
   const [stepIdx, setStepIdx] = useState<number | null>(null);
@@ -147,9 +155,12 @@ export default function DrawPane({ drawing, onSave }: Props) {
     setTool("selection");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // A dark canvas colour is shown as is: the dark-mode invert would make it light.
+  const bgDark = isDarkColor(engineRef.current?.app.viewBackgroundColor);
+  const darkFx = dark && !bgDark;
   useEffect(() => {
-    engineRef.current?.setDark(dark);
-  }, [dark]);
+    engineRef.current?.setDark(darkFx);
+  }, [darkFx]);
   const [notice, setNotice] = useState<string | null>(null);
   const [licenses, setLicenses] = useState(false);
   // Style panel size (user-resizable, remembered across drawings).
@@ -282,7 +293,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
       },
     });
     engineRef.current = eng;
-    eng.setDark(dark);
+    eng.setDark(dark && !isDarkColor(initialDoc.appState.viewBackgroundColor));
     eng.attachFlow(flowRef.current!);
     if (import.meta.env.DEV) (window as unknown as { __drawEngine?: DrawEngine }).__drawEngine = eng;
     eng.load(initialDoc);
@@ -487,7 +498,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
     if (mod && (k === "=" || k === "+")) return stop(), eng.zoomAt(eng.vp.zoom * 1.2);
     if (mod && k === "-") return stop(), eng.zoomAt(eng.vp.zoom / 1.2);
     if (mod && k === "0") return stop(), eng.zoomAt(1);
-    if (mod && k === "'") return stop(), eng.setGrid(!eng.app.gridSize);
+    if (mod && k === "'") return stop(), eng.setGrid(!eng.app.gridModeEnabled);
     if (mod && e.shiftKey && k === "l") return stop(), eng.toggleLock();
     if (mod && e.key === "]") return stop(), eng.layer(e.altKey ? "front" : "forward");
     if (mod && e.key === "[") return stop(), eng.layer(e.altKey ? "back" : "backward");
@@ -793,6 +804,11 @@ export default function DrawPane({ drawing, onSave }: Props) {
   const showLineType = types.has("line") || types.has("arrow");
   const selLinear = selMain.filter((e) => isLinear(e));
   const flowOn = selLinear.length > 0 && selLinear.every((e) => e.customData?.flow === true);
+  const flowStyle: FlowStyle | "off" = flowOn ? ((selLinear[0].customData?.flowStyle as FlowStyle | undefined) ?? "dots") : "off";
+  const flowSpeed = (selLinear[0]?.customData?.flowSpeed as FlowSpeed | undefined) ?? "normal";
+  const fxSel = selMain.filter((e) => e.type !== "freedraw");
+  const fxOn = (k: keyof Fx) => fxSel.length > 0 && fxSel.every((e) => fxOf(e)[k]);
+  const fxShapes = fxSel.some((e) => ["rectangle", "diamond", "ellipse"].includes(e.type));
   const jumpsOn = selLinear.length > 0 && selLinear.every((e) => e.customData?.jumps !== false);
   const showStroke = [...types].some((t) => t !== "text" && t !== "image");
   // The one node (icon or shape) the selection is about, for simulation settings.
@@ -832,7 +848,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
   return (
     <div
       ref={wrapRef}
-      className={`draw-pane${dark ? " dark" : ""}${zen ? " zen" : ""}`}
+      className={`draw-pane${darkFx ? " dark" : ""}${zen ? " zen" : ""}`}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       onKeyUp={onKeyUp}
@@ -925,10 +941,10 @@ export default function DrawPane({ drawing, onSave }: Props) {
             <button onClick={openFile}>Open…</button>
             <button onClick={() => run(() => saveSceneFile(docNow(), drawing.name, "balaudeck"))}>Save as .balaudeck…</button>
             <button onClick={() => run(() => saveSceneFile(docNow(), drawing.name, "excalidraw"))}>Save as .excalidraw…</button>
-            <button onClick={() => run(() => exportPng(docNow(), drawing.name, { background: true, dark, scale: 2, elements: exportTarget() }))}>
+            <button onClick={() => run(() => exportPng(docNow(), drawing.name, { background: true, dark: darkFx, scale: 2, elements: exportTarget() }))}>
               Export PNG{selected.length ? " (selection)" : ""}…
             </button>
-            <button onClick={() => run(() => exportSvgFile(docNow(), drawing.name, { background: true, dark, scale: 1, elements: exportTarget() }))}>
+            <button onClick={() => run(() => exportSvgFile(docNow(), drawing.name, { background: true, dark: darkFx, scale: 1, elements: exportTarget() }))}>
               Export SVG{selected.length ? " (selection)" : ""}…
             </button>
             <div className="draw-menu-sep" />
@@ -944,12 +960,18 @@ export default function DrawPane({ drawing, onSave }: Props) {
                 />
               ))}
             </div>
-            <button onClick={() => run(() => engineRef.current?.setGrid(!engineRef.current.app.gridSize))}>
-              {eng?.app.gridSize ? "✓ " : ""}Grid & snap <kbd>⌘'</kbd>
+            <div className="draw-menu-row">
+              <span>Pattern</span>
+              {PATTERNS.map(([p, l]) => (
+                <button key={p} className={`draw-chip${eng?.pattern() === p ? " on" : ""}`} onClick={() => engineRef.current?.setPattern(p)}>
+                  {l}
+                </button>
+              ))}
+            </div>
+            <button onClick={() => run(() => engineRef.current?.setGrid(!engineRef.current.app.gridModeEnabled))}>
+              {eng?.app.gridModeEnabled ? "✓ " : ""}Snap to grid <kbd>⌘'</kbd>
             </button>
-            <button onClick={() => run(() => engineRef.current?.setIsoGrid(engineRef.current.app.gridType !== "iso"))}>
-              {eng?.app.gridType === "iso" ? "✓ " : ""}Isometric grid
-            </button>
+            <button onClick={() => (setMenu(false), setThemeOpen(true))}>Theme…</button>
             <button
               onClick={() => run(toggleDark)}
             >
@@ -1370,14 +1392,40 @@ export default function DrawPane({ drawing, onSave }: Props) {
           )}
           {selLinear.length > 0 && (
             <Section label="Flow">
-              <Choice<"off" | "on">
-                value={flowOn ? "on" : "off"}
-                options={[
-                  ["off", "Off"],
-                  ["on", "Animated"],
-                ]}
-                onPick={(v) => engineRef.current?.applyStyle({ flow: v === "on" })}
+              <Choice<FlowStyle | "off">
+                value={flowStyle}
+                options={[["off", "Off"], ...FLOW_STYLES]}
+                onPick={(v) => engineRef.current?.applyStyle(v === "off" ? { flow: false } : { flowStyle: v })}
               />
+              {flowOn && (
+                <Choice<FlowSpeed>
+                  value={flowSpeed}
+                  options={[
+                    ["slow", "Slow"],
+                    ["normal", "Normal"],
+                    ["fast", "Fast"],
+                  ]}
+                  onPick={(v) => engineRef.current?.applyStyle({ flowSpeed: v })}
+                />
+              )}
+            </Section>
+          )}
+          {fxSel.length > 0 && (
+            <Section label="Effects">
+              <div className="draw-row">
+                {(
+                  [
+                    ["shadow", "Shadow"],
+                    ["card", "Card"],
+                    ["glow", "Glow"],
+                    ...(fxShapes ? [["gradient", "Gradient"]] : []),
+                  ] as [keyof Fx, string][]
+                ).map(([k, l]) => (
+                  <button key={k} className={`draw-chip${fxOn(k) ? " on" : ""}`} onClick={() => engineRef.current?.applyStyle({ fx: { [k]: !fxOn(k) } })}>
+                    {l}
+                  </button>
+                ))}
+              </div>
             </Section>
           )}
           {selLinear.length > 0 && (
@@ -1518,6 +1566,11 @@ export default function DrawPane({ drawing, onSave }: Props) {
             </div>
           )}
           <div className="draw-group">
+            {!viewMode && (
+              <button className={`draw-btn${themeOpen ? " on" : ""}`} title="Theme" onClick={() => setThemeOpen((o) => !o)}>
+                <DIcon name="palette" />
+              </button>
+            )}
             <button className="draw-btn" title={dark ? "Light canvas (⌥⇧D)" : "Dark canvas (⌥⇧D)"} onClick={toggleDark}>
               <DIcon name={dark ? "sun" : "moon"} />
             </button>
@@ -1531,6 +1584,26 @@ export default function DrawPane({ drawing, onSave }: Props) {
         <button className="draw-ui draw-exit" onClick={() => (setZen(false), setViewMode(false))}>
           Exit {viewMode ? "view" : "zen"} mode
         </button>
+      )}
+
+      {themeOpen && !viewMode && (
+        <div className="draw-ui draw-themes" onPointerDown={(e) => e.stopPropagation()}>
+          <div className="draw-themes-head">
+            <b>Theme</b>
+            <span>Recolours the whole drawing · undo with ⌘Z</span>
+            <button className="draw-chip" onClick={() => setThemeOpen(false)}>
+              ✕
+            </button>
+          </div>
+          <div className="draw-themes-grid">
+            {THEMES.map((t) => (
+              <button key={t.id} className="draw-theme" onClick={() => engineRef.current?.applyTheme(t)}>
+                <ThemePreview t={t} />
+                <span>{t.name}</span>
+              </button>
+            ))}
+          </div>
+        </div>
       )}
 
       {licenses && (
@@ -1562,6 +1635,55 @@ export default function DrawPane({ drawing, onSave }: Props) {
 }
 
 const e2Shape = (e: DrawElement) => ["rectangle", "ellipse", "diamond", "image"].includes(e.type);
+
+/** Small picture of a theme: canvas, two cards, an arrow and a pill. */
+function ThemePreview({ t }: { t: Theme }) {
+  const fx = t.fx.glow
+    ? `drop-shadow(0 0 3px ${t.stroke.blue})`
+    : t.fx.card
+      ? "drop-shadow(1.5px 1.5px 0 rgba(20,24,32,0.18))"
+      : t.fx.shadow
+        ? "drop-shadow(0 3px 3px rgba(15,20,40,0.2))"
+        : undefined;
+  const dots = [];
+  if (t.pattern !== "none")
+    for (let x = 6; x < 120; x += 10)
+      for (let y = 6; y < 64; y += 10)
+        dots.push(
+          t.pattern === "dots" ? (
+            <circle key={`${x}-${y}`} cx={x} cy={y} r={0.7} fill={isDarkColor(t.bg) ? "rgba(255,255,255,0.3)" : "rgba(110,110,120,0.4)"} />
+          ) : null,
+        );
+  const grid =
+    t.pattern === "lines" || t.pattern === "iso" ? (
+      <path
+        d={Array.from({ length: 12 }, (_, i) => `M${i * 10} 0V64`).join("") + Array.from({ length: 7 }, (_, i) => `M0 ${i * 10}H120`).join("")}
+        stroke={isDarkColor(t.bg) ? "rgba(255,255,255,0.08)" : "rgba(128,128,128,0.12)"}
+        strokeWidth={1}
+      />
+    ) : null;
+  const sw = t.look ? 1 : 1.5;
+  const rx = t.look ? 3 : 5;
+  return (
+    <svg viewBox="0 0 120 64" className="draw-theme-svg">
+      <rect width="120" height="64" fill={t.bg} />
+      {grid}
+      {dots}
+      <g style={{ filter: fx }}>
+        <rect x="10" y="12" width="36" height="22" rx={rx} fill={t.fill.blue} stroke={t.stroke.blue} strokeWidth={sw} />
+        <rect x="74" y="12" width="36" height="22" rx={rx} fill={t.fill.green} stroke={t.stroke.green} strokeWidth={sw} />
+        <rect x="42" y="44" width="36" height="12" rx="6" fill={t.strong} />
+      </g>
+      <rect x="48" y="48.5" width="24" height="3" rx="1.5" fill={t.onStrong} />
+      <path d="M47 23H71" stroke={t.line} strokeWidth={sw} />
+      <path d="M67 20l4 3-4 3" stroke={t.line} strokeWidth={sw} fill="none" />
+      <rect x="16" y="21" width="20" height="3" rx="1.5" fill={t.ink} opacity={0.75} />
+      <rect x="80" y="21" width="20" height="3" rx="1.5" fill={t.ink} opacity={0.75} />
+      <circle cx="104" cy="50" r="5" fill={t.icon.orange} />
+      <circle cx="16" cy="50" r="5" fill={t.icon.violet} />
+    </svg>
+  );
+}
 
 function Section({ label, children }: { label: string; children: React.ReactNode }) {
   return (

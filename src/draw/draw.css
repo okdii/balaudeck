@@ -961,3 +961,53 @@
   font-size: 11px;
   margin-top: 2px;
 }
+
+/* Theme picker */
+.draw-themes {
+  top: 56px;
+  left: 12px;
+  width: min(300px, calc(100% - 24px));
+  padding: 10px 12px 12px;
+  background: var(--d-bg);
+  border-radius: 10px;
+  box-shadow: var(--d-shadow);
+}
+.draw-themes-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+.draw-themes-head span {
+  flex: 1;
+  opacity: 0.6;
+  font-size: 11px;
+}
+.draw-themes-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.draw-theme {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.draw-theme:hover {
+  background: var(--d-hover);
+  border-color: var(--d-accent);
+}
+.draw-theme-svg {
+  width: 100%;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px rgba(128, 128, 128, 0.25);
+}

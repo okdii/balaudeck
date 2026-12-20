@@ -143,8 +143,8 @@ export interface SceneAppState {
   currentItemEndArrowhead?: Arrowhead | null;
   currentItemRoundness?: "round" | "sharp";
   currentItemArrowType?: ArrowType;
-  /** BalauDeck: grid drawn as isometric (30°) guide lines. */
-  gridType?: "iso";
+  /** BalauDeck: canvas pattern instead of square lines (isometric 30° guides or dots). */
+  gridType?: "iso" | "dots";
 }
 
 /** A story step: a titled, highlighted part of the drawing. */

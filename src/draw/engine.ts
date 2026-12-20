@@ -43,6 +43,7 @@ import {
   restoreDoc,
 } from "./scene";
 import { renderStatic } from "./render";
+import { themeElements, isDarkColor, mix, type FlowSpeed, type FlowStyle, type Fx, type Pattern, type Theme } from "./themes";
 import { isoInfo, isoNode, recolorIso, type IsoKind } from "./iso";
 import { downSets } from "./sim";
 import { bindTargetAt, glueArrowsOf, glueLinear, newBinding } from "./binding";
@@ -78,6 +79,8 @@ type Gesture =
 interface HistoryEntry {
   els: DrawElement[];
   sel: string[];
+  /** Canvas settings, for steps that changed them (themes). */
+  app?: SceneAppState;
 }
 
 export interface EngineHooks {
@@ -329,13 +332,13 @@ export class DrawEngine {
   // ------------------------------------------------------------ history
 
   private snapshot(): HistoryEntry {
-    return { els: this.els, sel: [...this.selected] };
+    return { els: this.els, sel: [...this.selected], app: this.app };
   }
 
   /** Record `before` as an undo step (after a change has been applied). */
-  pushHistory(before: DrawElement[]) {
-    if (before === this.els) return;
-    this.undoStack.push({ els: before, sel: [...this.selected] });
+  pushHistory(before: DrawElement[], app?: SceneAppState) {
+    if (before === this.els && !app) return;
+    this.undoStack.push({ els: before, sel: [...this.selected], ...(app ? { app } : {}) });
     if (this.undoStack.length > MAX_HISTORY) this.undoStack.shift();
     this.redoStack = [];
   }
@@ -356,6 +359,7 @@ export class DrawEngine {
     if (!e) return;
     this.redoStack.push(this.snapshot());
     this.els = e.els;
+    if (e.app) this.app = e.app;
     this.selected = new Set(e.sel.filter((id) => this.get(id)));
     this.changed(true);
   }
@@ -365,6 +369,7 @@ export class DrawEngine {
     if (!e) return;
     this.undoStack.push(this.snapshot());
     this.els = e.els;
+    if (e.app) this.app = e.app;
     this.selected = new Set(e.sel.filter((id) => this.get(id)));
     this.changed(true);
   }
@@ -505,39 +510,26 @@ export class DrawEngine {
     ctx.clearRect(0, 0, this.width, this.height);
     this.flowDrawn = els.length > 0 || !!this.anim;
     if (!els.length && !this.anim) return;
-    const SPACING = 34,
-      SPEED = 60; // screen px between dots, px per second
+    const bg = this.app.viewBackgroundColor || "#ffffff";
     for (const el of els) {
       if (this.editingId === el.id) continue;
       const pts = this.flowPath(el).map(([x, y]) => this.toScreen(x, y));
       const xs = pts.map((p) => p[0]),
         ys = pts.map((p) => p[1]);
       if (Math.max(...xs) < -20 || Math.min(...xs) > this.width + 20 || Math.max(...ys) < -20 || Math.min(...ys) > this.height + 20) continue;
-      const seg: number[] = [];
-      let total = 0;
-      for (let i = 1; i < pts.length; i++) {
-        const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
-        seg.push(d);
-        total += d;
-      }
-      if (total < 12) continue;
-      const r = Math.max(3, Math.min(7, el.strokeWidth * this.vp.zoom * 1.6));
+      const style = ((el.customData?.flowStyle as FlowStyle | undefined) ?? "dots") as FlowStyle;
+      const speed = (el.customData?.flowSpeed as FlowSpeed | undefined) ?? "normal";
+      const color = el.strokeColor === "transparent" ? "#1e1e1e" : el.strokeColor;
       ctx.globalAlpha = el.opacity / 100;
-      ctx.fillStyle = el.strokeColor === "transparent" ? "#1e1e1e" : el.strokeColor;
-      // Leave the arrowhead end clear so dots don't pile into it.
-      const end = total - (el.type === "arrow" && el.endArrowhead ? 10 : 0);
-      let d = ((t / 1000) * SPEED) % SPACING;
-      let i = 0,
-        acc = 0;
-      for (; d < end; d += SPACING) {
-        while (i < seg.length - 1 && acc + seg[i] < d) acc += seg[i++];
-        const k = seg[i] ? (d - acc) / seg[i] : 0;
-        const x = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * k;
-        const y = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * k;
-        ctx.beginPath();
-        ctx.arc(x, y, r, 0, Math.PI * 2);
-        ctx.fill();
-      }
+      drawFlow(ctx, pts, {
+        style,
+        speed: speed === "slow" ? 0.5 : speed === "fast" ? 2 : 1,
+        t,
+        color,
+        bg,
+        width: Math.max(1, el.strokeWidth * this.vp.zoom),
+        endGap: el.type === "arrow" && el.endArrowhead ? 10 : 0,
+      });
     }
     ctx.globalAlpha = 1;
     if (this.anim) {
@@ -601,7 +593,7 @@ export class DrawEngine {
       dpr: this.dpr,
       background: this.app.viewBackgroundColor || "#ffffff",
       gridSize: this.app.gridSize,
-      isoGrid: this.app.gridType === "iso",
+      pattern: this.pattern(),
       onError: (el, e) => this.hooks.onRenderError?.(`${el.type}: ${e instanceof Error ? e.message : String(e)}`),
       opts: {
         files: this.files,
@@ -1828,6 +1820,17 @@ export class DrawEngine {
             p.roundness = v === "round" ? { type: e.type === "rectangle" ? 3 : 2 } : null;
         } else if (k === "flow") {
           if (isLinear(e)) p.customData = { ...(e.customData ?? {}), ...((p.customData as object) ?? {}), flow: v ? true : undefined };
+        } else if (k === "flowStyle" || k === "flowSpeed") {
+          if (isLinear(e)) p.customData = { ...(e.customData ?? {}), ...((p.customData as object) ?? {}), flow: true, [k]: v };
+        } else if (k === "fx") {
+          // Merge effect switches; text only glows, linear elements have no gradient.
+          const cur = (e.customData?.fx as Fx | undefined) ?? {};
+          const want = { ...cur, ...(v as Fx) };
+          if (e.type === "text") (want.shadow = undefined), (want.card = undefined), (want.gradient = undefined);
+          if (isLinear(e) || e.type === "image") want.gradient = undefined;
+          for (const key of Object.keys(want) as (keyof Fx)[]) if (!want[key]) delete want[key];
+          const cd = { ...(e.customData ?? {}), ...((p.customData as object) ?? {}), fx: Object.keys(want).length ? want : undefined };
+          p.customData = cd;
         } else if (k === "jumps") {
           if (isLinear(e)) p.customData = { ...(e.customData ?? {}), ...((p.customData as object) ?? {}), jumps: v ? undefined : false };
         } else if (k === "arrowType") {
@@ -2094,15 +2097,61 @@ export class DrawEngine {
     this.changed(true);
   }
 
+  /** Snap to grid (the grid lines show while snapping if there is no other pattern). */
   setGrid(on: boolean) {
-    this.app = { ...this.app, gridSize: on ? 20 : null, gridModeEnabled: on };
+    if (on) this.app = { ...this.app, gridSize: this.app.gridSize ?? 20, gridModeEnabled: true };
+    else this.app = { ...this.app, gridModeEnabled: false, ...(this.app.gridType ? {} : { gridSize: null }) };
+    this.changed(true);
+  }
+
+  /** Canvas pattern shown behind the drawing. */
+  pattern(): Pattern {
+    return this.app.gridSize ? (this.app.gridType ?? "lines") : "none";
+  }
+
+  setPattern(p: Pattern) {
+    if (p === "none") this.app = { ...this.app, gridSize: null, gridModeEnabled: false, gridType: undefined };
+    else this.app = { ...this.app, gridSize: this.app.gridSize ?? 20, gridType: p === "lines" ? undefined : p };
+    this.changed(true);
+  }
+
+  /** Recolour the whole drawing (and canvas) for a theme, as one undo step. */
+  applyTheme(t: Theme) {
+    const before = this.els;
+    const appBefore = this.app;
+    const themed = themeElements(this.els, t, (e, color) => {
+      if (e.type !== "image") return null;
+      const r = recolorIso(e, color);
+      if (!r) return null;
+      this.files[r.file.id] = r.file;
+      return r.el;
+    });
+    const fontChanged = new Set<string>();
+    this.els = this.els.map((e, i) => {
+      const n = themed[i];
+      if (n === e) return e;
+      let u = mutate(e, n);
+      if (u.type === "text" && e.type === "text" && u.fontFamily !== e.fontFamily) {
+        if (u.containerId) fontChanged.add(u.containerId);
+        else {
+          const m = measureText(u.text, u.fontSize, u.fontFamily, u.lineHeight);
+          u = { ...u, width: m.width, height: m.height };
+        }
+      }
+      return u;
+    });
+    if (fontChanged.size) this.relayoutLabels(fontChanged);
+    this.app = { ...this.app, viewBackgroundColor: t.bg };
+    const keepSnap = this.app.gridModeEnabled;
+    if (t.pattern === "none") this.app = { ...this.app, gridType: undefined, gridSize: keepSnap ? this.app.gridSize : null };
+    else this.app = { ...this.app, gridSize: this.app.gridSize ?? 20, gridType: t.pattern === "lines" ? undefined : t.pattern };
+    this.pushHistory(before, appBefore);
     this.changed(true);
   }
 
   /** Square grid ↔ isometric guide lines (30°), drawn when the grid is on. */
   setIsoGrid(on: boolean) {
-    this.app = { ...this.app, gridType: on ? "iso" : undefined, ...(on && !this.app.gridSize ? { gridSize: 20, gridModeEnabled: false } : {}) };
-    this.changed(true);
+    this.setPattern(on ? "iso" : "lines");
   }
 
   setDark(on: boolean) {
@@ -2247,4 +2296,152 @@ export function cloneElements(src: readonly DrawElement[], dx: number, dy: numbe
     return c;
   });
   return { copies, idMap };
+}
+
+// ---------------------------------------------------------------- flow styles
+
+interface FlowDraw {
+  style: FlowStyle;
+  speed: number;
+  t: number;
+  color: string;
+  bg: string;
+  width: number;
+  endGap: number;
+}
+
+/** Animated marks along a screen-space polyline. */
+function drawFlow(ctx: CanvasRenderingContext2D, pts: Point[], o: FlowDraw) {
+  const seg: number[] = [];
+  let total = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const d = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    seg.push(d);
+    total += d;
+  }
+  if (total < 12) return;
+  const end = total - o.endGap;
+  const sec = o.t / 1000;
+  /** Point and direction at distance d. */
+  const at = (d: number): [number, number, number] => {
+    d = Math.max(0, Math.min(total, d));
+    let i = 0,
+      acc = 0;
+    while (i < seg.length - 1 && acc + seg[i] < d) acc += seg[i++];
+    const k = seg[i] ? (d - acc) / seg[i] : 0;
+    const [ax, ay] = pts[i],
+      [bx, by] = pts[i + 1];
+    return [ax + (bx - ax) * k, ay + (by - ay) * k, Math.atan2(by - ay, bx - ax)];
+  };
+  const r = Math.max(3, Math.min(7, o.width * 1.6));
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  switch (o.style) {
+    case "dash": {
+      // Marching dashes: gaps in the canvas colour run along the line.
+      ctx.beginPath();
+      pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.strokeStyle = o.bg;
+      ctx.lineWidth = o.width + 1.5;
+      ctx.lineCap = "butt";
+      ctx.setLineDash([7, 11]);
+      ctx.lineDashOffset = -sec * 40 * o.speed;
+      ctx.stroke();
+      break;
+    }
+    case "pulse": {
+      // Bright glowing segments.
+      const SP = 170,
+        LEN = 46;
+      ctx.shadowColor = o.color;
+      ctx.shadowBlur = 12;
+      ctx.lineWidth = o.width + 2.5;
+      for (let d = ((sec * 110 * o.speed) % SP) - LEN; d < end; d += SP) {
+        const a = Math.max(0, d),
+          b = Math.min(end, d + LEN);
+        if (b <= a) continue;
+        const g = ctx.createLinearGradient(...at(a).slice(0, 2) as [number, number], ...at(b).slice(0, 2) as [number, number]);
+        const head = isDarkColor(o.bg) ? "#ffffff" : o.color;
+        g.addColorStop(0, /^#[0-9a-f]{6}$/i.test(o.bg) ? o.bg + "00" : "rgba(0,0,0,0)");
+        g.addColorStop(0.6, isDarkColor(o.bg) ? mix(o.color, "#ffffff", 0.4) : o.color);
+        g.addColorStop(1, head);
+        ctx.strokeStyle = g;
+        ctx.beginPath();
+        for (let s2 = a; s2 <= b; s2 += 4) {
+          const [x, y] = at(s2);
+          if (s2 === a) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        const [ex, ey] = at(b);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+      }
+      break;
+    }
+    case "comet": {
+      const SP = 150,
+        TAIL = 12;
+      ctx.fillStyle = o.color;
+      for (let d = (sec * 90 * o.speed) % SP; d < end; d += SP) {
+        for (let j = TAIL; j >= 0; j--) {
+          const dd = d - j * 5;
+          if (dd < 0) continue;
+          const [x, y] = at(dd);
+          const f = 1 - j / (TAIL + 1);
+          ctx.save();
+          ctx.globalAlpha = ctx.globalAlpha * f * f;
+          if (j === 0) {
+            ctx.shadowColor = o.color;
+            ctx.shadowBlur = 10;
+          }
+          ctx.beginPath();
+          ctx.arc(x, y, r * (0.35 + 0.65 * f) * 1.1, 0, Math.PI * 2);
+          ctx.fill();
+          if (j === 0) {
+            // Bright core so the head reads on a line of the same colour.
+            ctx.fillStyle = mix(o.color, "#ffffff", 0.6);
+            ctx.beginPath();
+            ctx.arc(x, y, r * 0.5, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+      }
+      break;
+    }
+    case "chevron": {
+      const SP = 26,
+        s = Math.max(4, Math.min(8, o.width * 2.4));
+      ctx.strokeStyle = o.color;
+      ctx.lineWidth = Math.max(1.5, o.width * 0.9);
+      for (let d = (sec * 45 * o.speed) % SP + s; d < end; d += SP) {
+        const [x, y, a] = at(d);
+        ctx.save();
+        ctx.translate(x, y);
+        ctx.rotate(a);
+        ctx.fillStyle = o.bg;
+        ctx.beginPath();
+        ctx.arc(0, 0, s * 0.95, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(-s * 0.45, -s * 0.6);
+        ctx.lineTo(s * 0.35, 0);
+        ctx.lineTo(-s * 0.45, s * 0.6);
+        ctx.stroke();
+        ctx.restore();
+      }
+      break;
+    }
+    default: {
+      ctx.fillStyle = o.color;
+      for (let d = (sec * 60 * o.speed) % 34; d < end; d += 34) {
+        const [x, y] = at(d);
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+  ctx.restore();
 }

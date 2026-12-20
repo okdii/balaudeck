@@ -71,6 +71,12 @@ export interface ExportChoice {
   elements: readonly DrawElement[];
 }
 
+/** The canvas pattern exports draw behind the drawing (not the plain snap grid). */
+const patternOf = (doc: SceneDoc) => ({
+  pattern: doc.appState.gridSize && doc.appState.gridType ? doc.appState.gridType : ("none" as const),
+  gridSize: doc.appState.gridSize,
+});
+
 export async function exportPng(doc: SceneDoc, name: string, c: ExportChoice) {
   await preloadImages(doc.files, c.dark);
   const canvas = exportCanvas(c.elements, {
@@ -78,6 +84,7 @@ export async function exportPng(doc: SceneDoc, name: string, c: ExportChoice) {
     background: c.background ? doc.appState.viewBackgroundColor : null,
     scale: c.scale,
     dark: c.dark,
+    ...patternOf(doc),
   });
   const bytes = await canvasToPng(canvas);
   return saveBytes({ defaultPath: `${safeName(name)}.png`, filters: [{ name: "PNG", extensions: ["png"] }] }, bytes);
@@ -88,6 +95,7 @@ export async function exportSvgFile(doc: SceneDoc, name: string, c: ExportChoice
     files: doc.files,
     background: c.background ? doc.appState.viewBackgroundColor : null,
     dark: c.dark,
+    ...patternOf(doc),
   });
   return saveText({ defaultPath: `${safeName(name)}.svg`, filters: [{ name: "SVG", extensions: ["svg"] }] }, svg);
 }

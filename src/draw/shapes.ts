@@ -92,7 +92,9 @@ function arrowheadDrawables(el: LinearElement, head: Arrowhead, atEnd: boolean, 
   const ux = dx / segLen,
     uy = dy / segLen;
   const total = pts.reduce((s, p, i) => (i ? s + Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) : 0), 0);
-  const size = Math.min(arrowheadSize(head) + el.strokeWidth, total * (head === "arrow" ? 0.4 : 0.6));
+  // Thin lines get smaller heads so they stay in proportion.
+  const thin = el.strokeWidth <= 1 ? 0.6 : el.strokeWidth < 2 ? 0.8 : 1;
+  const size = Math.min((arrowheadSize(head) + el.strokeWidth) * thin, total * (head === "arrow" ? 0.4 : 0.6));
   const [tx, ty] = tip;
   const headOpts: Options = { ...o, fill: undefined, strokeLineDash: undefined, disableMultiStroke: true };
   const filledOpts: Options = { ...headOpts, fill: el.strokeColor, fillStyle: "solid" };
@@ -251,3 +253,36 @@ export function shapeWithJumps(el: LinearElement, jumps: Jump[]): ElementShape {
 }
 
 export { gen as roughGenerator };
+
+const outlines = new WeakMap<DrawElement, Path2D | null>();
+
+/** Precise (non-rough) outline of a rectangle, diamond or ellipse, in element space. */
+export function outlinePath(el: DrawElement): Path2D | null {
+  if (outlines.has(el)) return outlines.get(el)!;
+  const d = outlineD(el);
+  const p = d ? new Path2D(d) : null;
+  outlines.set(el, p);
+  return p;
+}
+
+/** SVG path data for the same outline. */
+export function outlineD(el: DrawElement): string | null {
+  const w = el.width,
+    h = el.height;
+  if (el.type === "rectangle") {
+    if (el.customData?.shape === "database") {
+      const ry = Math.max(4, Math.min(Math.abs(h) * 0.16, Math.abs(w) * 0.25, 28)) * Math.sign(h || 1);
+      const rx = w / 2;
+      return `M 0 ${ry} L 0 ${h - ry} A ${rx} ${ry} 0 0 0 ${w} ${h - ry} L ${w} ${ry} A ${rx} ${ry} 0 0 0 0 ${ry} Z`;
+    }
+    const r = cornerRadius(Math.min(Math.abs(w), Math.abs(h)), el);
+    return r ? rectPath(w, h, r) : `M 0 0 L ${w} 0 L ${w} ${h} L 0 ${h} Z`;
+  }
+  if (el.type === "diamond") return el.roundness ? diamondPath(w, h, el) : `M ${w / 2} 0 L ${w} ${h / 2} L ${w / 2} ${h} L 0 ${h / 2} Z`;
+  if (el.type === "ellipse") {
+    const rx = Math.abs(w) / 2,
+      ry = Math.abs(h) / 2;
+    return `M 0 ${ry} A ${rx} ${ry} 0 1 0 ${2 * rx} ${ry} A ${rx} ${ry} 0 1 0 0 ${ry} Z`;
+  }
+  return null;
+}

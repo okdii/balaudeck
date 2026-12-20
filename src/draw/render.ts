@@ -3,7 +3,9 @@
 import rough from "roughjs";
 import type { RoughCanvas } from "roughjs/bin/canvas";
 import type { BinaryFiles, DrawElement, TextElement, Viewport } from "./types";
-import { shapeOf, shapeWithJumps } from "./shapes";
+import { outlinePath, outlineD, shapeOf, shapeWithJumps } from "./shapes";
+import { fxOf, isDarkColor, mix, type Pattern } from "./themes";
+import type { Drawable } from "roughjs/bin/core";
 import { lineJumps, type Jump } from "./jumps";
 import { k8sOf, k8sStatus, podStates } from "./k8s";
 import { boundsIntersect, commonBounds, elementBounds, elementCenter, type Bounds } from "./geometry";
@@ -55,34 +57,108 @@ export async function preloadImages(files: BinaryFiles, dark = false): Promise<v
 
 // ---------------------------------------------------------------- canvas
 
-/** Isometric guide lines: two families at ±30°, spaced like the square grid. */
-function drawIsoGrid(ctx: CanvasRenderingContext2D, r: StaticRender) {
-  const { vp } = r;
-  const step = (r.gridSize ?? 20) * vp.zoom * 2;
-  if (step < 10) return;
-  const t = Math.tan(Math.PI / 6);
-  // Lines y = ±t·x + c; scene origin at screen (scrollX·zoom, scrollY·zoom).
-  const ox = vp.scrollX * vp.zoom,
-    oy = vp.scrollY * vp.zoom;
+/** Pattern colours for a light or dark canvas. */
+function patternInk(dark: boolean) {
+  return dark ? { minor: "rgba(255,255,255,0.07)", major: "rgba(255,255,255,0.15)", dot: "rgba(255,255,255,0.22)" } : { minor: "rgba(128,128,128,0.1)", major: "rgba(128,128,128,0.22)", dot: "rgba(110,110,120,0.35)" };
+}
+
+/**
+ * Canvas pattern (grid lines, dots or isometric guides) over `view`, drawn in
+ * scene space. `unit` is one screen pixel in scene units.
+ */
+export function drawPattern(ctx: CanvasRenderingContext2D, pattern: Pattern, size: number, view: Bounds, unit: number, dark: boolean) {
+  if (pattern === "none" || size <= 0) return;
+  const ink = patternInk(dark);
+  const [x0, y0, x1, y1] = view;
   ctx.save();
-  ctx.lineWidth = 1;
-  ctx.strokeStyle = "rgba(128,128,128,0.13)";
-  for (const sgn of [1, -1]) {
-    // Intercepts at x = 0 covering the screen.
-    const c0 = oy - sgn * t * ox;
-    const lo = Math.min(0, -sgn * t * r.width) - step,
-      hi = r.height + Math.max(0, -sgn * t * r.width) + step;
-    const k0 = Math.ceil((lo - c0) / step),
-      k1 = Math.floor((hi - c0) / step);
+  ctx.lineWidth = unit;
+  if (pattern === "lines") {
+    if (size / unit < 6) return ctx.restore();
+    for (const major of [false, true]) {
+      ctx.strokeStyle = major ? ink.major : ink.minor;
+      ctx.beginPath();
+      for (let i = Math.ceil(x0 / size); i * size <= x1; i++) {
+        if ((i % 5 === 0) !== major) continue;
+        ctx.moveTo(i * size, y0);
+        ctx.lineTo(i * size, y1);
+      }
+      for (let j = Math.ceil(y0 / size); j * size <= y1; j++) {
+        if ((j % 5 === 0) !== major) continue;
+        ctx.moveTo(x0, j * size);
+        ctx.lineTo(x1, j * size);
+      }
+      ctx.stroke();
+    }
+  } else if (pattern === "dots") {
+    let step = size;
+    while (step / unit < 12) step *= 2;
+    const r = Math.max(1, Math.min(1.6, (step / unit) * 0.06)) * unit;
+    ctx.fillStyle = ink.dot;
     ctx.beginPath();
-    for (let k = k0; k <= k1; k++) {
-      const c = c0 + k * step;
-      ctx.moveTo(0, c);
-      ctx.lineTo(r.width, c + sgn * t * r.width);
+    for (let i = Math.ceil(x0 / step); i * step <= x1; i++)
+      for (let j = Math.ceil(y0 / step); j * step <= y1; j++) {
+        ctx.moveTo(i * step + r, j * step);
+        ctx.arc(i * step, j * step, r, 0, Math.PI * 2);
+      }
+    ctx.fill();
+  } else {
+    const step = size * 2;
+    if (step / unit < 10) return ctx.restore();
+    const t = Math.tan(Math.PI / 6);
+    ctx.strokeStyle = dark ? ink.major : "rgba(128,128,128,0.13)";
+    ctx.beginPath();
+    for (const sgn of [1, -1]) {
+      // Lines y = sgn·t·x + c.
+      const cs = [y0 - sgn * t * x0, y0 - sgn * t * x1, y1 - sgn * t * x0, y1 - sgn * t * x1];
+      for (let k = Math.ceil(Math.min(...cs) / step); k * step <= Math.max(...cs); k++) {
+        const c = k * step;
+        ctx.moveTo(x0, sgn * t * x0 + c);
+        ctx.lineTo(x1, sgn * t * x1 + c);
+      }
     }
     ctx.stroke();
   }
   ctx.restore();
+}
+
+/** The same pattern as SVG markup over `view`. */
+function svgPattern(pattern: Pattern, size: number, view: Bounds, dark: boolean, ox: number, oy: number): string {
+  if (pattern === "none" || size <= 0) return "";
+  const ink = patternInk(dark);
+  const [x0, y0, x1, y1] = view;
+  const f = (v: number) => +v.toFixed(2);
+  if (pattern === "dots") {
+    let d = "";
+    for (let i = Math.ceil(x0 / size); i * size <= x1; i++)
+      for (let j = Math.ceil(y0 / size); j * size <= y1; j++) d += `M${f(i * size + ox - 1.2)} ${f(j * size + oy)}a1.2 1.2 0 1 0 2.4 0a1.2 1.2 0 1 0 -2.4 0`;
+    return `<path d="${d}" fill="${ink.dot}"/>`;
+  }
+  if (pattern === "lines") {
+    let minor = "",
+      major = "";
+    for (let i = Math.ceil(x0 / size); i * size <= x1; i++) {
+      const seg = `M${f(i * size + ox)} ${f(y0 + oy)}V${f(y1 + oy)}`;
+      if (i % 5 === 0) major += seg;
+      else minor += seg;
+    }
+    for (let j = Math.ceil(y0 / size); j * size <= y1; j++) {
+      const seg = `M${f(x0 + ox)} ${f(j * size + oy)}H${f(x1 + ox)}`;
+      if (j % 5 === 0) major += seg;
+      else minor += seg;
+    }
+    return `<path d="${minor}" stroke="${ink.minor}" stroke-width="1" fill="none"/><path d="${major}" stroke="${ink.major}" stroke-width="1" fill="none"/>`;
+  }
+  const step = size * 2,
+    t = Math.tan(Math.PI / 6);
+  let d = "";
+  for (const sgn of [1, -1]) {
+    const cs = [y0 - sgn * t * x0, y0 - sgn * t * x1, y1 - sgn * t * x0, y1 - sgn * t * x1];
+    for (let k = Math.ceil(Math.min(...cs) / step); k * step <= Math.max(...cs); k++) {
+      const c = k * step;
+      d += `M${f(x0 + ox)} ${f(sgn * t * x0 + c + oy)}L${f(x1 + ox)} ${f(sgn * t * x1 + c + oy)}`;
+    }
+  }
+  return `<path d="${d}" stroke="${dark ? ink.major : "rgba(128,128,128,0.13)"}" stroke-width="1" fill="none"/>`;
 }
 
 function drawText(ctx: CanvasRenderingContext2D, el: TextElement) {
@@ -111,6 +187,115 @@ export interface RenderOpts {
   /** Line id → hops over lines it crosses. */
   jumps?: Map<string, Jump[]>;
   zoom: number;
+  /** Device pixels per scene unit (shadow blur ignores the transform). */
+  fxScale?: number;
+  /** Canvas colour (silhouettes under hachure fills). */
+  canvasBg?: string;
+}
+
+const noFill = (d: Drawable): Drawable => ({ ...d, sets: d.sets.filter((s) => s.type === "path") });
+const clear = (c: string) => !c || c === "transparent" || c === "#00000000";
+
+/** Effects drawn under an element: drop shadow and glow silhouettes. */
+function drawFxUnder(ctx: CanvasRenderingContext2D, el: DrawElement, o: RenderOpts, path: Path2D) {
+  const fx = fxOf(el);
+  const k = o.fxScale ?? o.zoom;
+  const filled = !clear(el.backgroundColor);
+  const silhouette = () => {
+    if (filled) {
+      ctx.fillStyle = el.fillStyle === "solid" ? el.backgroundColor : o.canvasBg ?? "#ffffff";
+      ctx.fill(path);
+    }
+    if (!clear(el.strokeColor) && (fx.glow || !filled)) {
+      ctx.strokeStyle = el.strokeColor;
+      ctx.lineWidth = el.strokeWidth;
+      ctx.stroke(path);
+    }
+  };
+  if (fx.shadow) {
+    ctx.save();
+    ctx.shadowColor = o.reinvert ? "rgba(255,255,255,0.5)" : "rgba(15,20,40,0.22)";
+    ctx.shadowBlur = 16 * k;
+    ctx.shadowOffsetY = 6 * k;
+    silhouette();
+    ctx.restore();
+  }
+  if (fx.card) {
+    ctx.save();
+    ctx.shadowColor = o.reinvert ? "rgba(255,255,255,0.45)" : "rgba(20,24,32,0.18)";
+    ctx.shadowBlur = 1.5 * k;
+    ctx.shadowOffsetX = 2 * k;
+    ctx.shadowOffsetY = 2.5 * k;
+    silhouette();
+    ctx.restore();
+  }
+  if (fx.glow) {
+    ctx.save();
+    ctx.shadowColor = clear(el.strokeColor) ? el.backgroundColor : el.strokeColor;
+    ctx.shadowBlur = 20 * k;
+    silhouette();
+    ctx.restore();
+  }
+}
+
+/** Gradient fill: the fill colour easing into the stroke hue. */
+function gradientFill(ctx: CanvasRenderingContext2D, el: DrawElement, path: Path2D) {
+  const g = ctx.createLinearGradient(0, 0, el.width, el.height);
+  g.addColorStop(0, el.backgroundColor);
+  g.addColorStop(1, mix(el.backgroundColor, clear(el.strokeColor) ? "#000000" : el.strokeColor, 0.35));
+  ctx.fillStyle = g;
+  ctx.fill(path);
+}
+
+/** Rough drawables with BalauDeck effects (shadow, glow, gradient). */
+function drawRoughFx(ctx: CanvasRenderingContext2D, rc: RoughCanvas, el: DrawElement, o: RenderOpts) {
+  const ds = drawablesOf(el, o.jumps);
+  const fx = fxOf(el);
+  if (!fx.shadow && !fx.glow && !fx.gradient && !fx.card) {
+    for (const d of ds) rc.draw(d);
+    return;
+  }
+  const path = outlinePath(el);
+  if (!path) {
+    // Lines and arrows: the effect follows the stroke itself.
+    const k = o.fxScale ?? o.zoom;
+    ctx.save();
+    if (fx.glow) {
+      ctx.shadowColor = el.strokeColor;
+      ctx.shadowBlur = 14 * k;
+    } else if (fx.shadow || fx.card) {
+      ctx.shadowColor = o.reinvert ? "rgba(255,255,255,0.5)" : "rgba(15,20,40,0.25)";
+      ctx.shadowBlur = 8 * k;
+      ctx.shadowOffsetY = 4 * k;
+    }
+    for (const d of ds) rc.draw(d);
+    ctx.restore();
+    return;
+  }
+  drawFxUnder(ctx, el, o, path);
+  if (fx.gradient && el.fillStyle === "solid" && !clear(el.backgroundColor)) {
+    gradientFill(ctx, el, path);
+    for (const d of ds) rc.draw(noFill(d));
+  } else for (const d of ds) rc.draw(d);
+}
+
+/** Shadow or glow for pictures (follows the image's alpha) and free text. */
+function setPictureFx(ctx: CanvasRenderingContext2D, el: DrawElement, o: RenderOpts, color: string) {
+  const fx = fxOf(el);
+  const k = o.fxScale ?? o.zoom;
+  if (fx.glow) {
+    ctx.shadowColor = color;
+    ctx.shadowBlur = (el.type === "text" ? 10 : 18) * k;
+  } else if (fx.card && el.type === "image") {
+    ctx.shadowColor = o.reinvert ? "rgba(255,255,255,0.45)" : "rgba(20,24,32,0.2)";
+    ctx.shadowBlur = 2 * k;
+    ctx.shadowOffsetX = 2 * k;
+    ctx.shadowOffsetY = 2.5 * k;
+  } else if (fx.shadow) {
+    ctx.shadowColor = o.reinvert ? "rgba(255,255,255,0.5)" : "rgba(15,20,40,0.25)";
+    ctx.shadowBlur = 12 * k;
+    ctx.shadowOffsetY = 5 * k;
+  }
 }
 
 /** Drawables for an element, with line hops when it has any. */
@@ -158,6 +343,7 @@ export function drawElement(ctx: CanvasRenderingContext2D, rc: RoughCanvas, el: 
   ctx.translate(el.x, el.y);
   switch (el.type) {
     case "text":
+      setPictureFx(ctx, el, o, el.strokeColor);
       drawText(ctx, el);
       break;
     case "image": {
@@ -167,6 +353,7 @@ export function drawElement(ctx: CanvasRenderingContext2D, rc: RoughCanvas, el: 
         : imageFor(el.fileId, o.files, o.onImageLoad);
       if (img) {
         ctx.save();
+        setPictureFx(ctx, el, o, ((el.customData?.iso as { color?: string } | undefined)?.color) ?? "#ffffff");
         ctx.scale(el.scale[0], el.scale[1]);
         ctx.drawImage(img, el.scale[0] < 0 ? -el.width : 0, el.scale[1] < 0 ? -el.height : 0, el.width, el.height);
         ctx.restore();
@@ -211,7 +398,7 @@ export function drawElement(ctx: CanvasRenderingContext2D, rc: RoughCanvas, el: 
       break;
     }
     default:
-      for (const d of drawablesOf(el, o.jumps)) rc.draw(d);
+      drawRoughFx(ctx, rc, el, o);
   }
   ctx.restore();
 }
@@ -225,7 +412,7 @@ export interface StaticRender {
   dpr: number;
   background: string;
   gridSize: number | null;
-  isoGrid?: boolean;
+  pattern?: Pattern;
   opts: Omit<RenderOpts, "zoom">;
   onError?: (el: DrawElement, e: unknown) => void;
 }
@@ -237,9 +424,9 @@ export function renderStatic(r: StaticRender) {
   ctx.clearRect(0, 0, r.width, r.height);
   ctx.fillStyle = r.background;
   ctx.fillRect(0, 0, r.width, r.height);
-  if (r.gridSize) drawGrid(ctx, r);
   ctx.setTransform(dpr * vp.zoom, 0, 0, dpr * vp.zoom, dpr * vp.zoom * vp.scrollX, dpr * vp.zoom * vp.scrollY);
   const view: Bounds = [-vp.scrollX, -vp.scrollY, -vp.scrollX + r.width / vp.zoom, -vp.scrollY + r.height / vp.zoom];
+  if (r.gridSize && r.pattern && r.pattern !== "none") drawPattern(ctx, r.pattern, r.gridSize, view, 1 / vp.zoom, isDarkColor(r.background));
   const rc = rough.canvas(r.canvas);
   const gaps = labelGaps(r.elements);
   const down = downSets(r.elements);
@@ -258,7 +445,7 @@ export function renderStatic(r: StaticRender) {
     const pad = 50;
     if (!boundsIntersect([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad], view)) continue;
     try {
-      drawWithGap(ctx, r.opts.hidden?.size ? undefined : gaps.get(el.id), () => drawElement(ctx, rc, el, { ...opts, zoom: vp.zoom }));
+      drawWithGap(ctx, r.opts.hidden?.size ? undefined : gaps.get(el.id), () => drawElement(ctx, rc, el, { ...opts, zoom: vp.zoom, fxScale: vp.zoom * dpr, canvasBg: r.background }));
     } catch (e) {
       // One bad element must not blank the whole canvas.
       ctx.restore();
@@ -360,35 +547,6 @@ function drawDownBadges(ctx: CanvasRenderingContext2D, els: readonly DrawElement
   }
 }
 
-function drawGrid(ctx: CanvasRenderingContext2D, r: StaticRender) {
-  if (r.isoGrid) return drawIsoGrid(ctx, r);
-  const { vp } = r;
-  const step = (r.gridSize ?? 20) * vp.zoom;
-  if (step < 6) return;
-  ctx.save();
-  ctx.lineWidth = 1;
-  const ox = (vp.scrollX * vp.zoom) % step;
-  const oy = (vp.scrollY * vp.zoom) % step;
-  const major = 5;
-  const ix0 = Math.floor(-vp.scrollX * vp.zoom / step);
-  const iy0 = Math.floor(-vp.scrollY * vp.zoom / step);
-  for (let i = 0, x = ox; x < r.width; x += step, i++) {
-    ctx.strokeStyle = (ix0 + i + 1) % major === 0 ? "rgba(128,128,128,0.22)" : "rgba(128,128,128,0.1)";
-    ctx.beginPath();
-    ctx.moveTo(Math.round(x) + 0.5, 0);
-    ctx.lineTo(Math.round(x) + 0.5, r.height);
-    ctx.stroke();
-  }
-  for (let i = 0, y = oy; y < r.height; y += step, i++) {
-    ctx.strokeStyle = (iy0 + i + 1) % major === 0 ? "rgba(128,128,128,0.22)" : "rgba(128,128,128,0.1)";
-    ctx.beginPath();
-    ctx.moveTo(0, Math.round(y) + 0.5);
-    ctx.lineTo(r.width, Math.round(y) + 0.5);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
-
 // ---------------------------------------------------------------- export
 
 export interface ExportOpts {
@@ -397,6 +555,9 @@ export interface ExportOpts {
   padding?: number;
   scale?: number;
   dark?: boolean;
+  /** Canvas pattern behind the drawing (with the background). */
+  pattern?: Pattern;
+  gridSize?: number | null;
 }
 
 export function exportCanvas(elements: readonly DrawElement[], o: ExportOpts): HTMLCanvasElement {
@@ -415,10 +576,11 @@ export function exportCanvas(elements: readonly DrawElement[], o: ExportOpts): H
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
   ctx.setTransform(scale, 0, 0, scale, (pad - b[0]) * scale, (pad - b[1]) * scale);
+  if (o.background && o.pattern && o.gridSize) drawPattern(ctx, o.pattern, o.gridSize, [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad], 1 / scale, isDarkColor(o.background));
   const rc = rough.canvas(canvas);
   const gaps = labelGaps(els);
   const jumps = lineJumps(els);
-  for (const el of els) drawWithGap(ctx, gaps.get(el.id), () => drawElement(ctx, rc, el, { files: o.files, onImageLoad: () => {}, frameTitles: false, reinvert: o.dark, jumps, zoom: 1 }));
+  for (const el of els) drawWithGap(ctx, gaps.get(el.id), () => drawElement(ctx, rc, el, { files: o.files, onImageLoad: () => {}, frameTitles: false, reinvert: o.dark, jumps, zoom: 1, fxScale: scale, canvasBg: o.background ?? "#ffffff" }));
   if (o.dark) {
     const out = document.createElement("canvas");
     out.width = canvas.width;
@@ -457,12 +619,46 @@ export function exportSvg(elements: readonly DrawElement[], o: ExportOpts): stri
   const jumps = lineJumps(els);
   const ox = pad - b[0],
     oy = pad - b[1];
+  if (o.background && o.pattern && o.gridSize) {
+    const pg = document.createElementNS(NS, "g");
+    pg.innerHTML = svgPattern(o.pattern, o.gridSize, [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad], isDarkColor(o.background), ox, oy);
+    svg.appendChild(pg);
+  }
+  // Effects as SVG filters and gradients.
+  const defs = document.createElementNS(NS, "defs");
+  svg.appendChild(defs);
+  const filters = new Map<string, string>();
+  const filter = (key: string, inner: string) => {
+    let id = filters.get(key);
+    if (!id) {
+      id = `bdfx${filters.size}`;
+      filters.set(key, id);
+      const f = document.createElementNS(NS, "filter");
+      f.setAttribute("id", id);
+      f.setAttribute("x", "-30%");
+      f.setAttribute("y", "-30%");
+      f.setAttribute("width", "160%");
+      f.setAttribute("height", "160%");
+      f.innerHTML = inner;
+      defs.appendChild(f);
+    }
+    return `url(#${id})`;
+  };
+  let grads = 0;
   for (const el of els) {
     const g = document.createElementNS(NS, "g");
     const [cx, cy] = elementCenter(el);
     const rot = el.angle ? ` rotate(${(el.angle * 180) / Math.PI} ${cx} ${cy})` : "";
     g.setAttribute("transform", `translate(${ox} ${oy})${rot} translate(${el.x} ${el.y})`);
     if (el.opacity !== 100) g.setAttribute("opacity", String(el.opacity / 100));
+    const fx = fxOf(el);
+    const glowColor = el.type === "image" ? ((el.customData?.iso as { color?: string } | undefined)?.color ?? "#ffffff") : clear(el.strokeColor) ? el.backgroundColor : el.strokeColor;
+    const shadows = [
+      fx.shadow ? `<feDropShadow dx="0" dy="6" stdDeviation="7" flood-color="#0f1428" flood-opacity="0.22"/>` : "",
+      fx.card ? `<feDropShadow dx="2" dy="2.5" stdDeviation="0.75" flood-color="#141820" flood-opacity="0.18"/>` : "",
+      fx.glow ? `<feDropShadow dx="0" dy="0" stdDeviation="${el.type === "text" ? 4 : 8}" flood-color="${esc(glowColor)}" flood-opacity="0.9"/>` : "",
+    ].filter(Boolean);
+    if (shadows.length) g.setAttribute("filter", filter(shadows.join(""), shadows.join("")));
     switch (el.type) {
       case "text": {
         const lh = el.fontSize * el.lineHeight;
@@ -529,8 +725,25 @@ export function exportSvg(elements: readonly DrawElement[], o: ExportOpts): stri
         g.appendChild(p);
         break;
       }
-      default:
-        for (const d of drawablesOf(el, jumps)) g.appendChild(rs.draw(d));
+      default: {
+        const od = fx.gradient && el.fillStyle === "solid" && !clear(el.backgroundColor) ? outlineD(el) : null;
+        if (od) {
+          const id = `bdgr${grads++}`;
+          const lg = document.createElementNS(NS, "linearGradient");
+          lg.setAttribute("id", id);
+          lg.setAttribute("x1", "0");
+          lg.setAttribute("y1", "0");
+          lg.setAttribute("x2", "1");
+          lg.setAttribute("y2", "1");
+          lg.innerHTML = `<stop offset="0" stop-color="${esc(el.backgroundColor)}"/><stop offset="1" stop-color="${esc(mix(el.backgroundColor, clear(el.strokeColor) ? "#000000" : el.strokeColor, 0.35))}"/>`;
+          defs.appendChild(lg);
+          const p = document.createElementNS(NS, "path");
+          p.setAttribute("d", od);
+          p.setAttribute("fill", `url(#${id})`);
+          g.appendChild(p);
+          for (const d of drawablesOf(el, jumps)) g.appendChild(rs.draw(noFill(d)));
+        } else for (const d of drawablesOf(el, jumps)) g.appendChild(rs.draw(d));
+      }
     }
     svg.appendChild(g);
   }
