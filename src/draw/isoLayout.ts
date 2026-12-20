@@ -5,6 +5,7 @@
 
 import type { BinaryFiles, DrawElement, ImageElement, ItemStyle, LinearElement, StoryStep, TextElement } from "./types";
 import type { Graph, GraphNode } from "./ai";
+import { flowData } from "./themes";
 import { edgePoint, layout } from "./layout";
 import { isoNode, type IsoKind } from "./iso";
 import { commonBounds } from "./geometry";
@@ -88,7 +89,7 @@ export function isoToElements(g: Graph, style: ItemStyle): { elements: DrawEleme
       endBinding: { elementId: b.id, focus: 0, gap: 8 },
       startArrowhead: e.dashed ? null : "arrow",
       endArrowhead: "arrow",
-      ...(e.flow ? { customData: { flow: true } } : {}),
+      ...flowData(e),
     };
     a.boundElements = [...(a.boundElements ?? []), { id: arrow.id, type: "arrow" }];
     b.boundElements = [...(b.boundElements ?? []), { id: arrow.id, type: "arrow" }];

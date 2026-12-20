@@ -29,6 +29,10 @@ export const FLOW_STYLES: [FlowStyle, string][] = [
   ["chevron", "Chevron"],
 ];
 
+/** customData for an animated edge built by the AI layouts. */
+export const flowData = (e: { flow?: boolean; flowStyle?: FlowStyle }) =>
+  e.flow ? { customData: { flow: true, ...(e.flowStyle && e.flowStyle !== "dots" ? { flowStyle: e.flowStyle } : {}) } } : {};
+
 export interface Theme {
   id: string;
   name: string;

@@ -5,6 +5,7 @@
 
 import type { BinaryFiles, DrawElement, ItemStyle, LinearElement, ShapeElement, TextElement } from "./types";
 import type { Graph, GraphNode } from "./ai";
+import { flowData } from "./themes";
 import { layoutBoundText, newFrame, newImage, newLinear, newShape, newText } from "./scene";
 import { glueLinear } from "./binding";
 import { measureText } from "./fonts";
@@ -275,7 +276,7 @@ export function boardToElements(g: Graph, style: ItemStyle): { elements: DrawEle
       endBinding: { elementId: b.id, focus: 0, gap: 4, fixedPoint: f.e },
       startArrowhead: null,
       endArrowhead: "arrow",
-      ...(e.flow ? { customData: { flow: true } } : {}),
+      ...flowData(e),
     };
     arrow = glueLinear(arrow, get) ?? arrow;
     a.boundElements = [...(a.boundElements ?? []), { id: arrow.id, type: "arrow" }];

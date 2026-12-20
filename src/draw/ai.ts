@@ -10,6 +10,7 @@ import { edgePoint, layout } from "./layout";
 import { isoToElements } from "./isoLayout";
 import { isIsoKind, ISO_KINDS, type IsoKind } from "./iso";
 import { gitToElements, parseGit, type GitGraph } from "./gitLayout";
+import { FLOW_STYLES, flowData, THEMES, type FlowStyle } from "./themes";
 
 export type NodeShape = "rectangle" | "ellipse" | "diamond" | "database";
 
@@ -49,8 +50,9 @@ export interface GraphEdge {
   to: string;
   label?: string;
   dashed?: boolean;
-  /** Animated flow dots (main request / data path). */
+  /** Animated flow (main request / data path), optionally with a style. */
   flow?: boolean;
+  flowStyle?: FlowStyle;
 }
 
 export interface Graph {
@@ -65,11 +67,13 @@ export interface Graph {
   steps?: GraphStep[];
   /** Git layout: branches, commits and notes (nodes/edges unused). */
   git?: GitGraph;
+  /** Colour theme the user asked for (id from THEMES). */
+  theme?: string;
 }
 
 export const AI_SYSTEM = `You turn a request into a diagram for a whiteboard app.
 Reply with ONE JSON object and nothing else (no prose, no code fence):
-{"layout":"flow"|"board"|"iso","title":"optional","subtitle":"optional","direction":"LR"|"TB","groups":[{"id":"g1","label":"VPC 10.0.0.0/16","color":"blue"}],"nodes":[{"id":"a","label":"Text","sub":"optional second line","icon":"server","status":"new","row":0,"shape":"rectangle"|"ellipse"|"diamond"|"database","color":"none"|"red"|"green"|"blue"|"yellow"|"orange"|"purple"|"gray","group":"g1","iso":"server"}],"edges":[{"from":"a","to":"b","label":"optional","dashed":false,"flow":false}],"steps":[{"title":"DNS","body":"1-3 sentences","nodes":["a","b"],"sim":false}]}
+{"layout":"flow"|"board"|"iso","theme":"optional","title":"optional","subtitle":"optional","direction":"LR"|"TB","groups":[{"id":"g1","label":"VPC 10.0.0.0/16","color":"blue"}],"nodes":[{"id":"a","label":"Text","sub":"optional second line","icon":"server","status":"new","row":0,"shape":"rectangle"|"ellipse"|"diamond"|"database","color":"none"|"red"|"green"|"blue"|"yellow"|"orange"|"purple"|"gray","group":"g1","iso":"server"}],"edges":[{"from":"a","to":"b","label":"optional","dashed":false,"flow":false|true|"dots"|"dash"|"pulse"|"comet"|"chevron"}],"steps":[{"title":"DNS","body":"1-3 sentences","nodes":["a","b"],"sim":false}]}
 Choose the layout:
 - "board" for architecture, system design, infrastructure, integration and design-review diagrams. Groups are COLUMNS left to right (tiers such as "Clients", "Front door", "Services", "Core systems", "Data and reporting"); list groups and nodes column by column, left to right. Every node is a card: "label" is the component name, "sub" a short detail (tech, owner, volume, SLA; max ~5 words), "icon" one of: ${ICON_NAMES.join(", ")}. Optional "row" (0-based, within its column) to line cards up with the cards they talk to, so arrows run straight. Use "status" when the request is about a change or proposal: "new", "changed", "retired" or "unchanged" (otherwise omit it and use "color" sparingly). "title"/"subtitle" describe the diagram. Shape and direction are ignored in board layout.
 - "iso" for explainers of how a request, message or data travels through a system (e.g. "what happens when I open a website", "how checkout works", "how our API handles a request"), and whenever the user asks for 3D, isometric or illustrated icons. Every node needs "iso", one of: ${ISO_KINDS.map((k) => k.kind).join(", ")} (user = a person, laptop = browser/web app, lb = load balancer, server = app server/service, cache = Redis/Memcached, cdn = CDN/edge/WAF, worker = background job processor, docker = Docker host or Compose stack, container = one container, registry = image registry (Docker Hub, ECR), k8s = Kubernetes cluster/control plane, k8snode = Kubernetes worker node, pod = Kubernetes pod or deployment replica, ingress = Kubernetes ingress/ingress controller). Name parallel servers distinctly ("App server A", "App server B"). Order nodes from the user towards the data. Edge labels are protocols or messages ("HTTPS", "SQL", "Job"), dashed for lookups such as DNS. Add "steps": 4-10 steps that tell the story in order, each with a 1-2 word "title", a "body" of 1-3 plain sentences explaining what happens and why it matters, and "nodes" (ids highlighted in that step). Make the last step {"title":"Simulation","body":"…","nodes":[all ids],"sim":true} when the system serves requests, so the reader can send test traffic through it. Groups, shape, color and direction are ignored in iso layout.
@@ -77,7 +81,8 @@ Choose the layout:
 - "git" for git branching models (git-flow, trunk-based, GitHub flow, release/hotfix branches), commit histories and Mermaid gitGraph. Reply with this shape instead of nodes/edges: {"layout":"git","title":"optional","subtitle":"optional","branches":[{"id":"main","label":"master","note":"The main branch","color":"blue"}],"commits":[{"id":"c1","branch":"main","tag":"Tag: 1.0.0","label":"optional caption under the commit","kind":"commit"|"release"|"hotfix","from":"id of the commit a new branch starts from (its first commit only)","merge":["ids of commits merged into this one"]}],"notes":[{"commit":"c9","text":"what happens at this step"}]}. Branches top to bottom with the main branch first; commits in time order (left to right), parents always earlier; every branch's first commit has "from" except the main branch; tagged releases on the main branch are "release", hotfixes "hotfix"; colors from red, green, blue, yellow, orange, purple, teal, pink, gray. Use notes sparingly (0-4).
 Rules:
 - Use groups for boundaries: cloud region/VPC/subnet, on-prem vs cloud, Kubernetes cluster/namespace, team or service ownership, trust zones, tiers. One level only (no nested groups); a node belongs to at most one group; "groups" may be empty. In flow layout, things outside every boundary (users, internet, third-party APIs) get no group.
-- Set "flow":true on the edges of the main request or data path (the "happy path") so it is animated; leave it false elsewhere.
+- Set "flow" on the edges of the main request or data path (the "happy path") so it is animated; leave it false elsewhere. true means dots; or pick a style: "pulse" for requests/traffic, "dash" for async messages, events and queues, "comet" for data streams and replication, "chevron" to stress direction (pipelines, CI/CD), "dots" otherwise. Use one or two styles per diagram, not all.
+- "theme" (any layout, git too) only when the request asks for a look, colours or style: ${THEMES.map((t) => `"${t.id}"`).join(", ")}. clean = tidy, minimal, professional, "like eraser.io", architecture docs; neon = dark, glowing, cyber, gaming; blueprint = technical drawing, engineering; pastel = soft, friendly; sunset = warm; mono = black and white, print; classic = default hand-drawn colours. Omit it otherwise.
 - Use "database" (a cylinder) for databases, data stores and caches in flow layout.
 - Flowcharts: ellipse for start/end, diamond for decisions (label the yes/no edges), rectangle for steps.
 - Edge labels say what flows (e.g. "Coverage check", "Logs", "Every decision"); keep them to 1-3 words.
@@ -123,6 +128,11 @@ export type AiLayoutChoice = (typeof AI_LAYOUTS)[number]["id"];
 /** Line added to the request when the user picked a layout. */
 export const layoutDirective = (l: AiLayoutChoice) => (l === "auto" ? "" : `\n\nYou MUST use "layout":"${l}" for this diagram.`);
 
+const themeOf = (raw: unknown) => {
+  const t = (raw as { theme?: unknown }).theme;
+  return typeof t === "string" && THEMES.some((x) => x.id === t.trim().toLowerCase()) ? { theme: t.trim().toLowerCase() } : {};
+};
+
 /** Pull the JSON graph out of a model reply and sanity-check it. */
 export function parseGraph(reply: string): Graph {
   const start = reply.indexOf("{");
@@ -139,7 +149,7 @@ export function parseGraph(reply: string): Graph {
     const git = parseGit(raw as Record<string, unknown>);
     if (!git) throw new Error("The AI returned an empty git diagram.");
     const t = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
-    return { layout: "git", title: t(o.title, 100), subtitle: t(o.subtitle, 160), direction: "LR", nodes: [], edges: [], groups: [], git };
+    return { layout: "git", title: t(o.title, 100), subtitle: t(o.subtitle, 160), direction: "LR", nodes: [], edges: [], groups: [], git, ...themeOf(raw) };
   }
   const nodes: GraphNode[] = [];
   const seen = new Set<string>();
@@ -179,7 +189,8 @@ export function parseGraph(reply: string): Graph {
     const from = String(r.from ?? ""),
       to = String(r.to ?? "");
     if (!seen.has(from) || !seen.has(to) || from === to) continue;
-    edges.push({ from, to, label: typeof r.label === "string" && r.label.trim() ? r.label.slice(0, 60) : undefined, dashed: r.dashed === true, flow: r.flow === true });
+    const fs = FLOW_STYLES.find(([k]) => k === r.flow)?.[0];
+    edges.push({ from, to, label: typeof r.label === "string" && r.label.trim() ? r.label.slice(0, 60) : undefined, dashed: r.dashed === true, flow: r.flow === true || !!fs, ...(fs ? { flowStyle: fs } : {}) });
   }
   const used = new Set(nodes.map((n) => n.group).filter(Boolean));
   const text = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
@@ -194,6 +205,7 @@ export function parseGraph(reply: string): Graph {
   return {
     layout: o.layout === "board" ? "board" : o.layout === "iso" || nodes.every((n) => n.iso) ? "iso" : "flow",
     ...(steps.length ? { steps } : {}),
+    ...themeOf(raw),
     title: text(o.title, 100),
     subtitle: text(o.subtitle, 160),
     direction: o.direction === "LR" ? "LR" : "TB",
@@ -268,7 +280,7 @@ function flowToElements(g: Graph, style: ItemStyle): DrawElement[] {
       endBinding: { elementId: b.id, focus: 0, gap: 6 },
       startArrowhead: null,
       endArrowhead: "arrow",
-      ...(e.flow ? { customData: { flow: true } } : {}),
+      ...flowData(e),
     };
     a.boundElements = [...(a.boundElements ?? []), { id: arrow.id, type: "arrow" }];
     b.boundElements = [...(b.boundElements ?? []), { id: arrow.id, type: "arrow" }];

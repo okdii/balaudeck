@@ -213,6 +213,8 @@ export default function DrawPane({ drawing, onSave }: Props) {
   const [aiErr, setAiErr] = useState<string | null>(null);
   const [aiAtts, setAiAtts] = useState<AiAttachment[]>([]);
   const [aiLayout, setAiLayout] = useState<AiLayoutChoice>("auto");
+  /** Theme for AI diagrams: "auto" = only if the request asks for one. */
+  const [aiTheme, setAiTheme] = useState<string>("auto");
   const [aiDrag, setAiDrag] = useState(false);
   const aiRun = useRef(0);
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving" | "error">("saved");
@@ -697,8 +699,11 @@ export default function DrawPane({ drawing, onSave }: Props) {
     try {
       const reply = await complete(AI_SYSTEM, user, 8000, blocks);
       if (id !== aiRun.current) return; // cancelled
-      const { elements, files, steps: newSteps } = graphToElements(parseGraph(reply), styleRef.current);
+      const graph = parseGraph(reply);
+      const { elements, files, steps: newSteps } = graphToElements(graph, styleRef.current);
       eng.insertElements(elements, sel.length ? sel : undefined, files);
+      const theme = THEMES.find((t) => t.id === (aiTheme === "auto" ? graph.theme : aiTheme));
+      if (theme) eng.applyTheme(theme);
       if (newSteps?.length) {
         eng.setExtra({ steps: [...(eng.extra.steps ?? []), ...newSteps] });
         setStepsOpen(true);
@@ -1179,6 +1184,21 @@ export default function DrawPane({ drawing, onSave }: Props) {
               {AI_LAYOUTS.map((l) => (
                 <option key={l.id} value={l.id}>
                   {l.label}
+                </option>
+              ))}
+            </select>
+            <select
+              className="draw-ai-layout"
+              title="Theme for the new diagram (recolours the whole drawing)"
+              value={aiTheme}
+              disabled={aiBusy}
+              onChange={(e) => setAiTheme(e.target.value)}
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              <option value="auto">Theme: auto</option>
+              {THEMES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}
                 </option>
               ))}
             </select>
