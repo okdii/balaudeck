@@ -43,6 +43,21 @@ pub fn run() {
     // can't pick a process-wide provider by itself; drivers that use the
     // default (mysql_async TLS) would panic without this.
     let _ = rustls::crypto::ring::default_provider().install_default();
+    // Windows gives threads far less stack than macOS/Linux (main thread 1 MB
+    // vs 8 MB), and a Windows user hit a stack overflow (0xc00000fd) opening a
+    // MySQL table that works elsewhere. Give the async runtime's workers 8 MB
+    // there (the main thread gets 8 MB via /STACK in build.rs).
+    #[cfg(windows)]
+    {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_stack_size(8 * 1024 * 1024)
+            .build()
+            .expect("tokio runtime");
+        tauri::async_runtime::set(rt.handle().clone());
+        // Lives for the whole process, like Tauri's own default runtime.
+        std::mem::forget(rt);
+    }
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -314,6 +329,8 @@ pub fn run() {
             local::local_exec,
             crashlog::crash_log_info,
             crashlog::crash_log_reveal,
+            crashlog::crash_log_read,
+            crashlog::crash_log_clear,
             sponsor::github_sponsor_available,
             sponsor::github_sponsor_start,
             sponsor::github_sponsor_poll,

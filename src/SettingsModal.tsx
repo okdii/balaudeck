@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { idleLockApi } from "./IdleLock";
+import { CrashLogSection } from "./CrashLogNote";
 import { Icon, type IconName } from "./Icon";
 import { api } from "./api";
 import { KnownHostsSection } from "./HostKeys";
@@ -57,7 +58,7 @@ const THEMES: { id: ThemeMode; label: string }[] = [
   { id: "dark", label: "Dark" },
 ];
 
-type SectionId = "appearance" | "terminal" | "ai" | "privacy" | "security";
+type SectionId = "appearance" | "terminal" | "ai" | "privacy" | "security" | "crash";
 
 /** Sections in the rail. Everything terminal — look AND behaviour — lives under
  *  "Terminal", so e.g. font size is where you'd go looking for it rather than
@@ -69,6 +70,7 @@ const SECTIONS: { id: SectionId; label: string; icon: IconName }[] = [
   { id: "ai", label: "AI Assistant", icon: "sparkles" },
   { id: "privacy", label: "Privacy", icon: "eyeOff" },
   { id: "security", label: "Security", icon: "lock" },
+  { id: "crash", label: "Crash log", icon: "bug" },
 ];
 
 /** In-app Settings. Grouped into rail sections — it had grown to ten stacked
@@ -879,6 +881,9 @@ export function SettingsModal({
                 )}
               </>
             )}
+
+            {/* Crash log -------------------------------------------------- */}
+            {tab === "crash" && <CrashLogSection />}
           </div>
         </div>
 

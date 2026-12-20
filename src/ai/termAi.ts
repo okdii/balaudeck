@@ -10,7 +10,7 @@ import { Channel } from "@tauri-apps/api/core";
 import type { Terminal } from "@xterm/xterm";
 import { api } from "../api";
 import { getSettings } from "../settings";
-import type { AiEvent, AiTool } from "./types";
+import type { AiBlock, AiEvent, AiTool } from "./types";
 import type { Toolset, ToolCall, ToolRisk, ToolRunResult } from "./tool";
 import { classifyCommand } from "./classify";
 
@@ -45,8 +45,9 @@ export function cleanTerminalText(s: string): string {
     .join("\n");
 }
 
-/** One-shot completion, no tools (used by the terminal ask bar and SQL ⌘K). */
-export async function complete(system: string, user: string, maxTokens = 400): Promise<string> {
+/** One-shot completion, no tools (used by the terminal ask bar, SQL ⌘K and
+ *  Drawing AI). `attachments` (images / PDFs) go before the text. */
+export async function complete(system: string, user: string, maxTokens = 400, attachments: AiBlock[] = []): Promise<string> {
   const ai = getSettings().ai;
   const ch = new Channel<AiEvent>();
   ch.onmessage = () => {};
@@ -57,7 +58,7 @@ export async function complete(system: string, user: string, maxTokens = 400): P
       baseUrl:
         ai.provider === "openai" ? ai.openaiBaseUrl : ai.provider === "ollama" ? ai.ollamaBaseUrl : null,
       system,
-      messages: [{ role: "user", content: [{ type: "text", text: user }] }],
+      messages: [{ role: "user", content: [...attachments, { type: "text", text: user }] }],
       tools: [],
       maxTokens,
     },

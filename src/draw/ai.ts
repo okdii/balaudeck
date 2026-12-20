@@ -9,6 +9,7 @@ import { measureText, wrapText } from "./fonts";
 import { edgePoint, layout } from "./layout";
 import { isoToElements } from "./isoLayout";
 import { isIsoKind, ISO_KINDS, type IsoKind } from "./iso";
+import { gitToElements, parseGit, type GitGraph } from "./gitLayout";
 
 export type NodeShape = "rectangle" | "ellipse" | "diamond" | "database";
 
@@ -54,7 +55,7 @@ export interface GraphEdge {
 
 export interface Graph {
   /** "board": groups are columns of cards (architecture / design review). */
-  layout: "flow" | "board" | "iso";
+  layout: "flow" | "board" | "iso" | "git";
   title?: string;
   subtitle?: string;
   direction: "LR" | "TB";
@@ -62,6 +63,8 @@ export interface Graph {
   edges: GraphEdge[];
   groups: GraphGroup[];
   steps?: GraphStep[];
+  /** Git layout: branches, commits and notes (nodes/edges unused). */
+  git?: GitGraph;
 }
 
 export const AI_SYSTEM = `You turn a request into a diagram for a whiteboard app.
@@ -71,6 +74,7 @@ Choose the layout:
 - "board" for architecture, system design, infrastructure, integration and design-review diagrams. Groups are COLUMNS left to right (tiers such as "Clients", "Front door", "Services", "Core systems", "Data and reporting"); list groups and nodes column by column, left to right. Every node is a card: "label" is the component name, "sub" a short detail (tech, owner, volume, SLA; max ~5 words), "icon" one of: ${ICON_NAMES.join(", ")}. Optional "row" (0-based, within its column) to line cards up with the cards they talk to, so arrows run straight. Use "status" when the request is about a change or proposal: "new", "changed", "retired" or "unchanged" (otherwise omit it and use "color" sparingly). "title"/"subtitle" describe the diagram. Shape and direction are ignored in board layout.
 - "iso" for explainers of how a request, message or data travels through a system (e.g. "what happens when I open a website", "how checkout works", "how our API handles a request"), and whenever the user asks for 3D, isometric or illustrated icons. Every node needs "iso", one of: ${ISO_KINDS.map((k) => k.kind).join(", ")} (user = a person, laptop = browser/web app, lb = load balancer, server = app server/service, cache = Redis/Memcached, cdn = CDN/edge/WAF, worker = background job processor, docker = Docker host or Compose stack, container = one container, registry = image registry (Docker Hub, ECR), k8s = Kubernetes cluster/control plane, k8snode = Kubernetes worker node, pod = Kubernetes pod or deployment replica, ingress = Kubernetes ingress/ingress controller). Name parallel servers distinctly ("App server A", "App server B"). Order nodes from the user towards the data. Edge labels are protocols or messages ("HTTPS", "SQL", "Job"), dashed for lookups such as DNS. Add "steps": 4-10 steps that tell the story in order, each with a 1-2 word "title", a "body" of 1-3 plain sentences explaining what happens and why it matters, and "nodes" (ids highlighted in that step). Make the last step {"title":"Simulation","body":"…","nodes":[all ids],"sim":true} when the system serves requests, so the reader can send test traffic through it. Groups, shape, color and direction are ignored in iso layout.
 - "flow" for flowcharts, processes, decision trees, mind maps, org charts and sequences.
+- "git" for git branching models (git-flow, trunk-based, GitHub flow, release/hotfix branches), commit histories and Mermaid gitGraph. Reply with this shape instead of nodes/edges: {"layout":"git","title":"optional","subtitle":"optional","branches":[{"id":"main","label":"master","note":"The main branch","color":"blue"}],"commits":[{"id":"c1","branch":"main","tag":"Tag: 1.0.0","label":"optional caption under the commit","kind":"commit"|"release"|"hotfix","from":"id of the commit a new branch starts from (its first commit only)","merge":["ids of commits merged into this one"]}],"notes":[{"commit":"c9","text":"what happens at this step"}]}. Branches top to bottom with the main branch first; commits in time order (left to right), parents always earlier; every branch's first commit has "from" except the main branch; tagged releases on the main branch are "release", hotfixes "hotfix"; colors from red, green, blue, yellow, orange, purple, teal, pink, gray. Use notes sparingly (0-4).
 Rules:
 - Use groups for boundaries: cloud region/VPC/subnet, on-prem vs cloud, Kubernetes cluster/namespace, team or service ownership, trust zones, tiers. One level only (no nested groups); a node belongs to at most one group; "groups" may be empty. In flow layout, things outside every boundary (users, internet, third-party APIs) get no group.
 - Set "flow":true on the edges of the main request or data path (the "happy path") so it is animated; leave it false elsewhere.
@@ -80,7 +84,8 @@ Rules:
 - Labels short (max ~6 words). Write labels in the language of the request.
 - "TB" for flows and hierarchies, "LR" for pipelines and request paths.
 - At most 40 nodes. Every edge must reference node ids that exist.
-- If the request is Mermaid, PlantUML or a list, convert it faithfully.`;
+- If the request is Mermaid, PlantUML or a list, convert it faithfully.
+- Attached images or files are the source material: a photo of a whiteboard, a hand sketch or a screenshot of a diagram → recreate it faithfully as an editable diagram (same boxes, labels, arrows and grouping; read handwriting carefully); a document, config, code or schema (docker-compose, Kubernetes YAML, Terraform, SQL, README, PDF) → diagram what it describes. Follow the request text for what to change or emphasise.`;
 
 /** Border colour for a group box of each tint. */
 const STROKES: Record<string, string> = {
@@ -105,6 +110,19 @@ const COLORS: Record<string, string> = {
   grey: "#e9ecef",
 };
 
+/** Layouts the user can force from the AI popup ("auto" lets the model choose). */
+export const AI_LAYOUTS = [
+  { id: "auto", label: "Auto" },
+  { id: "flow", label: "Flowchart" },
+  { id: "board", label: "Architecture" },
+  { id: "iso", label: "Isometric" },
+  { id: "git", label: "Git branches" },
+] as const;
+export type AiLayoutChoice = (typeof AI_LAYOUTS)[number]["id"];
+
+/** Line added to the request when the user picked a layout. */
+export const layoutDirective = (l: AiLayoutChoice) => (l === "auto" ? "" : `\n\nYou MUST use "layout":"${l}" for this diagram.`);
+
 /** Pull the JSON graph out of a model reply and sanity-check it. */
 export function parseGraph(reply: string): Graph {
   const start = reply.indexOf("{");
@@ -117,6 +135,12 @@ export function parseGraph(reply: string): Graph {
     throw new Error("The AI returned malformed JSON. Try again.");
   }
   const o = raw as { direction?: string; nodes?: unknown[]; edges?: unknown[]; layout?: string; title?: unknown; subtitle?: unknown };
+  if (o.layout === "git" || (!Array.isArray(o.nodes) && Array.isArray((o as { commits?: unknown }).commits))) {
+    const git = parseGit(raw as Record<string, unknown>);
+    if (!git) throw new Error("The AI returned an empty git diagram.");
+    const t = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
+    return { layout: "git", title: t(o.title, 100), subtitle: t(o.subtitle, 160), direction: "LR", nodes: [], edges: [], groups: [], git };
+  }
   const nodes: GraphNode[] = [];
   const seen = new Set<string>();
   for (const n of Array.isArray(o.nodes) ? o.nodes : []) {
@@ -183,6 +207,7 @@ export function parseGraph(reply: string): Graph {
 export function graphToElements(g: Graph, style: ItemStyle): { elements: DrawElement[]; files: BinaryFiles; steps?: StoryStep[] } {
   if (g.layout === "board") return boardToElements(g, style);
   if (g.layout === "iso") return isoToElements(g, style);
+  if (g.layout === "git" && g.git) return { elements: gitToElements(g.git, style, g.title, g.subtitle), files: {} };
   return { elements: flowToElements(g, style), files: {} };
 }
 

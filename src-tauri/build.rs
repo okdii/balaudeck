@@ -16,6 +16,15 @@ fn main() {
     // memory pages (Google Play flags 4 KB-only native libs). A build-script
     // link arg is applied regardless of RUSTFLAGS (which Tauri sets), unlike a
     // .cargo/config.toml rustflags entry.
+    // Windows main thread: 8 MB stack like macOS/Linux, instead of MSVC's
+    // 1 MB default. Tauri runs IPC handlers and sync commands on this thread;
+    // a Windows user crashed with a stack overflow (0xc00000fd) there.
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
+    }
+
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         println!("cargo:rustc-link-arg=-Wl,-z,max-page-size=16384");
     }

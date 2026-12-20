@@ -7,7 +7,11 @@ export type AiRole = "user" | "assistant";
 export type AiBlock =
   | { type: "text"; text: string }
   | { type: "tool_use"; id: string; name: string; input: Record<string, unknown> }
-  | { type: "tool_result"; toolUseId: string; content: string; isError?: boolean };
+  | { type: "tool_result"; toolUseId: string; content: string; isError?: boolean }
+  /** An attached picture: base64 without the data: prefix. */
+  | { type: "image"; mediaType: string; data: string }
+  /** An attached PDF: base64 without the data: prefix. */
+  | { type: "document"; mediaType: string; data: string; name?: string };
 
 export interface AiMessage {
   role: AiRole;

@@ -34,6 +34,7 @@ const P: Record<string, string> = {
   front: "M8 4h12v12H8zM4 8v12h12",
   back: "M4 4h12v12H4zM8 20h12V8",
   group: "M3 3h6v6H3zM15 15h6v6h-6zM9 6h6M6 9v6M18 9v6M9 18h6",
+  paperclip: "M21 11.5l-8.6 8.6a5.5 5.5 0 0 1-7.8-7.8l8.6-8.6a3.7 3.7 0 0 1 5.2 5.2l-8.6 8.6a1.8 1.8 0 0 1-2.6-2.6l8-8",
   link: "M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1",
   "align-left": "M4 3v18M8 7h10v4H8zM8 14h6v4H8z",
   "align-center": "M12 3v18M6 7h12v4H6zM8 14h8v4H8z",

@@ -7,13 +7,14 @@ import { DEFAULT_STYLE, containerTextWidth, restoreDoc } from "./scene";
 import { fontCss, loadFonts, PICKER_FONTS } from "./fonts";
 import { isLinear } from "./geometry";
 import { DIcon } from "./icons";
-import { exportPng, exportSvgFile, isSceneFile, pickFile, prepareImage, readSceneFile, saveSceneFile, sceneSize } from "./io";
+import { exportPng, exportSvgFile, isSceneFile, pickFile, prepareImage, readSceneFile, saveSceneFile, SCENE_ACCEPT, sceneSize } from "./io";
 import { readFileAsText } from "./util";
 import { DRAW_NOTICES, MIT_TEXT } from "./notices";
 import { copyToClipboard, readClipboard, readClipboardImage } from "../clipboard";
 import { getSettings, subscribeSettings } from "../settings";
 import { complete } from "../ai/termAi";
-import { AI_SYSTEM, describeSelection, graphToElements, parseGraph } from "./ai";
+import { ATTACH_ACCEPT, attachmentPayload, MAX_ATTACHMENTS, toAttachment, type AiAttachment } from "./aiAttach";
+import { AI_SYSTEM, describeSelection, graphToElements, parseGraph , AI_LAYOUTS, layoutDirective, type AiLayoutChoice } from "./ai";
 import { ISO_KINDS, isoFile, isoOf, type IsoKind } from "./iso";
 import { k8sOf, rolloutLeft } from "./k8s";
 import { SimPanel } from "./SimPanel";
@@ -199,6 +200,9 @@ export default function DrawPane({ drawing, onSave }: Props) {
   const [aiPrompt, setAiPrompt] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
   const [aiErr, setAiErr] = useState<string | null>(null);
+  const [aiAtts, setAiAtts] = useState<AiAttachment[]>([]);
+  const [aiLayout, setAiLayout] = useState<AiLayoutChoice>("auto");
+  const [aiDrag, setAiDrag] = useState(false);
   const aiRun = useRef(0);
   const [saveState, setSaveState] = useState<"saved" | "dirty" | "saving" | "error">("saved");
 
@@ -671,17 +675,16 @@ export default function DrawPane({ drawing, onSave }: Props) {
   const generateAi = async () => {
     const eng = engineRef.current;
     const prompt = aiPrompt.trim();
-    if (!eng || !prompt || aiBusy) return;
+    if (!eng || (!prompt && !aiAtts.length) || aiBusy) return;
     const sel = eng.selectedElements();
     const context = describeSelection(sel);
-    const user = context
-      ? `Existing diagram (selected on the whiteboard):\n${context}\n\nRequest: ${prompt}`
-      : prompt;
+    const { blocks, text: ask } = attachmentPayload(prompt, aiAtts);
+    const user = (context ? `Existing diagram (selected on the whiteboard):\n${context}\n\nRequest: ${ask}` : ask) + layoutDirective(aiLayout);
     const id = ++aiRun.current;
     setAiBusy(true);
     setAiErr(null);
     try {
-      const reply = await complete(AI_SYSTEM, user, 8000);
+      const reply = await complete(AI_SYSTEM, user, 8000, blocks);
       if (id !== aiRun.current) return; // cancelled
       const { elements, files, steps: newSteps } = graphToElements(parseGraph(reply), styleRef.current);
       eng.insertElements(elements, sel.length ? sel : undefined, files);
@@ -691,12 +694,48 @@ export default function DrawPane({ drawing, onSave }: Props) {
       }
       setAiOpen(false);
       setAiPrompt("");
+      setAiAtts([]);
       focus();
     } catch (e) {
       if (id === aiRun.current) setAiErr(String(e instanceof Error ? e.message : e));
     } finally {
       if (id === aiRun.current) setAiBusy(false);
     }
+  };
+  const addAiFiles = async (files: Iterable<File>) => {
+    for (const f of files) {
+      try {
+        const a = await toAttachment(f);
+        let full = false;
+        setAiAtts((cur) => {
+          if (cur.length >= MAX_ATTACHMENTS) {
+            full = true;
+            return cur;
+          }
+          return [...cur, a];
+        });
+        if (full) {
+          setAiErr(`Up to ${MAX_ATTACHMENTS} attachments`);
+          break;
+        }
+        setAiErr(null);
+      } catch (e) {
+        setAiErr(String(e instanceof Error ? e.message : e));
+      }
+    }
+  };
+  const pickAiFiles = () => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.accept = ATTACH_ACCEPT;
+    input.style.display = "none";
+    input.onchange = () => {
+      void addAiFiles(Array.from(input.files ?? []));
+      input.remove();
+    };
+    document.body.appendChild(input);
+    input.click();
   };
   const closeAi = () => {
     aiRun.current++;
@@ -713,7 +752,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
 
   const openFile = () =>
     run(async () => {
-      const f = await pickFile(".excalidraw,.json,application/json");
+      const f = await pickFile(SCENE_ACCEPT);
       if (!f) return;
       const doc = await readSceneFile(f);
       engineRef.current!.replaceScene(doc);
@@ -883,8 +922,9 @@ export default function DrawPane({ drawing, onSave }: Props) {
                 Paste <kbd>⌘V</kbd>
               </button>
             )}
-            <button onClick={openFile}>Open .excalidraw…</button>
-            <button onClick={() => run(() => saveSceneFile(docNow(), drawing.name))}>Save as .excalidraw…</button>
+            <button onClick={openFile}>Open…</button>
+            <button onClick={() => run(() => saveSceneFile(docNow(), drawing.name, "balaudeck"))}>Save as .balaudeck…</button>
+            <button onClick={() => run(() => saveSceneFile(docNow(), drawing.name, "excalidraw"))}>Save as .excalidraw…</button>
             <button onClick={() => run(() => exportPng(docNow(), drawing.name, { background: true, dark, scale: 2, elements: exportTarget() }))}>
               Export PNG{selected.length ? " (selection)" : ""}…
             </button>
@@ -1037,7 +1077,24 @@ export default function DrawPane({ drawing, onSave }: Props) {
       {simOpen && eng && !zen && <SimPanel eng={eng} version={eng.els} onClose={() => setSimOpen(false)} />}
 
       {aiOpen && (
-        <div className="draw-ui draw-ai" onPointerDown={(e) => e.stopPropagation()}>
+        <div
+          className={`draw-ui draw-ai${aiDrag ? " drag" : ""}`}
+          onPointerDown={(e) => e.stopPropagation()}
+          onDragOver={(e) => {
+            if (!e.dataTransfer.types.includes("Files")) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setAiDrag(true);
+          }}
+          onDragLeave={() => setAiDrag(false)}
+          onDrop={(e) => {
+            if (!e.dataTransfer.files.length) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setAiDrag(false);
+            if (!aiBusy) void addAiFiles(Array.from(e.dataTransfer.files));
+          }}
+        >
           <textarea
             autoFocus
             rows={3}
@@ -1049,6 +1106,13 @@ export default function DrawPane({ drawing, onSave }: Props) {
                 : "Describe a diagram… e.g. login flow with OTP, or paste Mermaid"
             }
             onChange={(e) => setAiPrompt(e.target.value)}
+            onPaste={(e) => {
+              const files = Array.from(e.clipboardData.files);
+              if (!files.length) return;
+              e.preventDefault();
+              e.stopPropagation();
+              void addAiFiles(files);
+            }}
             onKeyDown={(e) => {
               e.stopPropagation();
               if (e.key === "Escape") closeAi();
@@ -1058,7 +1122,44 @@ export default function DrawPane({ drawing, onSave }: Props) {
               }
             }}
           />
+          {aiAtts.length > 0 && (
+            <div className="draw-ai-atts">
+              {aiAtts.map((a) => (
+                <span key={a.id} className="draw-ai-att" title={a.name}>
+                  {a.preview ? <img src={a.preview} alt="" /> : <span className="draw-ai-att-kind">{a.kind === "pdf" ? "PDF" : "TXT"}</span>}
+                  <span className="draw-ai-att-name">{a.name}</span>
+                  {!aiBusy && (
+                    <button title="Remove" onClick={() => setAiAtts((cur) => cur.filter((x) => x.id !== a.id))}>
+                      <DIcon name="close" size={12} />
+                    </button>
+                  )}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="draw-ai-row">
+            <button
+              className="draw-chip"
+              title="Attach an image, PDF or text file (or paste / drop one here)"
+              disabled={aiBusy || aiAtts.length >= MAX_ATTACHMENTS}
+              onClick={pickAiFiles}
+            >
+              <DIcon name="paperclip" size={15} />
+            </button>
+            <select
+              className="draw-ai-layout"
+              title="Layout: let the AI choose, or pick one"
+              value={aiLayout}
+              disabled={aiBusy}
+              onChange={(e) => setAiLayout(e.target.value as AiLayoutChoice)}
+              onKeyDown={(e) => e.stopPropagation()}
+            >
+              {AI_LAYOUTS.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.label}
+                </option>
+              ))}
+            </select>
             <span className="draw-ai-hint">
               {aiBusy
                 ? "Drawing…"
@@ -1066,12 +1167,14 @@ export default function DrawPane({ drawing, onSave }: Props) {
                   ? aiErr
                   : selected.length
                     ? `Uses the ${selected.length} selected element${selected.length === 1 ? "" : "s"} as context`
-                    : "Enter to generate · Shift+Enter for a new line"}
+                    : aiAtts.length
+                      ? `${aiAtts.length} attached · Enter to generate`
+                      : "Attach, paste or drop a sketch, screenshot or file · Enter to generate"}
             </span>
             <button className="draw-chip" onClick={closeAi}>
               {aiBusy ? "Stop" : "Cancel"}
             </button>
-            <button className="draw-chip on" disabled={aiBusy || !aiPrompt.trim()} onClick={() => void generateAi()}>
+            <button className="draw-chip on" disabled={aiBusy || (!aiPrompt.trim() && !aiAtts.length)} onClick={() => void generateAi()}>
               Generate
             </button>
           </div>

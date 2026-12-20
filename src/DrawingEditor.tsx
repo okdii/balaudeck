@@ -1,6 +1,6 @@
 // New / edit a Drawing: a whiteboard listed in the sidebar like other
 // connections (name, folder, tags). A new one can start empty or from an
-// .excalidraw file.
+// .balaudeck / .excalidraw file.
 
 import { useRef, useState } from "react";
 import { api } from "./api";
@@ -36,17 +36,17 @@ export function DrawingEditor({
   function pickFile() {
     const input = document.createElement("input");
     input.type = "file";
-    input.accept = ".excalidraw,.json,application/json";
+    input.accept = ".balaudeck,.excalidraw,.json,application/json";
     input.onchange = async () => {
       const f = input.files?.[0];
       if (!f) return;
       try {
         const raw = JSON.parse(await f.text());
-        if (raw?.type !== "excalidraw" || !Array.isArray(raw.elements)) throw new Error("Not an Excalidraw file");
+        if (raw?.type !== "excalidraw" || !Array.isArray(raw.elements)) throw new Error("Not a BalauDeck or Excalidraw drawing");
         setScene(raw);
         setFileName(f.name);
         setError("");
-        if (!name.trim()) setName(f.name.replace(/\.(excalidraw|json)$/i, ""));
+        if (!name.trim()) setName(f.name.replace(/\.(balaudeck|excalidraw|json)$/i, ""));
       } catch (e) {
         setScene(null);
         setFileName("");
@@ -138,7 +138,7 @@ export function DrawingEditor({
           <span className="api-conn-label">{editing ? "Replace content" : "Start from"}</span>
           <div className="api-conn-file">
             <button type="button" className="ghost small" onClick={pickFile}>
-              {editing ? "Load .excalidraw file…" : "Open .excalidraw file…"}
+              {editing ? "Load drawing file…" : "Open drawing file…"}
             </button>
             <span className="muted">{fileName || (editing ? "Keep the current drawing" : "Empty canvas")}</span>
           </div>

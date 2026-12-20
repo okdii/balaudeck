@@ -1,4 +1,8 @@
-// Files in and out: .excalidraw open/save, PNG/SVG export, image insert.
+// Files in and out: .balaudeck / .excalidraw open/save, PNG/SVG export, image insert.
+//
+// A .balaudeck file is the same JSON as .excalidraw (type "excalidraw", so it
+// still opens on excalidraw.com once renamed) — it's BalauDeck's own document:
+// isometric icons, simulation settings and story steps all round-trip with it.
 
 import type { DrawElement, SceneDoc } from "./types";
 import { restoreDoc } from "./scene";
@@ -36,20 +40,25 @@ export function pickFile(accept: string): Promise<File | null> {
   });
 }
 
-export const isSceneFile = (f: File) => /\.(excalidraw|json)$/i.test(f.name) || f.type === "application/vnd.excalidraw+json";
+export const SCENE_ACCEPT = ".balaudeck,.excalidraw,.json,application/json";
+
+export const isSceneFile = (f: File) => /\.(balaudeck|excalidraw|json)$/i.test(f.name) || f.type === "application/vnd.excalidraw+json";
 
 export async function readSceneFile(f: File): Promise<SceneDoc> {
   const text = await readFileAsText(f);
   const raw = JSON.parse(text);
-  if (raw?.type !== "excalidraw") throw new Error("Not an Excalidraw file");
+  if (raw?.type !== "excalidraw") throw new Error("Not a BalauDeck or Excalidraw drawing");
   return restoreDoc(raw);
 }
 
 const safeName = (name: string) => (name.trim() || "drawing").replace(/[\\/:*?"<>|]+/g, "-");
 
-export async function saveSceneFile(doc: SceneDoc, name: string) {
+export type SceneFormat = "balaudeck" | "excalidraw";
+
+export async function saveSceneFile(doc: SceneDoc, name: string, format: SceneFormat = "balaudeck") {
+  const label = format === "balaudeck" ? "BalauDeck drawing" : "Excalidraw";
   return saveText(
-    { defaultPath: `${safeName(name)}.excalidraw`, filters: [{ name: "Excalidraw", extensions: ["excalidraw"] }] },
+    { defaultPath: `${safeName(name)}.${format}`, filters: [{ name: label, extensions: [format] }] },
     JSON.stringify(doc, null, 2),
   );
 }
