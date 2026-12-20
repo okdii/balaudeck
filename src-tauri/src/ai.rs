@@ -46,6 +46,17 @@ pub enum AiBlock {
         #[serde(default)]
         is_error: bool,
     },
+    /// A picture the user attached (base64, no data: prefix).
+    #[serde(rename_all = "camelCase")]
+    Image { media_type: String, data: String },
+    /// A PDF the user attached (base64). Providers that can't read PDFs get a note.
+    #[serde(rename_all = "camelCase")]
+    Document {
+        media_type: String,
+        data: String,
+        #[serde(default)]
+        name: String,
+    },
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -505,6 +516,20 @@ fn anthropic_block(b: &AiBlock) -> Value {
             "content": content,
             "is_error": is_error,
         }),
+        AiBlock::Image { media_type, data } => json!({
+            "type": "image",
+            "source": { "type": "base64", "media_type": media_type, "data": data },
+        }),
+        AiBlock::Document { media_type, data, name } => {
+            let mut d = json!({
+                "type": "document",
+                "source": { "type": "base64", "media_type": media_type, "data": data },
+            });
+            if !name.is_empty() {
+                d["title"] = json!(name);
+            }
+            d
+        }
     }
 }
 
@@ -709,9 +734,22 @@ fn build_openai_body(
     for m in messages {
         let mut text = String::new();
         let mut tool_calls: Vec<Value> = Vec::new();
+        // Attachments make the user message a multi-part content array.
+        let mut parts: Vec<Value> = Vec::new();
         for b in &m.content {
             match b {
                 AiBlock::Text { text: t } => text.push_str(t),
+                AiBlock::Image { media_type, data } => parts.push(json!({
+                    "type": "image_url",
+                    "image_url": { "url": format!("data:{media_type};base64,{data}") },
+                })),
+                AiBlock::Document { media_type, data, name } => parts.push(json!({
+                    "type": "file",
+                    "file": {
+                        "filename": if name.is_empty() { "document.pdf" } else { name.as_str() },
+                        "file_data": format!("data:{media_type};base64,{data}"),
+                    },
+                })),
                 AiBlock::ToolUse { id, name, input } => tool_calls.push(json!({
                     "id": id,
                     "type": "function",
@@ -742,6 +780,11 @@ fn build_openai_body(
                 }
                 msgs.push(a);
             }
+        } else if !parts.is_empty() {
+            if !text.is_empty() {
+                parts.insert(0, json!({ "type": "text", "text": text }));
+            }
+            msgs.push(json!({ "role": "user", "content": parts }));
         } else if !text.is_empty() {
             msgs.push(json!({ "role": "user", "content": text }));
         }
@@ -983,6 +1026,30 @@ mod tests {
             }
             _ => panic!("expected tool_use block"),
         }
+    }
+
+    #[test]
+    fn attachments_map_per_provider() {
+        let msgs = vec![AiMessage {
+            role: "user".into(),
+            content: vec![
+                AiBlock::Image { media_type: "image/png".into(), data: "AAAA".into() },
+                AiBlock::Document { media_type: "application/pdf".into(), data: "BBBB".into(), name: "spec.pdf".into() },
+                AiBlock::Text { text: "draw this".into() },
+            ],
+        }];
+        let a = build_anthropic_body("m", None, &msgs, &[], 100);
+        let c = &a["messages"][0]["content"];
+        assert_eq!(c[0]["type"], "image");
+        assert_eq!(c[0]["source"]["media_type"], "image/png");
+        assert_eq!(c[1]["type"], "document");
+        assert_eq!(c[1]["title"], "spec.pdf");
+        let o = build_openai_body("m", None, &msgs, &[], 100);
+        let c = &o["messages"][0]["content"];
+        assert_eq!(c[0]["type"], "text");
+        assert_eq!(c[0]["text"], "draw this");
+        assert_eq!(c[1]["image_url"]["url"], "data:image/png;base64,AAAA");
+        assert_eq!(c[2]["file"]["filename"], "spec.pdf");
     }
 
     #[test]

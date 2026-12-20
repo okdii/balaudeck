@@ -447,6 +447,64 @@
 .draw-ai textarea:focus {
   border-color: var(--d-accent);
 }
+.draw-ai.drag {
+  outline: 2px dashed var(--d-accent);
+  outline-offset: -4px;
+}
+.draw-ai-atts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.draw-ai-att {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 200px;
+  height: 32px;
+  padding: 0 4px 0 3px;
+  border: 1px solid var(--d-border);
+  border-radius: 6px;
+  background: var(--d-hover);
+  font-size: 11px;
+}
+.draw-ai-att img,
+.draw-ai-att-kind {
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex: none;
+}
+.draw-ai-att-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  font-weight: 600;
+  background: var(--d-on);
+  color: var(--d-accent);
+}
+.draw-ai-att-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.draw-ai-att button {
+  display: inline-flex;
+  padding: 2px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+}
+.draw-ai-att button:hover {
+  opacity: 1;
+  background: var(--d-border);
+}
 .draw-ai-row {
   display: flex;
   align-items: center;

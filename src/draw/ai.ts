@@ -80,7 +80,8 @@ Rules:
 - Labels short (max ~6 words). Write labels in the language of the request.
 - "TB" for flows and hierarchies, "LR" for pipelines and request paths.
 - At most 40 nodes. Every edge must reference node ids that exist.
-- If the request is Mermaid, PlantUML or a list, convert it faithfully.`;
+- If the request is Mermaid, PlantUML or a list, convert it faithfully.
+- Attached images or files are the source material: a photo of a whiteboard, a hand sketch or a screenshot of a diagram → recreate it faithfully as an editable diagram (same boxes, labels, arrows and grouping; read handwriting carefully); a document, config, code or schema (docker-compose, Kubernetes YAML, Terraform, SQL, README, PDF) → diagram what it describes. Follow the request text for what to change or emphasise.`;
 
 /** Border colour for a group box of each tint. */
 const STROKES: Record<string, string> = {
