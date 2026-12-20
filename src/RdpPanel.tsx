@@ -8,9 +8,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type RdpEvent, type RdpInputEv } from "./api";
 import { Icon } from "./Icon";
 import { ConnectLauncher, type Preset } from "./SessionUI";
+import { RESOLUTIONS } from "./RdpEditor";
 import { maskText, redactText } from "./privacy";
 import { SC, scancodeFor } from "./rdpKeys";
-import type { Folder, RdpProfile, SshProfile, VncProfile } from "./types";
+import { VNC_QUALITIES, type Folder, type RdpProfile, type SshProfile, type VncProfile } from "./types";
 
 type Phase = "idle" | "connecting" | "connected" | "closed";
 
@@ -93,6 +94,19 @@ const BACKEND = {
   },
 };
 
+/** Where the remote picture is drawn inside the canvas element. In fit mode the
+ *  canvas fills the pane with object-fit: contain, so a desktop whose shape
+ *  differs from the pane's (a fixed resolution) is letterboxed: map pointers
+ *  against the picture, not the whole element. */
+function imageRect(c: HTMLCanvasElement, f: { w: number; h: number }) {
+  const r = c.getBoundingClientRect();
+  if (!r.width || !r.height || !f.w || !f.h) return r;
+  const s = Math.min(r.width / f.w, r.height / f.h);
+  const w = f.w * s;
+  const h = f.h * s;
+  return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
+}
+
 export function RdpPanel({
   proto = "rdp",
   paneId,
@@ -104,6 +118,7 @@ export function RdpPanel({
   dcSignal,
   onSession,
   onEdit,
+  onProfileSaved,
 }: {
   /** "vnc": the same pane drives a VNC session (profiles are VncProfile). */
   proto?: "rdp" | "vnc";
@@ -116,6 +131,8 @@ export function RdpPanel({
   dcSignal?: number;
   onSession?: (label: string) => void;
   onEdit?: (p: RdpProfile) => void;
+  /** A setting changed from the pane's toolbar was saved (refresh the store). */
+  onProfileSaved?: (p: RdpProfile) => void;
 }) {
   const vnc = proto === "vnc";
   const P = BACKEND[proto];
@@ -159,6 +176,44 @@ export function RdpPanel({
   });
   const [kbOpen, setKbOpen] = useState(false);
   const [fkeys, setFkeys] = useState(false);
+  /** Where a toolbar menu opens: the toolbar scrolls sideways (overflow-x), which
+   *  clips anything hanging below it, so menus are fixed-positioned under their button. */
+  const [menuAt, setMenuAt] = useState<{ top: number; right: number }>({ top: 0, right: 0 });
+  const placeMenu = (e: { currentTarget: HTMLElement }) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    setMenuAt({ top: r.bottom + 4, right: Math.max(4, window.innerWidth - r.right) });
+  };
+  const [displayOpen, setDisplayOpen] = useState(false);
+  // Local volume for remote sound (0–100), kept per connection on this device.
+  const volumeKey = `balaudeck.rdpVolume.${saved?.id ?? "adhoc"}`;
+  const [volume, setVolumeState] = useState(() => {
+    const v = Number(localStorage.getItem(volumeKey));
+    return localStorage.getItem(volumeKey) !== null && Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 100;
+  });
+  const volumeRef = useRef(volume);
+  const setVolume = (v: number) => {
+    volumeRef.current = v;
+    setVolumeState(v);
+    localStorage.setItem(volumeKey, String(v));
+    if (!vnc) api.rdpAudioVolume(sid, v).catch(() => {});
+  };
+  const displayRef = useRef<HTMLDivElement>(null);
+  // The display menu holds a <select>, whose native list opens outside the
+  // menu: close on a click elsewhere or Esc, not on mouse-leave (which fired
+  // as soon as the list opened and took the menu, and the choice, away).
+  useEffect(() => {
+    if (!displayOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (!displayRef.current?.contains(e.target as Node)) setDisplayOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setDisplayOpen(false);
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [displayOpen]);
   const [cursorUrl, setCursorUrl] = useState<{ url: string; hx: number; hy: number } | null>(null);
   const [cursorHidden, setCursorHidden] = useState(false);
   const [vCursor, setVCursor] = useState<{ x: number; y: number }>({ x: 100, y: 100 });
@@ -368,10 +423,12 @@ export function RdpPanel({
 
   // ---- connect / disconnect ---------------------------------------------------------
   const connect = useCallback(
-    async (extra?: { password?: string; gatewayPassword?: string; user?: string }) => {
+    async (extra?: { password?: string; gatewayPassword?: string; user?: string }, override?: RdpProfile) => {
       const stage = stageRef.current;
       if (!stage) return;
-      const target = saved ?? (adhoc.host.trim() ? adhoc : null);
+      // `override`: the saved profile with a toolbar change applied, before the
+      // store (and so `saved`) has caught up.
+      const target = override ?? saved ?? (adhoc.host.trim() ? adhoc : null);
       if (!target) {
         setError("Choose a saved connection or enter a host.");
         return;
@@ -388,13 +445,14 @@ export function RdpPanel({
       setZoom({ s: 1, x: 0, y: 0 });
       const req = {
         session_id: sid,
-        profile_id: saved ? saved.id : null,
-        adhoc: saved ? null : { ...target, user: extra?.user ?? target.user },
-        password: extra?.password ?? (saved ? undefined : adhocPass) ?? null,
+        profile_id: target.id && (override || saved) ? target.id : null,
+        adhoc: override || saved ? null : { ...target, user: extra?.user ?? target.user },
+        password: extra?.password ?? (override || saved ? undefined : adhocPass) ?? null,
         gateway_password: extra?.gatewayPassword ?? null,
         width: w,
         height: h,
         scale,
+        audio_volume: volumeRef.current,
       };
       lastReq.current = { password: req.password ?? undefined, gatewayPassword: req.gateway_password ?? undefined };
       try {
@@ -423,6 +481,28 @@ export function RdpPanel({
       }
     },
     [saved, adhoc, adhocPass, sid, onFrame, onEvent, vnc],
+  );
+
+  /** Toolbar display/sound change: save it to the profile, then reconnect so it
+   *  applies (the backend replaces this pane's session). The remote session
+   *  itself keeps running, as with Disconnect. */
+  const applyDisplay = useCallback(
+    async (change: Partial<RdpProfile>) => {
+      setDisplayOpen(false);
+      if (!saved) return;
+      const next = { ...saved, ...change };
+      try {
+        const stored = vnc
+          ? ((await api.vncProfileSave(next as unknown as VncProfile, null)) as unknown as RdpProfile)
+          : await api.rdpProfileSave(next, null, null);
+        onProfileSaved?.(stored);
+        setNotice("Reconnecting with the new settings…");
+        await connect(lastReq.current ?? undefined, stored);
+      } catch (e) {
+        setError(String(e instanceof Error ? e.message : e));
+      }
+    },
+    [saved, vnc, connect, onProfileSaved],
   );
 
   const disconnect = useCallback(() => {
@@ -506,8 +586,11 @@ export function RdpPanel({
     const c = canvasRef.current;
     const f = fbRef.current;
     if (!c || !f) return null;
-    const r = c.getBoundingClientRect();
-    return { x: ((clientX - r.left) / r.width) * f.w, y: ((clientY - r.top) / r.height) * f.h };
+    const r = imageRect(c, f);
+    return {
+      x: Math.min(f.w - 1, Math.max(0, ((clientX - r.left) / r.width) * f.w)),
+      y: Math.min(f.h - 1, Math.max(0, ((clientY - r.top) / r.height) * f.h)),
+    };
   }, []);
 
   // ---- keyboard ------------------------------------------------------------------------
@@ -610,7 +693,7 @@ export function RdpPanel({
     const c = canvasRef.current;
     const f = fbRef.current;
     if (!c || !f) return 1;
-    return f.w / c.getBoundingClientRect().width;
+    return f.w / imageRect(c, f).width;
   }, []);
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -928,7 +1011,7 @@ export function RdpPanel({
     const c = canvasRef.current;
     const st = stageRef.current;
     if (!c || !fb || !st) return null;
-    const r = c.getBoundingClientRect();
+    const r = imageRect(c, fb);
     const s = st.getBoundingClientRect();
     return { left: r.left - s.left + (vCursor.x / fb.w) * r.width, top: r.top - s.top + (vCursor.y / fb.h) * r.height };
   })();
@@ -971,15 +1054,94 @@ export function RdpPanel({
               {vnc ? "Super" : "Win"}
             </button>
           )}
+          {saved && (
+            <div className="rdp-fkeys" ref={displayRef}>
+              <button
+                className={"ghost sm" + (displayOpen ? " active" : "")}
+                onClick={(e) => {
+                  placeMenu(e);
+                  setDisplayOpen((v) => !v);
+                }}
+                title={vnc ? "Picture quality (reconnects to apply)" : "Resolution & sound (reconnects to apply)"}
+              >
+                <Icon name="monitor" size={15} />
+              </button>
+              {displayOpen && (
+                <div className="rdp-display-menu" style={menuAt}>
+                  {vnc ? (
+                    <>
+                      <label>
+                        Picture quality
+                        <select
+                          value={(saved as unknown as VncProfile).quality || "medium"}
+                          onChange={(e) => applyDisplay({ quality: e.target.value === "medium" ? null : e.target.value } as Partial<RdpProfile>)}
+                        >
+                          {VNC_QUALITIES.map(([v, l]) => (
+                            <option key={v} value={v}>
+                              {l}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <small>Saved to this connection; the session reconnects to apply it.</small>
+                    </>
+                  ) : (
+                    <>
+                      <label>
+                        Resolution
+                        <select
+                          value={saved.resolution || "fit"}
+                          onChange={(e) => applyDisplay({ resolution: e.target.value === "fit" ? null : e.target.value })}
+                        >
+                          {RESOLUTIONS.map((r) => (
+                            <option key={r} value={r}>
+                              {r === "fit" ? "Fit the window" : r.replace("x", " × ")}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      {/* No RDP audio on Android: the native backend needs API 26+ (see rdp_audio.rs). */}
+                      {!/Android/i.test(navigator.userAgent) && (
+                        <label className="check-row">
+                          <input type="checkbox" checked={!!saved.audio} onChange={(e) => applyDisplay({ audio: e.target.checked })} />
+                          <span>Play the remote sound here</span>
+                        </label>
+                      )}
+                      {saved.audio && !/Android/i.test(navigator.userAgent) && (
+                        <label>
+                          <span className="rdp-volume-head">
+                            Volume
+                            <button className="ghost sm" onClick={() => setVolume(volume === 0 ? 100 : 0)} title={volume === 0 ? "Unmute" : "Mute"}>
+                              {volume === 0 ? "Unmute" : "Mute"}
+                            </button>
+                            <span>{volume}%</span>
+                          </span>
+                          <input type="range" min={0} max={100} step={5} value={volume} onChange={(e) => setVolume(+e.target.value)} />
+                        </label>
+                      )}
+                      <small>Resolution and sound on/off are saved to this connection and reconnect the session; volume applies at once.</small>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           <button className="ghost sm" onClick={() => chord([SC.ctrl, SC.alt, SC.del])} title="Send Ctrl+Alt+Del">
             Ctrl+Alt+Del
           </button>
           <div className="rdp-fkeys">
-            <button className={"ghost sm" + (fkeys ? " active" : "")} onClick={() => setFkeys((v) => !v)} title="Function & navigation keys">
+            <button
+              className={"ghost sm" + (fkeys ? " active" : "")}
+              onClick={(e) => {
+                placeMenu(e);
+                setFkeys((v) => !v);
+              }}
+              title="Function & navigation keys"
+            >
               F…
             </button>
             {fkeys && (
-              <div className="rdp-fkeys-menu" onMouseLeave={() => setFkeys(false)}>
+              <div className="rdp-fkeys-menu" style={menuAt} onMouseLeave={() => setFkeys(false)}>
                 {Array.from({ length: 12 }, (_, i) => (
                   <button key={i} className="ghost sm" onClick={() => withSticky([{ t: "key", code: SC.f(i + 1), down: true }, { t: "key", code: SC.f(i + 1), down: false }])}>
                     F{i + 1}

@@ -56,6 +56,8 @@ struct Session {
     ack: Arc<Notify>,
     clip: Arc<ClipShared>,
     tunnel_id: Option<String>,
+    /// Local playback level for remote sound, 0–100 % (see rdp_audio.rs).
+    audio_level: Arc<std::sync::atomic::AtomicU32>,
 }
 
 #[derive(Default)]
@@ -95,6 +97,9 @@ pub struct RdpConnectRequest {
     /// Remote desktop size in pixels, already clamped by the pane.
     pub width: u16,
     pub height: u16,
+    /// Local volume for remote sound, 0–100 % (default 100).
+    #[serde(default)]
+    pub audio_volume: Option<u32>,
     /// Remote desktop scale in percent (100 = 96 DPI).
     #[serde(default)]
     pub scale: Option<u32>,
@@ -387,9 +392,10 @@ pub async fn rdp_connect(
     #[cfg(target_os = "android")]
     let audio_on = false;
     builder = builder.with_rdpdr(audio_on);
+    let audio_level = Arc::new(std::sync::atomic::AtomicU32::new(req.audio_volume.unwrap_or(100).min(100)));
     #[cfg(not(target_os = "android"))]
     if audio_on {
-        builder = crate::rdp_audio::attach(builder, events.clone());
+        builder = crate::rdp_audio::attach(builder, events.clone(), audio_level.clone());
     }
 
     for field in builder.missing() {
@@ -422,6 +428,7 @@ pub async fn rdp_connect(
         ack: ack.clone(),
         clip,
         tunnel_id: tunnel_id.clone(),
+        audio_level,
     });
     state.sessions.lock().unwrap().insert(req.session_id.clone(), session.clone());
 
@@ -915,6 +922,15 @@ pub async fn rdp_resize(state: State<'_, RdpState>, session_id: String, width: u
         scale_factor: scale.unwrap_or(100).clamp(100, 500),
         physical_size: None,
     });
+    Ok(())
+}
+
+/// Local volume for this pane's remote sound, 0–100 %. Applies at once, on top
+/// of the level the remote session sets.
+#[tauri::command]
+pub fn rdp_audio_volume(state: State<'_, RdpState>, session_id: String, percent: u32) -> Result<(), String> {
+    let s = state.get(&session_id)?;
+    s.audio_level.store(percent.min(100), std::sync::atomic::Ordering::Relaxed);
     Ok(())
 }
 

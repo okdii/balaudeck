@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Icon } from "./Icon";
-import { cleanTags, folderTree, type Folder, type SshProfile, type VncProfile } from "./types";
+import { cleanTags, folderTree, VNC_QUALITIES, type Folder, type SshProfile, type VncProfile } from "./types";
 
 export function VncEditor({
   initial,
@@ -57,6 +57,7 @@ export function VncEditor({
         host: p.host.trim(),
         user: p.user.trim(),
         resolution: p.resolution === "fit" ? "fit" : null,
+        quality: p.quality && p.quality !== "medium" ? p.quality : null,
         tags,
       };
       const saved = await api.vncProfileSave(clean, clearPass ? "" : password || null);
@@ -192,6 +193,16 @@ export function VncEditor({
             <select value={p.resolution === "fit" ? "fit" : "server"} onChange={(e) => set("resolution", e.target.value)}>
               <option value="server">Keep the server's screen size (scaled to the window)</option>
               <option value="fit">Ask the server to fit the window (TigerVNC and similar)</option>
+            </select>
+          </label>
+          <label>
+            Picture quality
+            <select value={p.quality || "medium"} onChange={(e) => set("quality", e.target.value)}>
+              {VNC_QUALITIES.map(([v, l]) => (
+                <option key={v} value={v}>
+                  {l}
+                </option>
+              ))}
             </select>
           </label>
           <label className="check-row">

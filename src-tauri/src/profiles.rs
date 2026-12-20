@@ -318,6 +318,10 @@ pub struct VncProfile {
     /// Watch only: no keyboard or mouse input is sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_only: Option<bool>,
+    /// Picture quality: "low", "medium" (default), "high" (JPEG at those
+    /// levels for photos and video) or "lossless" (no JPEG).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
     /// Leave other viewers connected (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<bool>,

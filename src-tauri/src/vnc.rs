@@ -355,6 +355,14 @@ pub async fn vnc_connect(
             .add_encoding(VncEncoding::DesktopSizePseudo)
             .add_encoding(VncEncoding::ExtendedDesktopSizePseudo)
             .add_encoding(VncEncoding::LastRectPseudo);
+        // Tight JPEG for photo-like areas (video, wallpapers): without a
+        // quality level the server sends them as lossless zlib, several times
+        // the data. "lossless" keeps that.
+        let (jpeg, zlib) = quality_levels(profile.quality.as_deref());
+        if let Some(q) = jpeg {
+            connector = connector.add_encoding(VncEncoding::quality_level(q));
+        }
+        connector = connector.add_encoding(VncEncoding::compress_level(zlib));
         if let Some(pw) = &password {
             connector = connector.set_auth_method(std::future::ready(Ok(pw.clone())));
             if !user.is_empty() {
@@ -412,8 +420,18 @@ fn rgba_to_rgb32(data: &[u8]) -> Vec<u32> {
     data.chunks_exact(4).map(|p| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect()
 }
 
-/// A Tight JPEG rectangle to 0x00RRGGBB pixels. We never ask for JPEG (no
-/// quality level is sent) but a server may use it anyway; a bad one is skipped.
+/// Tight JPEG quality (None = no JPEG) and zlib level for a profile's quality.
+fn quality_levels(quality: Option<&str>) -> (Option<u8>, u8) {
+    match quality.unwrap_or("medium") {
+        "low" => (Some(3), 9),
+        "high" => (Some(8), 4),
+        "lossless" => (None, 6),
+        _ => (Some(6), 6),
+    }
+}
+
+/// A Tight JPEG rectangle to 0x00RRGGBB pixels (sent when we ask for a quality
+/// level, see `quality_levels`); a bad one is skipped.
 fn jpeg_to_rgb32(data: &[u8]) -> Option<Vec<u32>> {
     use zune_jpeg::zune_core::{colorspace::ColorSpace, options::DecoderOptions};
     let opts = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
@@ -513,8 +531,7 @@ async fn pump(
                         reason = Some(e);
                         break 'outer;
                     }
-                    // JPEG (Tight) is only sent to clients that ask for a JPEG
-                    // quality level, which we don't; Bell / pixel format: nothing to do.
+                    // Bell / pixel format: nothing to do.
                     _ => {}
                 },
                 Ok(None) => {
@@ -580,7 +597,11 @@ async fn pump(
                 }
             }
             _ = session.stop.notified() => break,
-            _ = tokio::time::sleep(POLL) => {}
+            // While pixels are arriving, come straight back: vnc-rs hands
+            // decoded rects over a 2-slot channel, so sleeping POLL between
+            // drains capped a busy screen at ~2 rects per 4 ms (video lagged).
+            _ = tokio::task::yield_now(), if got_pixels => {}
+            _ = tokio::time::sleep(POLL), if !got_pixels => {}
         }
         if session.stopped.load(Ordering::SeqCst) {
             break;

@@ -15,6 +15,8 @@
 //! audio arriving but not heard (device side).
 
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ironrdp_client::config::ConfigBuilder;
@@ -25,14 +27,17 @@ use serde_json::json;
 use tauri::ipc::Channel;
 
 /// Add the RDPSND channel to a connection being configured.
-pub fn attach(builder: ConfigBuilder, events: Channel<serde_json::Value>) -> ConfigBuilder {
+///
+/// `level` is the local volume (0–100 %), changed from the pane while the
+/// session runs; it scales whatever level the remote session sets.
+pub fn attach(builder: ConfigBuilder, events: Channel<serde_json::Value>, level: Arc<AtomicU32>) -> ConfigBuilder {
     #[cfg(target_os = "ios")]
     ios_session(&events);
     send(&events, "waiting", "Audio on: waiting for the server to start sound".into());
     builder.with_static_channel(move |_ps| {
         let origin = Instant::now();
         Some(
-            ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(Probe::new(events.clone())))
+            ironrdp_rdpsnd::client::Rdpsnd::new(Box::new(Probe::new(events.clone(), level.clone())))
                 // Wave Confirm timing: how long each block was held before playing.
                 .with_clock(Box::new(move || origin.elapsed())),
         )
@@ -82,6 +87,11 @@ struct Probe {
     bytes: u64,
     playing: Option<AudioFormat>,
     last_report: Instant,
+    /// Local volume (0–100 %) and the value last applied to the backend.
+    level: Arc<AtomicU32>,
+    applied_level: u32,
+    /// Last level the remote session asked for (full until it says otherwise).
+    server_volume: (u16, u16),
 }
 
 impl std::fmt::Debug for Probe {
@@ -91,15 +101,32 @@ impl std::fmt::Debug for Probe {
 }
 
 impl Probe {
-    fn new(events: Channel<serde_json::Value>) -> Self {
-        Self {
+    fn new(events: Channel<serde_json::Value>, level: Arc<AtomicU32>) -> Self {
+        let mut probe = Self {
             inner: RdpsndBackend::new(),
             events,
             waves: 0,
             bytes: 0,
             playing: None,
             last_report: Instant::now(),
-        }
+            level,
+            applied_level: 100,
+            server_volume: (0xFFFF, 0xFFFF),
+        };
+        probe.apply_level();
+        probe
+    }
+
+    /// Pass the remote level, scaled by the local one, to the backend (which
+    /// applies it to the samples, or to the audio session on Windows).
+    fn apply_level(&mut self) {
+        let pct = self.level.load(Ordering::Relaxed).min(100);
+        self.applied_level = pct;
+        let scale = |v: u16| u16::try_from(u32::from(v) * pct / 100).unwrap_or(u16::MAX);
+        self.inner.set_volume(VolumePdu {
+            volume_left: scale(self.server_volume.0),
+            volume_right: scale(self.server_volume.1),
+        });
     }
 }
 
@@ -137,6 +164,9 @@ impl RdpsndClientHandler for Probe {
     }
 
     fn wave(&mut self, format: &AudioFormat, ts: u32, data: Cow<'_, [u8]>) {
+        if self.level.load(Ordering::Relaxed) != self.applied_level {
+            self.apply_level();
+        }
         self.waves += 1;
         self.bytes += data.len() as u64;
         if self.playing.as_ref() != Some(format) {
@@ -168,7 +198,8 @@ impl RdpsndClientHandler for Probe {
         if volume.volume_left == 0 && volume.volume_right == 0 {
             send(&self.events, "muted", "The remote session set its volume to 0".into());
         }
-        self.inner.set_volume(volume);
+        self.server_volume = (volume.volume_left, volume.volume_right);
+        self.apply_level();
     }
 
     fn set_pitch(&mut self, pitch: PitchPdu) {

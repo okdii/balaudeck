@@ -48,6 +48,8 @@ export type RdpConnectRequest = {
   width: number;
   height: number;
   scale?: number | null;
+  /** Local volume for remote sound, 0–100 (default 100). */
+  audio_volume?: number | null;
 };
 
 /** What a VNC pane asks `vnc_connect` for. */
@@ -277,6 +279,7 @@ export const api = {
   rdpResize: (sessionId: string, width: number, height: number, scale?: number | null) =>
     invoke<void>("rdp_resize", { sessionId, width, height, scale: scale ?? null }),
   rdpDisconnect: (sessionId: string) => invoke<void>("rdp_disconnect", { sessionId }),
+  rdpAudioVolume: (sessionId: string, percent: number) => invoke<void>("rdp_audio_volume", { sessionId, percent }),
   /** Offer text to the remote clipboard: `text`, or the system clipboard when omitted. */
   rdpClipboardPush: (sessionId: string, text?: string | null) =>
     invoke<boolean>("rdp_clipboard_push", { sessionId, text: text ?? null }),

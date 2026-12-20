@@ -292,6 +292,7 @@ pub fn run() {
             rdp::rdp_frame_ack,
             rdp::rdp_resize,
             rdp::rdp_disconnect,
+            rdp::rdp_audio_volume,
             rdp::rdp_clipboard_push,
             rdp::rdp_trust_cert,
             rdp::rdp_known_certs,

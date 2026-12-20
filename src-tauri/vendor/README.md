@@ -14,3 +14,17 @@ use-after-free in the prepared-statement column cache, blackbeam/mysql_async#406
 
 Drop this copy and the `[patch.crates-io]` entry in `src-tauri/Cargo.toml`
 once a released mysql_async has both fixes.
+
+## vnc-rs 0.6.1
+
+Copied from crates.io and patched (search for "BalauDeck patch"):
+
+- `src/config.rs`: Tight JPEG quality-level and compression-level
+  pseudo-encodings (`VncEncoding::quality_level` / `compress_level`). Without
+  a quality level a server never sends JPEG, so video and photos travel as
+  lossless zlib — several times the data.
+- `src/client/connection.rs`: the decoder's output channel holds 64 events, not
+  2, so the decoder doesn't stall on every hand-over to the client.
+
+Drop this copy and its `[patch.crates-io]` entry once a released vnc-rs offers
+both.

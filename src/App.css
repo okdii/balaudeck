@@ -11921,10 +11921,9 @@ button.primary.small {
   position: relative;
 }
 .rdp-fkeys-menu {
-  position: absolute;
-  top: 30px;
-  right: 0;
-  z-index: 20;
+  /* Fixed: the toolbar's overflow-x would clip it; top/right set from the button. */
+  position: fixed;
+  z-index: 1000;
   display: grid;
   grid-template-columns: repeat(4, auto);
   gap: 4px;
@@ -11933,6 +11932,45 @@ button.primary.small {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm, 6px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+}
+.rdp-display-menu {
+  /* Fixed: the toolbar's overflow-x would clip it; top/right set from the button. */
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 230px;
+  padding: 10px;
+  background: var(--card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm, 6px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+}
+.rdp-display-menu label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rdp-display-menu label.check-row {
+  flex-direction: row;
+  align-items: center;
+}
+.rdp-volume-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rdp-volume-head span {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+.rdp-display-menu input[type="range"] {
+  width: 100%;
+}
+.rdp-display-menu small {
+  color: var(--muted, inherit);
+  opacity: 0.8;
 }
 .rdp-stage {
   position: relative;

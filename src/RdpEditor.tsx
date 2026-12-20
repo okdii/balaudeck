@@ -8,7 +8,7 @@ import { api } from "./api";
 import { Icon } from "./Icon";
 import { cleanTags, folderTree, type Folder, type RdpProfile, type SshProfile } from "./types";
 
-const RESOLUTIONS = ["fit", "1280x720", "1366x768", "1600x900", "1920x1080", "2560x1440", "3840x2160"];
+export const RESOLUTIONS = ["fit", "1280x720", "1366x768", "1600x900", "1920x1080", "2560x1440", "3840x2160"];
 
 export function RdpEditor({
   initial,
