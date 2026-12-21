@@ -433,6 +433,24 @@ export class LiveSim {
     this.push(t, { gen: this.request(client.id), tr, at: client.id });
   }
 
+  /** Can `from` get to an app server without going back through `seen`? */
+  private reaches(from: string, seen: Set<string>, onlyUp: boolean): boolean {
+    const visited = new Set(seen).add(from);
+    const q = [from];
+    while (q.length) {
+      const c = q.pop()!;
+      const n = this.node(c);
+      if (!n || (onlyUp && !n.up)) continue;
+      if (n.role === "app") return true;
+      for (const e of this.nbrs(c)) {
+        if (visited.has(e.to) || !FRONT.includes(this.node(e.to)?.role ?? "db")) continue;
+        visited.add(e.to);
+        q.push(e.to);
+      }
+    }
+    return false;
+  }
+
   private pick(cur: string, seen: Set<string>): string | null {
     const cand = this.nbrs(cur)
       .map((e) => e.to)
@@ -443,11 +461,13 @@ export class LiveSim {
     const d = up.length ? this.dUp : this.dAll;
     const best = Math.min(...pool.map((id) => d.get(id)!));
     // A load balancer spreads over every neighbour that leads on towards an
-    // app server (closer than itself), never sideways into a node whose only
-    // way back is through the balancer (monitoring, logging…): that was a
-    // dead end, counted as a failure with every node up.
+    // app server: the closer ones, plus any it has an arrow to that gets there
+    // by its own route, however long (DNS → server, DNS → K8s Service → pod).
+    // Never sideways into a node whose only way back is through the balancer
+    // (monitoring, logging…): that is a dead end, not a failure.
     const here = d.get(cur);
-    const onward = here === undefined ? pool : pool.filter((id) => d.get(id)! < here);
+    const fwd = new Set(this.nbrs(cur).filter((e) => e.forward).map((e) => e.to));
+    const onward = here === undefined ? pool : pool.filter((id) => d.get(id)! < here || (fwd.has(id) && this.reaches(id, seen, up.length > 0)));
     const ties = this.node(cur)?.role === "lb" ? (onward.length ? onward : pool) : pool.filter((id) => d.get(id) === best);
     const i = this.rr.get(cur) ?? 0;
     this.rr.set(cur, i + 1);
