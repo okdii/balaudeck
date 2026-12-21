@@ -8,6 +8,7 @@
 import type { DrawElement, LinearElement } from "./types";
 import { isoOf, type IsoKind } from "./iso";
 import { k8sOf, podServing } from "./k8s";
+import { elementBounds } from "./geometry";
 
 export type SimRole = "client" | "dns" | "cdn" | "lb" | "app" | "cache" | "db" | "proxy" | "store" | "queue" | "worker" | "pass" | "k8snode" | "cp" | "search" | "ws" | "broker" | "cron" | "auth" | "ext" | "ai" | "monitor" | "bi";
 
@@ -160,6 +161,29 @@ export function roleOf(el: DrawElement): SimRole | null {
   return iso ? KIND_ROLE[iso.kind] : null;
 }
 
+/**
+ * What stands inside a box that is Down (a worker node drawn as a rectangle
+ * with its pods and services in it) is down with it: element id → box id.
+ * Pods run by a Service follow the node they are scheduled on instead.
+ */
+export function insideDown(els: readonly DrawElement[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const boxes = els.filter((e) => !e.isDeleted && ["rectangle", "ellipse", "diamond", "frame"].includes(e.type) && simCfgOf(e).up === false && roleOf(e));
+  if (!boxes.length) return out;
+  for (const box of boxes) {
+    const b = elementBounds(box);
+    const area = (b[2] - b[0]) * (b[3] - b[1]);
+    for (const e of els) {
+      if (e === box || e.isDeleted || out.has(e.id) || e.type === "arrow" || e.type === "line" || k8sOf(e)?.role === "pod") continue;
+      const [x0, y0, x1, y1] = elementBounds(e);
+      const x = (x0 + x1) / 2,
+        y = (y0 + y1) / 2;
+      if (x > b[0] && x < b[2] && y > b[1] && y < b[3] && (x1 - x0) * (y1 - y0) < area) out.set(e.id, box.id);
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------- graph
 
 export interface SimNode {
@@ -169,6 +193,8 @@ export interface SimNode {
   ms: number;
   cap: number;
   up: boolean;
+  /** Down because the box it stands in is: that box. */
+  inside?: string;
   /** Databases: known primary / replica (undefined = nothing in the drawing says). */
   db?: DbRole;
   /** DB proxies: percent of reads sent to replicas. */
@@ -198,6 +224,7 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
   const owner = new Map<string, string>(); // any element id → its node id
   const texts = live.filter((e) => e.type === "text");
   const byId = new Map(live.map((e) => [e.id, e]));
+  const boxed = insideDown(live);
   for (const el of live) {
     const role = roleOf(el);
     if (!role) continue;
@@ -207,7 +234,8 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
       (texts.find((t) => t.type === "text" && (t.containerId === el.id || (gid && t.groupIds.includes(gid)))) as { text?: string } | undefined)?.text?.trim() ||
       SIM_ROLES.find((r) => r.role === role)!.label;
     const defCap = role === "app" ? s.workers : role === "db" ? s.dbConns : role === "worker" ? 2 : role === "ai" ? 4 : Infinity;
-    const up = cfg.up !== false && podServing(el, (id) => byId.get(id));
+    const inside = boxed.get(el.id);
+    const up = cfg.up !== false && !inside && podServing(el, (id) => byId.get(id));
     nodes.set(el.id, {
       id: el.id,
       role,
@@ -215,6 +243,7 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
       ms: cfg.ms ?? DEFAULT_MS[role],
       cap: cfg.cap ?? defCap,
       up,
+      ...(inside ? { inside } : {}),
       share: cfg.share ?? SHARE[role] ?? 100,
       fail: cfg.fail ?? FLAKY[role] ?? 0,
       every: Math.max(20, cfg.every ?? TIMED[role] ?? 200),
@@ -380,6 +409,8 @@ interface Proc {
   at: string;
   /** The last hop ended here, at a VPN or firewall that is down, not where it was going. */
   stuck?: string;
+  /** Nodes where it occupies a worker or connection. */
+  held?: string[];
 }
 /** A connection to another node, directly or through VPNs and firewalls (`via`). */
 interface Link {
@@ -467,6 +498,7 @@ export class LiveSim {
 
   /** New drawing state / settings: applies from now on. */
   setGraph(g: SimGraph, s: SimSettings) {
+    const fell = new Set([...g.nodes.values()].filter((n) => !n.up && this.g.nodes.get(n.id)?.up).map((n) => n.id));
     this.g = g;
     this.s = s;
     this.linked.clear();
@@ -500,6 +532,7 @@ export class LiveSim {
     );
     if (!this.problems.length && !this.starts.length)
       this.problems.push("The client is not connected to an app server. Bind arrows between the icons (drag an arrow from one icon onto another).");
+    if (fell.size) this.drop(fell);
     // Capacity may have grown: let waiting requests in.
     for (const [id, p] of this.pools) this.drain(id, p, this.now);
   }
@@ -1171,10 +1204,47 @@ export class LiveSim {
       const nx = p.queue.shift()!;
       p.busy++;
       p.peak = Math.max(p.peak, p.busy);
+      (nx.held ??= []).push(id);
       const w = nx.tr.segs[nx.tr.segs.length - 1];
       if (w && w.k === "at" && w.wait) w.t1 = t;
       this.push(t, nx);
     }
+  }
+
+  /** Nodes that just went down take the requests they were working on with them. */
+  private drop(fell: Set<string>) {
+    const lost = (p: Proc) => {
+      const last = p.tr.segs[p.tr.segs.length - 1];
+      // Waiting in line there: told so when its turn comes.
+      return p.held?.find((id) => fell.has(id)) ?? (fell.has(p.at) && last?.k === "at" && !last.wait ? p.at : undefined);
+    };
+    const gone: [Proc, string][] = [];
+    const stays = (p: Proc) => {
+      const at = lost(p);
+      if (at) gone.push([p, at]);
+      return !at;
+    };
+    // Sorted by time is a valid heap.
+    this.heap = this.heap.filter((h) => stays(h.p)).sort((a, b) => a.t - b.t || a.seq - b.seq);
+    for (const pl of this.pools.values()) pl.queue = pl.queue.filter(stays);
+    for (const [p, at] of gone) {
+      for (const id of p.held ?? []) this.pool(id).busy = Math.max(0, this.pool(id).busy - 1);
+      p.held = [];
+      for (const seg of p.tr.segs) seg.t1 = Math.min(seg.t1, Math.max(seg.t0, this.now));
+      p.tr.outcome = "fail";
+      p.tr.failedAt = at;
+      p.tr.error = `${this.L(at)} went down while working on the request.`;
+      this.finish(p, this.now);
+    }
+  }
+
+  private finish(p: Proc, t: number) {
+    p.tr.end = t;
+    if (!p.tr.outcome) p.tr.outcome = "db";
+    if (p.tr.job) return;
+    if (p.tr.outcome === "fail") this.failed++;
+    else this.ok++;
+    this.done.push(p.tr);
   }
 
   private hopMs(a: string, b: string) {
@@ -1186,13 +1256,7 @@ export class LiveSim {
       this.stuck = p.stuck ?? null;
       const r = p.gen.next();
       if (r.done) {
-        p.tr.end = t;
-        if (!p.tr.outcome) p.tr.outcome = "db";
-        if (!p.tr.job) {
-          if (p.tr.outcome === "fail") this.failed++;
-          else this.ok++;
-          this.done.push(p.tr);
-        }
+        this.finish(p, t);
         return;
       }
       const a = r.value;
@@ -1226,6 +1290,7 @@ export class LiveSim {
           if (pl.busy < this.cap(p.at)) {
             pl.busy++;
             pl.peak = Math.max(pl.peak, pl.busy);
+            (p.held ??= []).push(p.at);
             break;
           }
           pl.queue.push(p);
@@ -1235,6 +1300,8 @@ export class LiveSim {
         case "rel": {
           const pl = this.pool(a.node);
           pl.busy = Math.max(0, pl.busy - 1);
+          const slot = p.held?.lastIndexOf(a.node) ?? -1;
+          if (slot >= 0) p.held!.splice(slot, 1);
           this.drain(a.node, pl, t);
           break;
         }
@@ -1329,14 +1396,14 @@ export function summarize(reqs: ReqTrace[], jobs: ReqTrace[], g: SimGraph): stri
 
 /**
  * Nodes switched off in the simulation ("Down"): the nodes (with their label
- * pills) and every arrow touching them, so the canvas can grey them out and
+ * pills), what stands inside a box that is down, and every arrow touching them, so the canvas can grey them out and
  * mark them.
  */
 export function downSets(els: readonly DrawElement[]): { nodes: Set<string>; dim: Set<string> } | null {
   const down = els.filter((e) => !e.isDeleted && simCfgOf(e).up === false && roleOf(e));
   if (!down.length) return null;
   const nodes = new Set(down.map((e) => e.id));
-  const dim = new Set(nodes);
+  const dim = new Set([...nodes, ...insideDown(els).keys()]);
   const groups = new Set(down.flatMap((e) => e.groupIds.slice(-1)));
   for (const e of els) if (e.groupIds.some((g) => groups.has(g))) dim.add(e.id);
   for (const e of els) {

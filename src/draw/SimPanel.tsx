@@ -266,12 +266,15 @@ export function SimPanel({ eng, version, onClose }: Props) {
 
       {toggles.map((n) => (
         <div key={n.id} className="draw-sim-row spread">
-          <label>{maskText(n.label)}</label>
+          <label>
+            {maskText(n.label)}
+            {n.inside && <small className="draw-sim-in">Its box is down</small>}
+          </label>
           <div className="draw-seg">
-            <button className={n.up ? "on" : ""} onClick={() => toggleNode(n.id, true)}>
+            <button className={n.up ? "on" : ""} disabled={!!n.inside} onClick={() => toggleNode(n.id, true)}>
               Up
             </button>
-            <button className={!n.up ? "on bad" : ""} onClick={() => toggleNode(n.id, false)}>
+            <button className={!n.up ? "on bad" : ""} disabled={!!n.inside} onClick={() => toggleNode(n.id, false)}>
               Down
             </button>
           </div>

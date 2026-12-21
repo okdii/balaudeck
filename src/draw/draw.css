@@ -1094,3 +1094,12 @@
   min-width: 0;
   accent-color: var(--d-accent);
 }
+.draw-sim-in {
+  display: block;
+  color: var(--d-muted);
+  font-size: 11px;
+}
+.draw-sim-row .draw-seg button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
