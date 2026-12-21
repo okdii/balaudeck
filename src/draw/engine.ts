@@ -48,6 +48,7 @@ import { isoInfo, isoNode, recolorIso, type IsoKind } from "./iso";
 import { downSets } from "./sim";
 import { bindTargetAt, glueArrowsOf, glueLinear, newBinding } from "./binding";
 import { simplify } from "./route";
+import { bowPoint } from "./binding";
 import { appName, k8sCluster, k8sOf, reconcile, type K8sStatus } from "./k8s";
 import { measureText } from "./fonts";
 import { clamp, randomId, randomInteger, rotatePoint, snapAngle, type Point } from "./util";
@@ -277,6 +278,12 @@ export class DrawEngine {
     if (!updated.size) return;
     this.els = this.els.map((e) => updated.get(e.id) ?? e);
     this.reglue(updated.keys());
+  }
+
+  /** A line whose points are edited by hand keeps its bend where it is put. */
+  private ownBend(el: DrawElement) {
+    if (!el.customData?.bow) return;
+    this.els = this.els.map((x) => (x.id === el.id ? mutate(x, { customData: { ...x.customData, bow: undefined } }) : x));
   }
 
   /** Move glued line/arrow ends after the given shapes changed. */
@@ -943,6 +950,7 @@ export class DrawEngine {
           const i = endIdx;
           if (i >= 0) {
             this.gesture = { kind: "point", id: el.id, index: i, before: this.els };
+            this.ownBend(el);
             return;
           }
           if (!el.elbowed) {
@@ -954,6 +962,7 @@ export class DrawEngine {
               const pts = [...el.points.slice(0, m + 1), [(ax + bx) / 2, (ay + by) / 2] as [number, number], ...el.points.slice(m + 1)];
               this.els = this.els.map((x) => (x.id === el.id ? mutate(el, { points: pts }) : x));
               this.gesture = { kind: "point", id: el.id, index: m + 1, before };
+              this.ownBend(el);
               return this.changed(false);
             }
           } else if (!el.angle) {
@@ -1868,7 +1877,21 @@ export class DrawEngine {
             p.elbowed = v === "elbow";
             if (e.customData?.elbowManual) p.customData = { ...e.customData, elbowManual: undefined };
             // Leaving elbow: keep just the ends (the right-angle route is meaningless now).
-            if (e.elbowed && v !== "elbow") p.points = [e.points[0], e.points[e.points.length - 1]];
+            let pts: [number, number][] = e.elbowed && v !== "elbow" ? [e.points[0], e.points[e.points.length - 1]] : e.points;
+            // A straight line made curved gets a gentle bend so the change shows;
+            // made straight again, that bend (if nobody moved it) goes away.
+            const bowed = !!e.customData?.bow && pts.length === 3;
+            if (v === "round" && pts.length === 2) pts = [pts[0], bowPoint(pts[0], pts[1]), pts[1]];
+            else if (v !== "round" && bowed) pts = [pts[0], pts[2]];
+            if (pts.length === 3 && pts !== e.points) p.customData = { ...(e.customData ?? {}), ...((p.customData as object) ?? {}), elbowManual: undefined, bow: true };
+            else if (bowed) p.customData = { ...(e.customData ?? {}), ...((p.customData as object) ?? {}), bow: undefined };
+            if (pts !== e.points) {
+              const xs = pts.map((q) => q[0]),
+                ys = pts.map((q) => q[1]);
+              p.points = pts;
+              p.width = Math.max(...xs) - Math.min(...xs);
+              p.height = Math.max(...ys) - Math.min(...ys);
+            }
           }
         } else if (k === "fontSize" || k === "fontFamily" || k === "textAlign") {
           if (e.type === "text") p[k] = v;
@@ -2509,3 +2532,4 @@ function drawFlow(ctx: CanvasRenderingContext2D, pts: Point[], o: FlowDraw) {
   }
   ctx.restore();
 }
+

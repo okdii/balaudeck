@@ -258,11 +258,14 @@ export function glueLinear(el: LinearElement, get: (id: string) => DrawElement |
       world = elbowRoute(s, e, hs, he, same);
     }
   } else {
+    // A curve given its bend automatically: glued like a straight line, then bent again.
+    const bow = n === 3 && !!el.customData?.bow;
     if (sOk) {
-      const from = n === 2 && eOk ? anchorWorld(eOk, el.endBinding!) : world[1];
+      const from = (n === 2 || bow) && eOk ? anchorWorld(eOk, el.endBinding!) : world[1];
       world[0] = gluePoint(sOk, el.startBinding!, from);
     }
-    if (eOk) world[n - 1] = gluePoint(eOk, el.endBinding!, world[n - 2]);
+    if (eOk) world[n - 1] = gluePoint(eOk, el.endBinding!, bow ? (sOk ? anchorWorld(sOk, el.startBinding!) : world[0]) : world[n - 2]);
+    if (bow) world[1] = bowPoint(world[0], world[2]);
   }
   const [cx, cy] = elementCenter(el);
   const pts = world.map(([x, y]) => {
@@ -289,4 +292,13 @@ export function glueArrowsOf(els: readonly DrawElement[], ids: Set<string>, get:
 
 export function newBinding(target: DrawElement, p: Point, zoom: number): Binding {
   return { elementId: target.id, focus: 0, gap: GAP, fixedPoint: anchorFor(target, p, zoom) };
+}
+
+/** The middle point of a gentle bend from a to b: to the left of a→b by 1/7 of the length (at most 70). */
+export function bowPoint(a: Point, b: Point): [number, number] {
+  const dx = b[0] - a[0],
+    dy = b[1] - a[1];
+  const len = Math.hypot(dx, dy) || 1;
+  const k = Math.min(len / 7, 70) / len;
+  return [(a[0] + b[0]) / 2 + dy * k, (a[1] + b[1]) / 2 - dx * k];
 }
