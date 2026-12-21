@@ -8,7 +8,7 @@ import { maskText } from "../privacy";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DrawEngine } from "./engine";
 import { DIcon } from "./icons";
-import { SimPlayer, OUTCOME_COLOR } from "./simplay";
+import { SimPlayer, OUTCOME_COLOR, requestColor, RW_COLOR } from "./simplay";
 import { buildGraph, LiveSim, percentile, restoreSim, summarize, type SimSettings } from "./sim";
 
 interface Props {
@@ -212,7 +212,7 @@ export function SimPanel({ eng, version, onClose }: Props) {
         </p>
       ) : (
         <p className="draw-sim-summary">
-          Each envelope is one request. Press Send for a batch, or Loop for steady traffic, then take a server down and watch the requests
+          Each envelope is one request: blue (R) reads, orange (W) writes, purple is background work. Press Send for a batch, or Loop for steady traffic, then take a server down and watch the requests
           go around it.
           {graph.nodes.size === 0 && " Add isometric icons (I) and connect them with arrows first."}
         </p>
@@ -238,7 +238,7 @@ export function SimPanel({ eng, version, onClose }: Props) {
       </div>
 
       <Slider label="Cache hit" value={s.cacheHit} onChange={(v) => update({ cacheHit: v })} />
-      <Slider label="Writes (DB + job)" value={s.writes} onChange={(v) => update({ writes: v })} />
+      <Slider label="Requests that write" value={s.writes} onChange={(v) => update({ writes: v })} />
       {[...graph.nodes.values()].some((n) => n.role === "cdn") && (
         <Slider label="Served at the edge" value={s.edgeHit} onChange={(v) => update({ edgeHit: v })} />
       )}
@@ -350,7 +350,8 @@ export function SimPanel({ eng, version, onClose }: Props) {
             Time per request{chart.length >= 40 ? " (last 40)" : ""}
             <span className="draw-sim-legend">
               <i style={{ background: OUTCOME_COLOR.hit }} /> cache
-              <i style={{ background: OUTCOME_COLOR.db }} /> database
+              <i style={{ background: RW_COLOR.R }} /> read
+              <i style={{ background: RW_COLOR.W }} /> write
               <i style={{ background: "#868e96" }} /> pending
               <i style={{ background: OUTCOME_COLOR.fail }} /> failed
             </span>
@@ -359,7 +360,7 @@ export function SimPanel({ eng, version, onClose }: Props) {
             {chart.map((x, i) => {
               const fin = x.end !== Infinity;
               const h = Math.max(3, ((fin ? x.end - x.start : Math.max(0, t - x.start)) / maxT) * 96);
-              const c = !fin || !x.outcome ? "#868e96" : OUTCOME_COLOR[x.outcome];
+              const c = !fin || !x.outcome ? "#868e96" : requestColor(x);
               return <rect key={x.id} x={i * 10 + 1} y={100 - h} width={8} height={h} fill={c} rx={1} />;
             })}
           </svg>

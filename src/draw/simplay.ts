@@ -9,6 +9,11 @@ import { darkCompensate } from "./iso";
 import type { LiveSim, ReqTrace, Seg } from "./sim";
 
 export const OUTCOME_COLOR = { going: "#ffd43b", hit: "#38d9a9", edge: "#38d9a9", db: "#ffa94d", fail: "#ff6b6b", job: "#b197fc" } as const;
+/** Requests that read and requests that write. */
+export const RW_COLOR = { R: "#4dabf7", W: "#ff922b" } as const;
+/** Colour of a request: red once it failed, green when a cache answered, else read or write. */
+export const requestColor = (r: ReqTrace) =>
+  r.outcome === "fail" || r.outcome === "hit" || r.outcome === "edge" ? OUTCOME_COLOR[r.outcome] : r.rw ? RW_COLOR[r.rw] : OUTCOME_COLOR.going;
 
 function along(pts: Point[], k: number): Point {
   if (pts.length < 2) return pts[0] ?? [0, 0];
@@ -159,12 +164,13 @@ export class SimPlayer {
         x += ((n % 6) - 2.5) * W * 0.55;
         y -= Math.floor(n / 6) * H * 0.9 + H * 0.6;
       }
-      const fill = r.job ? OUTCOME_COLOR.job : w.back && r.outcome ? OUTCOME_COLOR[r.outcome] : OUTCOME_COLOR.going;
+      const fill = r.job ? OUTCOME_COLOR.job : w.back ? requestColor(r) : r.rw ? RW_COLOR[r.rw] : OUTCOME_COLOR.going;
       env(x, y, fill, w.wait ? 0.75 : 1);
-      // Queries say whether they read or write (visible split at a DB proxy).
-      if (w.rw) {
+      // A letter too, for those who cannot tell the colours apart.
+      const rw = r.job ? w.rw : r.rw;
+      if (rw && !w.wait) {
         ctx.globalAlpha = 1;
-        ctx.fillStyle = col(w.rw === "W" ? "#e8590c" : "#1c7ed6");
+        ctx.fillStyle = col(rw === "W" ? "#e8590c" : "#1c7ed6");
         ctx.beginPath();
         ctx.arc(x + W / 2, y - H / 2, 7, 0, Math.PI * 2);
         ctx.fill();
@@ -172,7 +178,7 @@ export class SimPlayer {
         ctx.font = "700 10px system-ui, sans-serif";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.fillText(w.rw, x + W / 2, y - H / 2 + 0.5);
+        ctx.fillText(rw, x + W / 2, y - H / 2 + 0.5);
       }
     }
     ctx.globalAlpha = 1;

@@ -74,7 +74,7 @@ export interface SimSettings {
   cacheHit: number;
   /** CDN hit rate (static content served at the edge), percent. */
   edgeHit: number;
-  /** Share of requests that write (DB insert + background job), percent. */
+  /** Share of requests that write (DB insert + background job) instead of reading, percent. */
   writes: number;
   workers: number;
   dbConns: number;
@@ -176,7 +176,7 @@ export interface SimNode {
   share: number;
   fail: number;
   every: number;
-  /** Sign-in drawn between the client and the app: traffic passes through it. */
+  /** Sign-in drawn between the client and the app, or a Kubernetes worker node traffic is sent to: it passes through. */
   inline?: boolean;
 }
 
@@ -285,6 +285,25 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
       for (const v of tunnels) adj.get(pod.id)!.push({ to: v.to, arrow: "", forward: true });
     }
   }
+  // Traffic sent to a worker node (load balancer → nodes, a NodePort): any node
+  // takes it and hands it to the Ingress, or to the Services when there is
+  // none, whichever node the pods run on.
+  const ofKind = (test: (e: DrawElement) => boolean) => live.filter((e) => nodes.has(e.id) && test(e)).map((e) => e.id);
+  const ingresses = ofKind((e) => isoOf(e)?.kind === "ingress");
+  const entry = ingresses.length ? ingresses : ofKind((e) => k8sOf(e)?.role === "svc");
+  for (const n of nodes.values()) {
+    if (n.role !== "k8snode") continue;
+    const es = adj.get(n.id)!;
+    if (!es.some((e) => !e.forward && FRONT.includes(nodes.get(e.to)!.role))) continue;
+    // Arrows drawn on from the node win over the implied ones.
+    const onward = es.some((e) => e.forward && FRONT.includes(nodes.get(e.to)!.role) && nodes.get(e.to)!.role !== "client");
+    if (!onward)
+      for (const to of entry) {
+        adj.get(n.id)!.push({ to, arrow: "", forward: true });
+        adj.get(to)!.push({ to: n.id, arrow: "", forward: false });
+      }
+    n.inline = onward || entry.length > 0;
+  }
   return { nodes, adj };
 }
 
@@ -311,6 +330,8 @@ export interface ReqTrace {
   /** The server that hit the failure (the log lists them per reason). */
   via?: string;
   segs: Seg[];
+  /** User requests: one that reads or one that writes (decided when it is sent). */
+  rw?: "R" | "W";
   /** A background job (not a user request). */
   job?: boolean;
   /** A monitoring check: not work, and its failures are alerts. */
@@ -639,10 +660,11 @@ export class LiveSim {
   private spawn(t: number) {
     if (this.problems.length || !this.starts.length) return;
     const client = this.starts[this.nextId % this.starts.length];
-    const tr: ReqTrace = { id: this.nextId++, start: t, end: Infinity, segs: [] };
+    const write = this.rand() * 100 < this.s.writes;
+    const tr: ReqTrace = { id: this.nextId++, start: t, end: Infinity, segs: [], rw: write ? "W" : "R" };
     this.reqs.push(tr);
     this.sent++;
-    this.push(t, { gen: this.request(client.id), tr, at: client.id });
+    this.push(t, { gen: this.request(client.id, write), tr, at: client.id });
   }
 
   /** Can `from` get to an app server without going back through `seen`? */
@@ -822,7 +844,7 @@ export class LiveSim {
   }
 
   /** Call another app server (through balancers on the way) and come back. */
-  private *call(from: string, first: string): Generator<Act, Served, void> {
+  private *call(from: string, first: string, write: boolean): Generator<Act, Served, void> {
     const path = [from];
     let nx: string | null = first;
     for (;;) {
@@ -843,13 +865,13 @@ export class LiveSim {
       if (n.ms) yield { k: "work", ms: n.ms };
       nx = this.nextCall(nx);
     }
-    const r = yield* this.serve(path[path.length - 1]);
+    const r = yield* this.serve(path[path.length - 1], write);
     yield* this.back(path);
     return r;
   }
 
   /** Handle a request at an app server: call on, then cache, database, files and queue. */
-  private *serve(app: string): Generator<Act, Served, void> {
+  private *serve(app: string, write: boolean): Generator<Act, Served, void> {
     yield { k: "acq" };
     // Went down while this request waited for a worker.
     if (!this.up(app)) {
@@ -857,7 +879,7 @@ export class LiveSim {
       return { outcome: "fail", failedAt: app, error: `${this.L(app)} went down while the request waited for a free worker.` };
     }
     yield { k: "work", ms: this.node(app)?.ms ?? 11 };
-    const r = yield* this.handle(app);
+    const r = yield* this.handle(app, write);
     yield { k: "rel", node: app };
     return r;
   }
@@ -1012,16 +1034,16 @@ export class LiveSim {
     yield { k: "end", ...(bad ?? { outcome: "db" as const }) };
   }
 
-  private *handle(app: string): Generator<Act, Served, void> {
+  private *handle(app: string, write: boolean): Generator<Act, Served, void> {
     const denied = yield* this.signIn(app);
     if (denied) return denied;
     const next = this.nextCall(app);
-    const down = next ? yield* this.call(app, next) : null;
+    const down = next ? yield* this.call(app, next, write) : null;
     if (down?.outcome === "fail") return down;
-    // Some requests are searches: the search engine answers those by itself.
+    // Some reads are searches: the search engine answers those by itself.
     const engines = this.near(app, "search");
     const engine = this.turn(`se:${app}`, engines.filter((x) => x.up)) ?? engines[0];
-    if (engine && this.rand() * 100 < engine.share) return (yield* this.find(app, engine)) ?? { outcome: "db" };
+    if (engine && !write && this.rand() * 100 < engine.share) return (yield* this.find(app, engine)) ?? { outcome: "db" };
     for (const n of [...this.near(app, "ai"), ...this.near(app, "ext")]) {
       if (this.rand() * 100 >= n.share) continue;
       const bad = yield* this.outsideCall(app, n);
@@ -1035,19 +1057,19 @@ export class LiveSim {
     const store = this.turn(`st:${app}`, stores.filter((x) => x.up)) ?? stores[0];
     let outcome: Outcome = down && !cache && !db && !store ? down.outcome : "db";
     let hit = false;
-    if (cache) {
+    if (cache && !write) {
       yield { k: "hop", to: cache.id };
       yield { k: "work", ms: cache.ms };
       yield { k: "hop", to: app, back: true };
       hit = this.rand() * 100 < this.s.cacheHit;
     }
     if (hit) outcome = "hit";
-    else {
+    else if (!write) {
       const bad = db ? yield* this.query(app, db, false) : store ? yield* this.files(app, store, false) : null;
       if (bad) return bad;
     }
     const q = this.near(app, "queue")[0];
-    if (this.rand() * 100 < this.s.writes) {
+    if (write) {
       const bad = (db ? yield* this.query(app, db, true) : null) ?? (store ? yield* this.files(app, store, true) : null);
       if (bad) return bad;
       if (q && q.up) {
@@ -1078,7 +1100,7 @@ export class LiveSim {
     yield* this.labour(w.id);
   }
 
-  private *request(start: string): Generator<Act, void, void> {
+  private *request(start: string, write: boolean): Generator<Act, void, void> {
     const path = [start];
     const seen = new Set(path);
     let cur = start;
@@ -1130,7 +1152,7 @@ export class LiveSim {
         return yield { k: "end", outcome: "edge" };
       }
     }
-    const r = yield* this.serve(cur);
+    const r = yield* this.serve(cur, write);
     yield* this.back(path);
     yield { k: "end", ...r };
   }
