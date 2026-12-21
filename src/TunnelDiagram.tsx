@@ -25,7 +25,8 @@ const MODE_LABEL: Record<string, string> = {
  * that curves into the SSH-server hub on the right (like a Cloudflare "route →
  * tunnel" graph). Several routes through the same server fan into one hub. The
  * connectors are measured SVG beziers so the layout stays correct at any width
- * and with any number of routes.
+ * and with any number of routes. When the row would truncate the endpoints
+ * (phones, the New-tunnel modal), it stacks: hub below, routes on two lines.
  */
 export function TunnelDiagram({
   server,
@@ -56,18 +57,45 @@ export function TunnelDiagram({
       const wrap = wrapRef.current;
       const hub = hubRef.current;
       if (!wrap || !hub) return;
+      const rows = rowRefs.current.slice(0, routes.length);
+      // Side-by-side whenever it fits; otherwise stack the hub under the
+      // routes. Measure in side-by-side (sync, before paint) so the choice
+      // doesn't depend on the current mode and can't flip-flop.
+      wrap.classList.remove("td-stacked");
+      const wb0 = wrap.getBoundingClientRect();
+      const cramped =
+        hub.getBoundingClientRect().right > wb0.right + 0.5 ||
+        Array.from(wrap.querySelectorAll<HTMLElement>(".td-pill")).some((p) => p.scrollWidth > p.clientWidth);
+      wrap.classList.toggle("td-stacked", cramped);
+
       const wb = wrap.getBoundingClientRect();
       const hb = hub.getBoundingClientRect();
-      const hubX = hb.left - wb.left; // hub's left edge
-      const hubY = hb.top - wb.top + hb.height / 2;
-      const next = rowRefs.current.slice(0, routes.length).map((row) => {
-        if (!row) return "";
-        const rb = row.getBoundingClientRect();
-        const x0 = rb.right - wb.left;
-        const y0 = rb.top - wb.top + rb.height / 2;
-        const dx = Math.max(22, (hubX - x0) * 0.5);
-        return `M ${x0.toFixed(1)} ${y0.toFixed(1)} C ${(x0 + dx).toFixed(1)} ${y0.toFixed(1)}, ${(hubX - dx).toFixed(1)} ${hubY.toFixed(1)}, ${hubX.toFixed(1)} ${hubY.toFixed(1)}`;
-      });
+      let next: string[];
+      if (cramped) {
+        // A trunk down the left: each route stubs left into it, and it drops
+        // into the top of the hub below.
+        const tx = hb.left - wb.left + 24;
+        const hubTop = hb.top - wb.top;
+        next = rows.map((row) => {
+          if (!row) return "";
+          const rb = row.getBoundingClientRect();
+          const x0 = rb.left - wb.left;
+          const y0 = rb.top - wb.top + rb.height / 2;
+          const r = Math.min(8, Math.max(0, x0 - tx), Math.max(0, hubTop - y0));
+          return `M ${x0.toFixed(1)} ${y0.toFixed(1)} H ${(tx + r).toFixed(1)} Q ${tx.toFixed(1)} ${y0.toFixed(1)}, ${tx.toFixed(1)} ${(y0 + r).toFixed(1)} V ${hubTop.toFixed(1)}`;
+        });
+      } else {
+        const hubX = hb.left - wb.left; // hub's left edge
+        const hubY = hb.top - wb.top + hb.height / 2;
+        next = rows.map((row) => {
+          if (!row) return "";
+          const rb = row.getBoundingClientRect();
+          const x0 = rb.right - wb.left;
+          const y0 = rb.top - wb.top + rb.height / 2;
+          const dx = Math.max(22, (hubX - x0) * 0.5);
+          return `M ${x0.toFixed(1)} ${y0.toFixed(1)} C ${(x0 + dx).toFixed(1)} ${y0.toFixed(1)}, ${(hubX - dx).toFixed(1)} ${hubY.toFixed(1)}, ${hubX.toFixed(1)} ${hubY.toFixed(1)}`;
+        });
+      }
       setBox({ w: wb.width, h: wb.height });
       setPaths(next);
     }
@@ -104,12 +132,14 @@ export function TunnelDiagram({
             }}
           >
             <span className={"td-badge " + (r.mode || "local")}>{MODE_LABEL[r.mode] ?? r.mode}</span>
-            <span className="td-pill" title={r.source}>
-              {r.source}
-            </span>
-            <span className="td-arrow">→</span>
-            <span className="td-pill td-pill-target" title={r.target}>
-              {r.target}
+            <span className="td-ends">
+              <span className="td-pill" title={r.source}>
+                {r.source}
+              </span>
+              <span className="td-arrow">→</span>
+              <span className="td-pill td-pill-target" title={r.target}>
+                {r.target}
+              </span>
             </span>
             {onRouteAction && (
               <button className="td-stop" onClick={() => onRouteAction(r)} title={actionLabel ?? "Stop"}>

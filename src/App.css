@@ -2163,6 +2163,9 @@ button.ghost.danger-btn:hover {
   gap: 56px;
   padding: 10px 2px;
   min-height: 52px;
+  /* The New-tunnel modal is a scrolling flex column: don't let it squash the
+     (taller, stacked) diagram into the command box below. */
+  flex-shrink: 0;
 }
 .td-svg {
   position: absolute;
@@ -2298,6 +2301,51 @@ button.ghost.danger-btn:hover {
   font-size: 11px;
   color: var(--muted);
   white-space: nowrap;
+}
+/* The endpoints group is layout-transparent side by side… */
+.td-ends {
+  display: contents;
+}
+/* …and when the row can't fit (set from TunnelDiagram's measurement), the hub
+   drops below the routes and each card goes to two lines: badge + stop, then
+   the full source → target (wrapping, never ellipsized). A trunk on the left
+   joins the routes to the top of the hub. */
+.tunnel-diagram.td-stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 22px;
+}
+.td-stacked .td-routes {
+  padding-left: 44px;
+}
+.td-stacked .td-route {
+  flex-wrap: wrap;
+  row-gap: 7px;
+  border-radius: 14px;
+}
+.td-stacked .td-ends {
+  order: 1;
+  flex: 1 1 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.td-stacked .td-pill {
+  overflow: visible;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+.td-stacked .td-hub {
+  align-self: flex-start;
+  max-width: 100%;
+}
+.td-stacked .td-hub-text b,
+.td-stacked .td-hub-text small {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .tunnel-group + .tunnel-group {
   margin-top: 8px;
