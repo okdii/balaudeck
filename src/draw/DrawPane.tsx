@@ -1100,7 +1100,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
           {"kubernetes cluster k8s template".includes(isoQuery.trim().toLowerCase()) && (
           <button
             className="draw-iso-item draw-iso-template"
-            title="Kubernetes cluster: 3 control plane nodes behind a VIP, 3 worker nodes running pods, a Service, Ingress and MySQL"
+            title="Kubernetes cluster: 3 control plane nodes behind a VIP, 3 worker nodes running nginx and php-fpm pods, a Service for each, Ingress and MySQL"
             onClick={() => {
               engineRef.current?.insertK8sCluster();
               setIsoOpen(false);

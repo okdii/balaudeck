@@ -2216,7 +2216,7 @@ export class DrawEngine {
     const all = commonBounds(live);
     const x = all ? all[0] : this.width / 2 / this.vp.zoom - this.vp.scrollX - 700;
     const y = all ? all[3] + 120 : this.height / 2 / this.vp.zoom - this.vp.scrollY - 300;
-    const { elements, files } = k8sCluster(x, y, this.hooks.getStyle());
+    const { elements, files } = k8sCluster(x, y, this.hooks.getStyle(), new Set(live.flatMap((e) => k8sOf(e)?.app ?? [])));
     this.files = { ...this.files, ...files };
     this.commit([...this.els, ...elements], []);
     this.reglue(elements.map((e) => e.id));

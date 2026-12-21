@@ -152,11 +152,13 @@ function tag<T extends DrawElement>(el: T, k8s: K8sData, sim?: Record<string, un
 }
 
 /**
- * The cluster template, laid out from (x, y): users → ingress → Service →
- * pods on 3 worker nodes, MySQL behind the Service, and the control plane
- * (3 nodes behind a VIP) on top.
+ * The cluster template, laid out from (x, y): users → ingress → nginx
+ * Service → php-fpm Service → MySQL, with 3 pods of each app spread over 3
+ * worker nodes, and the control plane (3 nodes behind a VIP) on top.
+ * `taken`: app names already used in the drawing; Services with the same app
+ * would share their pods, so this cluster gets names of its own.
  */
-export function k8sCluster(x: number, y: number, style: ItemStyle, now = Date.now()): { elements: DrawElement[]; files: BinaryFiles } {
+export function k8sCluster(x: number, y: number, style: ItemStyle, taken: ReadonlySet<string> = new Set(), now = Date.now()): { elements: DrawElement[]; files: BinaryFiles } {
   const files: BinaryFiles = {};
   const out: DrawElement[] = [];
   const node = (kind: Parameters<typeof isoNode>[0], label: string, cx: number, top: number) => {
@@ -170,16 +172,21 @@ export function k8sCluster(x: number, y: number, style: ItemStyle, now = Date.no
   const title = newText(0, 0, "Kubernetes cluster", { ...base, fontSize: 28, textAlign: "left" });
   out.push({ ...title, x, y });
 
+  let nth = 1;
+  const named = (app: string) => (nth > 1 ? `${app}-${nth}` : app);
+  while (["nginx", "php-fpm"].some((a) => taken.has(named(a)))) nth++;
+  const [web, php] = [named("nginx"), named("php-fpm")];
+
   // Control plane row.
   const cpY = y + 70;
-  const vip = tag(node("lb", "Control plane VIP", x + 520, cpY), { role: "vip" }, { role: "none" });
-  const cps = [0, 1, 2].map((i) => tag(node("k8s", `Control plane ${i + 1}`, x + 760 + i * 200, cpY), { role: "cp" }));
+  const vip = tag(node("lb", "Control plane VIP", x + 730, cpY), { role: "vip" }, { role: "none" });
+  const cps = [0, 1, 2].map((i) => tag(node("k8s", `Control plane ${i + 1}`, x + 970 + i * 200, cpY), { role: "cp" }));
   out.push(tag(arrow(vip, cps[0], style, { strokeStyle: "dashed", elbowed: true }), { role: "vipLink" }));
 
   // Worker nodes with their pods.
   const nY = cpY + 210;
   const nodes = [0, 1, 2].map((i) => {
-    const r = newShape("rectangle", x + 520 + i * 300, nY, { ...base, strokeColor: "#326ce5", backgroundColor: "#e7f0ff", strokeWidth: 2, roundness: "round" });
+    const r = newShape("rectangle", x + 730 + i * 300, nY, { ...base, strokeColor: "#326ce5", backgroundColor: "#e7f0ff", strokeWidth: 2, roundness: "round" });
     const box = tag({ ...r, width: 260, height: NODE_TITLE + SLOT_H * 2 + 6 }, { role: "node" }) as DrawElement;
     const gid = randomId();
     box.groupIds = [gid];
@@ -187,20 +194,22 @@ export function k8sCluster(x: number, y: number, style: ItemStyle, now = Date.no
     out.push(box, { ...t, x: box.x + 12, y: box.y + 9, groupIds: [gid] });
     return box;
   });
-  for (let i = 0; i < 6; i++) {
-    const n = nodes[i % 3];
-    const p = makePod("web", n, Math.floor(i / 3), "Running", now - CREATE_MS, style);
-    Object.assign(files, p.files);
-    out.push(...p.elements);
-  }
+  // One of each app on every node, so any single node can go down.
+  for (const n of nodes)
+    [web, php].forEach((app, slot) => {
+      const p = makePod(app, n, slot, "Running", now - CREATE_MS, style);
+      Object.assign(files, p.files);
+      out.push(...p.elements);
+    });
 
   // Traffic path.
   const midY = nY + 70;
   const user = node("user", "Users", x + 30, midY);
   const ing = node("ingress", "Ingress", x + 190, midY);
-  const svc = tag(node("svc", "Service: web", x + 370, midY), { role: "svc", app: "web", replicas: 6 });
-  const db = node("database", "MySQL", x + 820, nY + NODE_TITLE + SLOT_H * 2 + 70);
-  out.push(arrow(user, ing, style), arrow(ing, svc, style), arrow(svc, db, style, { elbowed: true }));
+  const front = tag(node("svc", `Service: ${web}`, x + 375, midY), { role: "svc", app: web, replicas: 3 });
+  const back = tag(node("svc", `Service: ${php}`, x + 590, midY), { role: "svc", app: php, replicas: 3 });
+  const db = node("database", "MySQL", x + 1030, nY + NODE_TITLE + SLOT_H * 2 + 70);
+  out.push(arrow(user, ing, style), arrow(ing, front, style), arrow(front, back, style), arrow(back, db, style, { elbowed: true }));
   return { elements: out, files };
 }
 
