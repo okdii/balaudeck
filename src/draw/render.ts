@@ -560,6 +560,18 @@ export interface ExportOpts {
   gridSize?: number | null;
 }
 
+/** What the dark canvas does on screen with a CSS filter: invert(93%) hue-rotate(180deg). */
+export function darken(d: Uint8ClampedArray) {
+  for (let i = 0; i < d.length; i += 4) {
+    const r = 237.15 - 0.86 * d[i],
+      g = 237.15 - 0.86 * d[i + 1],
+      b = 237.15 - 0.86 * d[i + 2];
+    d[i] = -0.574 * r + 1.43 * g + 0.144 * b;
+    d[i + 1] = 0.426 * r + 0.43 * g + 0.144 * b;
+    d[i + 2] = 0.426 * r + 1.43 * g - 0.856 * b;
+  }
+}
+
 export function exportCanvas(elements: readonly DrawElement[], o: ExportOpts): HTMLCanvasElement {
   const els = elements.filter((e) => !e.isDeleted);
   const pad = o.padding ?? 10;
@@ -582,13 +594,10 @@ export function exportCanvas(elements: readonly DrawElement[], o: ExportOpts): H
   const jumps = lineJumps(els);
   for (const el of els) drawWithGap(ctx, gaps.get(el.id), () => drawElement(ctx, rc, el, { files: o.files, onImageLoad: () => {}, frameTitles: false, reinvert: o.dark, jumps, zoom: 1, fxScale: scale, canvasBg: o.background ?? "#ffffff" }));
   if (o.dark) {
-    const out = document.createElement("canvas");
-    out.width = canvas.width;
-    out.height = canvas.height;
-    const octx = out.getContext("2d")!;
-    octx.filter = "invert(93%) hue-rotate(180deg)";
-    octx.drawImage(canvas, 0, 0);
-    return out;
+    // By hand: Safari's engine (the Mac and iOS apps) has no canvas filter.
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    darken(img.data);
+    ctx.putImageData(img, 0, 0);
   }
   return canvas;
 }

@@ -58,8 +58,9 @@ export class SimPlayer {
     this.startWall = (this.pausedAt ?? performance.now()) - t * v;
   }
 
-  start() {
-    this.startWall = performance.now() - this.sim.now * this.slowBy;
+  /** `at`: the clock now (exports run on their own clock, from 0). */
+  start(at = performance.now()) {
+    this.startWall = at - this.sim.now * this.slowBy;
     this.pausedAt = null;
     this.running = true;
     this.eng.setAnim(this.paint);

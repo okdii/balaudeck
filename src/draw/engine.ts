@@ -510,6 +510,41 @@ export class DrawEngine {
     ctx.clearRect(0, 0, this.width, this.height);
     this.flowDrawn = els.length > 0 || !!this.anim;
     if (!els.length && !this.anim) return;
+    this.paintFlow(ctx, t);
+    if (this.anim) {
+      ctx.save();
+      const keep = this.anim(ctx, t);
+      ctx.restore();
+      if (!keep) this.anim = null;
+    }
+    if (!els.length && !this.anim) return;
+    if (!document.hidden) this.flowRaf = requestAnimationFrame(this.tickFlow);
+    else document.addEventListener("visibilitychange", () => this.syncFlow(), { once: true });
+  };
+
+  /** Seconds after which the flow repeats exactly (looping exports); 0 = free running. */
+  private flowLoop = 0;
+
+  /**
+   * The same drawing seen through another viewport, for exports: `elements`
+   * only, and never touching the screen or this engine's state.
+   */
+  offscreen(elements: DrawElement[], vp: Viewport, width: number, height: number, flowLoop: number, setAnim: DrawEngine["setAnim"]): DrawEngine {
+    const v = Object.create(this) as DrawEngine;
+    v.els = elements;
+    v.vp = vp;
+    v.width = width;
+    v.height = height;
+    v.editingId = null;
+    v.stepFlow = new Set();
+    v.flowLoop = flowLoop;
+    v.setAnim = setAnim;
+    return v;
+  }
+
+  /** The moving marks on flowing arrows at time t (ms). */
+  paintFlow(ctx: CanvasRenderingContext2D, t: number) {
+    const els = this.flowEls();
     const bg = this.app.viewBackgroundColor || "#ffffff";
     for (const el of els) {
       if (this.editingId === el.id) continue;
@@ -523,7 +558,7 @@ export class DrawEngine {
       ctx.globalAlpha = el.opacity / 100;
       drawFlow(ctx, pts, {
         style,
-        speed: speed === "slow" ? 0.5 : speed === "fast" ? 2 : 1,
+        speed: loopSpeed(style, speed === "slow" ? 0.5 : speed === "fast" ? 2 : 1, this.flowLoop),
         t,
         color,
         bg,
@@ -532,16 +567,7 @@ export class DrawEngine {
       });
     }
     ctx.globalAlpha = 1;
-    if (this.anim) {
-      ctx.save();
-      const keep = this.anim(ctx, t);
-      ctx.restore();
-      if (!keep) this.anim = null;
-    }
-    if (!els.length && !this.anim) return;
-    if (!document.hidden) this.flowRaf = requestAnimationFrame(this.tickFlow);
-    else document.addEventListener("visibilitychange", () => this.syncFlow(), { once: true });
-  };
+  }
 
   /** Scene-space path a flow follows (curved lines sampled as Catmull-Rom). */
   private flowPath(el: LinearElement): Point[] {
@@ -2308,6 +2334,15 @@ interface FlowDraw {
   bg: string;
   width: number;
   endGap: number;
+}
+
+/** Seconds between two marks of each style passing a point, at normal speed (see drawFlow). */
+const FLOW_PERIOD: Record<FlowStyle, number> = { dots: 34 / 60, dash: 18 / 40, pulse: 170 / 110, comet: 150 / 90, chevron: 26 / 45 };
+/** Speed nudged so a whole number of marks passes in `loop` seconds. */
+function loopSpeed(style: FlowStyle, speed: number, loop: number) {
+  if (!loop) return speed;
+  const p = FLOW_PERIOD[style] ?? FLOW_PERIOD.dots;
+  return (Math.max(1, Math.round((loop * speed) / p)) * p) / loop;
 }
 
 /** Animated marks along a screen-space polyline. */

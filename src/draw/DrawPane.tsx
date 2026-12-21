@@ -17,6 +17,7 @@ import { ATTACH_ACCEPT, attachmentPayload, MAX_ATTACHMENTS, toAttachment, type A
 import { AI_SYSTEM, describeSelection, graphToElements, parseGraph , AI_LAYOUTS, layoutDirective, type AiLayoutChoice } from "./ai";
 import { ISO_GROUPS, ISO_KINDS, isoFile, isoMatches, isoOf, type IsoKind } from "./iso";
 import { k8sOf, rolloutLeft } from "./k8s";
+import { FilmPanel } from "./FilmPanel";
 import { SimPanel } from "./SimPanel";
 import { StepsBar, focusSets } from "./StepsPanel";
 import { FLOW_STYLES, fxOf, isDarkColor, THEMES, type FlowSpeed, type FlowStyle, type Fx, type Pattern, type Theme } from "./themes";
@@ -137,6 +138,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
     if (!isoOpen) setIsoQuery("");
   }, [isoOpen]);
   const [themeOpen, setThemeOpen] = useState(false);
+  const [filmOpen, setFilmOpen] = useState(false);
   const [simOpen, setSimOpen] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(() => !!initialDoc.balaudeck?.steps?.length);
   const [stepIdx, setStepIdx] = useState<number | null>(null);
@@ -960,6 +962,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
             <button onClick={() => run(() => exportSvgFile(docNow(), drawing.name, { background: true, dark: darkFx, scale: 1, elements: exportTarget() }))}>
               Export SVG{selected.length ? " (selection)" : ""}…
             </button>
+            <button onClick={() => (setMenu(false), setFilmOpen(true))}>Export video or GIF{selected.length ? " (selection)" : ""}…</button>
             <div className="draw-menu-sep" />
             <div className="draw-menu-row">
               <span>Canvas</span>
@@ -1707,6 +1710,10 @@ export default function DrawPane({ drawing, onSave }: Props) {
             ))}
           </div>
         </div>
+      )}
+
+      {filmOpen && eng && (
+        <FilmPanel eng={eng} name={drawing.name} elements={exportTarget()} selection={selected.length > 0} preferSim={simOpen} onClose={() => setFilmOpen(false)} />
       )}
 
       {licenses && (

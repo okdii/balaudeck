@@ -100,6 +100,10 @@ export async function exportSvgFile(doc: SceneDoc, name: string, c: ExportChoice
   return saveText({ defaultPath: `${safeName(name)}.svg`, filters: [{ name: "SVG", extensions: ["svg"] }] }, svg);
 }
 
+/** Save a finished video or GIF (see film.ts). */
+export const saveFilm = (bytes: Uint8Array, name: string, format: "mp4" | "gif") =>
+  saveBytes({ defaultPath: `${safeName(name)}.${format}`, filters: [{ name: format === "mp4" ? "MP4 video" : "GIF", extensions: [format] }] }, bytes);
+
 const MAX_IMAGE_SIDE = 2048;
 
 /**
