@@ -7,7 +7,7 @@ import { outlinePath, outlineD, shapeOf, shapeWithJumps } from "./shapes";
 import { fxOf, isDarkColor, mix, type Pattern } from "./themes";
 import type { Drawable } from "roughjs/bin/core";
 import { lineJumps, type Jump } from "./jumps";
-import { k8sOf, k8sStatus, podStates } from "./k8s";
+import { isControlPlane, k8sStatus, podStates } from "./k8s";
 import { boundsIntersect, commonBounds, elementBounds, elementCenter, type Bounds } from "./geometry";
 import { fontCss, fontString } from "./fonts";
 import { darkCompensate, darkIsoDataURL } from "./iso";
@@ -485,7 +485,7 @@ function drawK8sBadges(ctx: CanvasRenderingContext2D, els: readonly DrawElement[
   }
   const st = k8sStatus(els);
   if (st && st.cpTotal && !st.quorum) {
-    const cps = els.filter((e) => !e.isDeleted && k8sOf(e)?.role === "cp");
+    const cps = els.filter((e) => !e.isDeleted && isControlPlane(e));
     const b = commonBounds(cps);
     if (b) pill(ctx, `Control plane lost quorum (${st.cpUp}/${st.cpTotal} up) — no rescheduling`, (b[0] + b[2]) / 2, b[1] - 34 * s, col("#e03131"), s);
   }

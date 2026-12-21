@@ -302,6 +302,21 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
     // … and what it reaches through a VPN or firewall. No way back is recorded:
     // the tunnel must not look like another road to the pods.
     const tunnels = adj.get(svc.id)!.filter((e) => e.forward && nodes.get(e.to)?.role === "pass");
+    // Traffic goes only to the Service's own pods; servers and other Services
+    // it points at are what those pods call.
+    const pods = live.filter((e) => k8sOf(e)?.role === "pod" && k8sOf(e)!.app === d.app && nodes.has(e.id));
+    const onward = adj.get(svc.id)!.filter((e) => e.forward && e.arrow && ["app", "lb", "cdn", "k8snode"].includes(nodes.get(e.to)?.role ?? ""));
+    // A server with an arrow into the Service calls it; it gets no traffic from it.
+    if (pods.length) adj.set(svc.id, adj.get(svc.id)!.filter((e) => e.forward || !e.arrow || nodes.get(e.to)?.role !== "app"));
+    if (pods.length)
+      for (const o of onward) {
+        adj.set(svc.id, adj.get(svc.id)!.filter((e) => e !== o));
+        adj.set(o.to, adj.get(o.to)!.filter((e) => e.to !== svc.id || e.forward || e.arrow !== o.arrow));
+        for (const pod of pods) {
+          adj.get(pod.id)!.push({ to: o.to, arrow: "", forward: true });
+          adj.get(o.to)!.push({ to: pod.id, arrow: "", forward: false });
+        }
+      }
     for (const pod of live) {
       const p = k8sOf(pod);
       if (p?.role !== "pod" || p.app !== d.app || !nodes.has(pod.id)) continue;
@@ -319,7 +334,10 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
   // none, whichever node the pods run on.
   const ofKind = (test: (e: DrawElement) => boolean) => live.filter((e) => nodes.has(e.id) && test(e)).map((e) => e.id);
   const ingresses = ofKind((e) => isoOf(e)?.kind === "ingress");
-  const entry = ingresses.length ? ingresses : ofKind((e) => k8sOf(e)?.role === "svc");
+  const svcs = ofKind((e) => k8sOf(e)?.role === "svc");
+  // A Service that pods call is not where traffic comes in.
+  const outer = svcs.filter((id) => !adj.get(id)!.some((e) => !e.forward && k8sOf(byId.get(e.to)!)?.role === "pod" && k8sOf(byId.get(e.to)!)!.app !== k8sOf(byId.get(id)!)!.app));
+  const entry = ingresses.length ? ingresses : outer.length ? outer : svcs;
   for (const n of nodes.values()) {
     if (n.role !== "k8snode") continue;
     const es = adj.get(n.id)!;

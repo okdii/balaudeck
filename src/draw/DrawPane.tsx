@@ -16,7 +16,7 @@ import { complete } from "../ai/termAi";
 import { ATTACH_ACCEPT, attachmentPayload, MAX_ATTACHMENTS, toAttachment, type AiAttachment } from "./aiAttach";
 import { AI_SYSTEM, describeSelection, graphToElements, parseGraph , AI_LAYOUTS, layoutDirective, type AiLayoutChoice } from "./ai";
 import { ISO_GROUPS, ISO_KINDS, isoFile, isoMatches, isoOf, type IsoKind } from "./iso";
-import { k8sOf, rolloutLeft } from "./k8s";
+import { appName, isWorker, k8sOf, rolloutLeft } from "./k8s";
 import { FilmPanel } from "./FilmPanel";
 import { SimPanel } from "./SimPanel";
 import { StepsBar, focusSets } from "./StepsPanel";
@@ -1375,6 +1375,18 @@ export default function DrawPane({ drawing, onSave }: Props) {
               />
             </Section>
           )}
+          {simNode && isoOf(simNode)?.kind === "svc" && (!k8sOf(simNode) || k8sOf(simNode)?.role === "svc") && (
+            <Section label="Pods">
+              <PodApp
+                key={`${simNode.id}:${k8sOf(simNode)?.app ?? ""}`}
+                app={k8sOf(simNode)?.app}
+                onSet={(app) => engineRef.current?.managePods(simNode.id, app)}
+              />
+              {k8sOf(simNode) && !eng?.els.some((e) => !e.isDeleted && isWorker(e)) && (
+                <p className="draw-hint">No worker node to run them on. Draw a rectangle and set its Simulation role to "K8s worker node".</p>
+              )}
+            </Section>
+          )}
           {simNode && k8sOf(simNode)?.role === "svc" && (
             <Section label={`Replicas (${k8sOf(simNode)?.app ?? "app"})`}>
               <div className="draw-row">
@@ -1792,6 +1804,48 @@ function ThemePreview({ t }: { t: Theme }) {
       <circle cx="104" cy="50" r="5" fill={t.icon.orange} />
       <circle cx="16" cy="50" r="5" fill={t.icon.violet} />
     </svg>
+  );
+}
+
+/** The app whose pods a K8s Service runs. */
+function PodApp({ app, onSet }: { app?: string; onSet: (app: string | null) => void }) {
+  const [name, setName] = useState(app ?? "web");
+  const save = () => name.trim() && onSet(name);
+  return (
+    <>
+      <div className="draw-row draw-podapp">
+        <input
+          value={name}
+          maxLength={24}
+          aria-label="App name"
+          placeholder="App name, e.g. php-fpm"
+          spellCheck={false}
+          autoCapitalize="off"
+          onChange={(e) => setName(e.target.value)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === "Enter") save();
+          }}
+        />
+        {!app ? (
+          <button className="draw-chip" onClick={save}>
+            Manage pods
+          </button>
+        ) : (
+          <>
+            {appName(name) !== app && (
+              <button className="draw-chip" onClick={save}>
+                Rename
+              </button>
+            )}
+            <button className="draw-chip" title="Remove these pods and use this as a plain icon again" onClick={() => onSet(null)}>
+              Stop
+            </button>
+          </>
+        )}
+      </div>
+      {!app && <p className="draw-hint">Runs pods of this app in the worker node boxes, and moves them when a node goes down.</p>}
+    </>
   );
 }
 

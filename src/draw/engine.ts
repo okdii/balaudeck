@@ -48,7 +48,7 @@ import { isoInfo, isoNode, recolorIso, type IsoKind } from "./iso";
 import { downSets } from "./sim";
 import { bindTargetAt, glueArrowsOf, glueLinear, newBinding } from "./binding";
 import { simplify } from "./route";
-import { k8sCluster, reconcile, type K8sStatus } from "./k8s";
+import { appName, k8sCluster, k8sOf, reconcile, type K8sStatus } from "./k8s";
 import { measureText } from "./fonts";
 import { clamp, randomId, randomInteger, rotatePoint, snapAngle, type Point } from "./util";
 
@@ -1005,6 +1005,9 @@ export class DrawEngine {
             this.selected = ids;
           }
           const ids = this.withDependents(this.selected);
+          // Pods travel with the worker node box they run in.
+          const pods = new Set(this.els.filter((x) => ids.has(k8sOf(x)?.node ?? "")).flatMap((x) => [x.id, ...x.groupIds]));
+          if (pods.size) for (const x of this.els) if (pods.has(x.id) || x.groupIds.some((gid) => pods.has(gid))) ids.add(x.id);
           const originals = new Map(this.els.filter((x) => ids.has(x.id) && !x.locked).map((x) => [x.id, x]));
           this.gesture = { kind: "move", start: p, before, originals, moved: e.altKey };
           return;
@@ -2224,7 +2227,33 @@ export class DrawEngine {
   /** Change an element's Kubernetes settings (e.g. a Service's replicas). */
   setK8s(id: string, patch: Record<string, unknown>) {
     const before = this.els;
-    this.els = this.els.map((e) => (e.id === id && e.customData?.k8s ? mutate(e, { customData: { ...e.customData, k8s: { ...(e.customData.k8s as object), ...patch } } }) : e));
+    // Services for the same app share its pods, so they agree on the settings too.
+    const el = this.get(id);
+    const own = el && k8sOf(el);
+    const same = (e: DrawElement) => e.id === id || (own?.role === "svc" && k8sOf(e)?.role === "svc" && k8sOf(e)!.app === own.app);
+    this.els = this.els.map((e) => (same(e) && e.customData?.k8s ? mutate(e, { customData: { ...e.customData, k8s: { ...(e.customData.k8s as object), ...patch } } }) : e));
+    this.pushHistory(before);
+    this.changed(true);
+    this.applyK8s();
+  }
+
+  /** Let a K8s Service icon run pods of `app` (null: stop, and take its pods away). */
+  managePods(id: string, app: string | null) {
+    const el = this.get(id);
+    if (!el) return;
+    const was = k8sOf(el);
+    const name = app === null ? undefined : appName(app);
+    if (was?.app === name) return;
+    const before = this.els;
+    const peer = this.els.find((e) => !e.isDeleted && e.id !== id && k8sOf(e)?.role === "svc" && k8sOf(e)!.app === name);
+    const { k8s: _old, ...rest } = el.customData ?? {};
+    const k8s = name && { role: "svc", app: name, replicas: (peer && k8sOf(peer)!.replicas) ?? was?.replicas ?? 2 };
+    const others = this.els.some((e) => !e.isDeleted && e.id !== id && k8sOf(e)?.role === "svc" && k8sOf(e)!.app === was?.app);
+    const orphan = (e: DrawElement) => !!was?.app && !others && k8sOf(e)?.role === "pod" && k8sOf(e)!.app === was.app;
+    const groups = new Set(this.els.filter(orphan).flatMap((e) => e.groupIds.slice(-1)));
+    this.els = this.els
+      .filter((e) => !orphan(e) && !e.groupIds.some((g) => groups.has(g)))
+      .map((e) => (e.id === id ? mutate(e, { customData: k8s ? { ...rest, k8s } : rest }) : e));
     this.pushHistory(before);
     this.changed(true);
     this.applyK8s();

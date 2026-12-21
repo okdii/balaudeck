@@ -958,6 +958,7 @@
   text-align: left;
 }
 .draw-count {
+  align-self: center;
   min-width: 28px;
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -1102,4 +1103,22 @@
 .draw-sim-row .draw-seg button:disabled {
   opacity: 0.5;
   cursor: default;
+}
+.draw-hint {
+  margin: 5px 0 0;
+  color: var(--d-muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.draw-podapp input {
+  flex: 1 1 100%;
+  min-width: 0;
+  height: 28px;
+  box-sizing: border-box;
+  border: 1px solid var(--d-border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--d-fg);
+  font: inherit;
+  padding: 0 6px;
 }

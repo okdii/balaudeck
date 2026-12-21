@@ -8,11 +8,16 @@
 //  - the VIP follows the first live control plane node;
 //  - the Service keeps `replicas` pods; requests go only to Running pods.
 // Everything is ordinary drawing elements tagged with customData.k8s.
+//
+// It also works without the template: a K8s Service icon told to manage pods
+// (customData.k8s role "svc") runs them in any box whose simulation role is
+// "K8s worker node", in the free space between what is drawn there.
 
 import type { BinaryFiles, DrawElement, ImageElement, ItemStyle, LinearElement, TextElement } from "./types";
 import { isoFile, isoNode } from "./iso";
 import { mutate, newImage, newLinear, newShape, newText } from "./scene";
 import { randomId } from "./util";
+import { boundsIntersect, commonBounds, elementBounds, type Bounds } from "./geometry";
 
 export type K8sRole = "cp" | "vip" | "vipLink" | "node" | "svc" | "pod";
 export type PodPhase = "Running" | "Creating" | "Unknown";
@@ -38,6 +43,20 @@ export const k8sOf = (el: DrawElement): K8sData | undefined => {
   return d && typeof d === "object" && typeof d.role === "string" ? d : undefined;
 };
 const isUp = (el: DrawElement) => (el.customData?.sim as { up?: boolean } | undefined)?.up !== false;
+
+const BOXES = ["rectangle", "ellipse", "diamond", "frame"];
+const boxRole = (el: DrawElement) => (BOXES.includes(el.type) ? (el.customData?.sim as { role?: string } | undefined)?.role : undefined);
+/** A box pods can run in: the template's, or any box given the worker node role. */
+export const isWorker = (el: DrawElement) => k8sOf(el)?.role === "node" || (!k8sOf(el) && boxRole(el) === "k8snode");
+/** A control plane: the template's nodes, or anything given that role by hand. */
+export const isControlPlane = (el: DrawElement) => k8sOf(el)?.role === "cp" || (!k8sOf(el) && (el.customData?.sim as { role?: string } | undefined)?.role === "cp");
+/** An app name as Kubernetes would take it. */
+export const appName = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 24) || "app";
 
 export const POD_COLOR = "#326ce5";
 const POD_W = 50;
@@ -73,6 +92,34 @@ export function makePod(app: string, node: DrawElement, slot: number, phase: Pod
   const t = newText(0, 0, podName(app), { ...base, fontFamily: 6, fontSize: 11, strokeColor: "#1e1e1e", textAlign: "center" });
   const label: TextElement = { ...t, x: x + POD_W / 2 - t.width / 2, y: y + ph + 2, groupIds: [gid] };
   return { elements: [img, label], files: { [file.id]: file } };
+}
+
+/** A new pod in a hand-drawn box: moved to the first gap big enough, else below everything (the box then grows). */
+function placeInGap(els: DrawElement[], box: DrawElement, others: readonly DrawElement[]): DrawElement[] {
+  const b = commonBounds(els)!;
+  const w = b[2] - b[0] + 10,
+    h = b[3] - b[1] + 10;
+  const [x0, y0, x1] = elementBounds(box);
+  const area = box.width * box.height;
+  const taken: Bounds[] = [];
+  for (const e of others) {
+    if (e.id === box.id || e.width * e.height >= area) continue;
+    // Arrows may run behind a pod; a loose line is a divider.
+    if (e.type === "arrow" || (e.type === "line" && ((e as LinearElement).startBinding || (e as LinearElement).endBinding))) continue;
+    const o = elementBounds(e);
+    if (o[2] > x0 && o[0] < x1 && o[3] > y0) taken.push(o);
+  }
+  const room = Math.max(0, x1 - x0 - 12 - w);
+  let x = x0 + (x1 - x0 - w) / 2,
+    y = Math.max(y0, ...taken.map((o) => o[3])) + 6;
+  search: for (let ty = y0 + 8; ty < y; ty += 6)
+    for (let tx = 0; tx <= room; tx += 6) {
+      const at: Bounds = [x0 + 6 + tx, ty, x0 + 6 + tx + w, ty + h];
+      if (taken.some((o) => boundsIntersect(o, at))) continue;
+      [x, y] = [at[0], ty];
+      break search;
+    }
+  return els.map((e) => ({ ...e, x: e.x + x + 5 - b[0], y: e.y + y + 5 - b[1] }));
 }
 
 function arrow(a: DrawElement, b: DrawElement, style: ItemStyle, extra: Partial<LinearElement> = {}): LinearElement {
@@ -184,10 +231,8 @@ export function k8sStatus(els: readonly DrawElement[]): K8sStatus | null {
     cpTotal = 0;
   for (const e of els) {
     if (e.isDeleted) continue;
-    const d = k8sOf(e);
-    if (!d) continue;
-    any = true;
-    if (d.role === "cp") {
+    if (k8sOf(e)) any = true;
+    if (isControlPlane(e)) {
       cpTotal++;
       if (isUp(e)) cpUp++;
     }
@@ -202,7 +247,7 @@ export function reconcile(els: readonly DrawElement[], now: number, style: ItemS
   if (!status) return null;
   const live = els.filter((e) => !e.isDeleted);
   const byId = new Map(live.map((e) => [e.id, e]));
-  const nodes = live.filter((e) => k8sOf(e)?.role === "node");
+  const nodes = live.filter(isWorker);
   const pods = live.filter((e) => k8sOf(e)?.role === "pod");
   const svcs = live.filter((e) => k8sOf(e)?.role === "svc");
   const put = new Map<string, DrawElement>();
@@ -222,7 +267,7 @@ export function reconcile(els: readonly DrawElement[], now: number, style: ItemS
   for (const p of pods) {
     const d = k8sOf(p)!;
     const n = d.node ? byId.get(d.node) : undefined;
-    if (!n || k8sOf(n)?.role !== "node") {
+    if (!n || !isWorker(n)) {
       kill(p);
       continue;
     }
@@ -233,10 +278,13 @@ export function reconcile(els: readonly DrawElement[], now: number, style: ItemS
   }
 
   // Services keep their replica count (needs a working control plane).
+  const served = new Set<string>();
   if (status.quorum) {
     for (const s of svcs) {
       const d = k8sOf(s)!;
-      if (!d.app) continue;
+      // Two Services for one app share its pods: the first one counts them.
+      if (!d.app || served.has(d.app)) continue;
+      served.add(d.app);
       const want = Math.max(0, Math.min(40, d.replicas ?? 0));
       const mine = pods.filter((p) => k8sOf(p)!.app === d.app && !remove.has(p.id));
       const active = mine.filter((p) => {
@@ -286,6 +334,7 @@ export function reconcile(els: readonly DrawElement[], now: number, style: ItemS
         let slot = 0;
         while (used.has(slot)) slot++;
         const made = makePod(d.app, target, slot, "Creating", now, style);
+        if (!k8sOf(target)) made.elements = placeInGap(made.elements, target, [...live.filter((e) => !remove.has(e.id)), ...[...put.values()].filter((e) => !byId.has(e.id))]);
         Object.assign(files, made.files);
         for (const m of made.elements) put.set(m.id, m);
         missing--;
@@ -302,6 +351,12 @@ export function reconcile(els: readonly DrawElement[], now: number, style: ItemS
   // Node boxes grow to fit their pods.
   const all = [...pods.filter((p) => !remove.has(p.id)), ...[...put.values()].filter((p) => !byId.has(p.id) && k8sOf(p)?.role === "pod")];
   for (const n of nodes) {
+    if (!k8sOf(n)) {
+      // Room for the pod and its name.
+      const need = Math.max(0, ...all.filter((p) => k8sOf(p)!.node === n.id).map((p) => p.y + p.height + 26 - n.y));
+      if (n.height < need - 0.5) put.set(n.id, mutate(n, { height: need }));
+      continue;
+    }
     const slots = all.filter((p) => k8sOf(p)!.node === n.id).map((p) => k8sOf(p)!.slot ?? 0);
     if (!slots.length) continue;
     const cols = Math.max(1, Math.floor((n.width - 16) / SLOT_W));
@@ -321,7 +376,6 @@ export function reconcile(els: readonly DrawElement[], now: number, style: ItemS
   return { put: [...put.values()], remove, files, vip, status };
 }
 
-/** Pods that aren't serving (drawn faded) and their phase, for badges. */
 /** Service: pods still waiting to be replaced by a rollout restart. */
 export function rolloutLeft(els: readonly DrawElement[], svc: DrawElement): number {
   const d = k8sOf(svc);
@@ -332,6 +386,7 @@ export function rolloutLeft(els: readonly DrawElement[], svc: DrawElement): numb
   }).length;
 }
 
+/** Pods that aren't serving (drawn faded) and their phase, for badges. */
 export function podStates(els: readonly DrawElement[]): Map<string, PodPhase> {
   const out = new Map<string, PodPhase>();
   for (const e of els) {
