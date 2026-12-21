@@ -270,6 +270,9 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
     const d = k8sOf(svc);
     if (d?.role !== "svc" || !d.app || !nodes.has(svc.id)) continue;
     const backends = adj.get(svc.id)!.filter((e) => ["db", "proxy", "store", "cache", "queue", "search", "ws", "broker", "auth", "ext", "ai"].includes(nodes.get(e.to)?.role ?? ""));
+    // … and what it reaches through a VPN or firewall. No way back is recorded:
+    // the tunnel must not look like another road to the pods.
+    const tunnels = adj.get(svc.id)!.filter((e) => e.forward && nodes.get(e.to)?.role === "pass");
     for (const pod of live) {
       const p = k8sOf(pod);
       if (p?.role !== "pod" || p.app !== d.app || !nodes.has(pod.id)) continue;
@@ -279,6 +282,7 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
         adj.get(pod.id)!.push({ to: b.to, arrow: "", forward: true });
         adj.get(b.to)!.push({ to: pod.id, arrow: "", forward: false });
       }
+      for (const v of tunnels) adj.get(pod.id)!.push({ to: v.to, arrow: "", forward: true });
     }
   }
   return { nodes, adj };
@@ -353,6 +357,14 @@ interface Proc {
   gen: Generator<Act, void, void>;
   tr: ReqTrace;
   at: string;
+  /** The last hop ended here, at a VPN or firewall that is down, not where it was going. */
+  stuck?: string;
+}
+/** A connection to another node, directly or through VPNs and firewalls (`via`). */
+interface Link {
+  to: string;
+  forward: boolean;
+  via: string[];
 }
 interface Pool {
   busy: number;
@@ -413,6 +425,10 @@ export class LiveSim {
   private starts: SimNode[] = [];
   /** App → app calls: node → the next nodes its arrows lead on to. */
   private calls = new Map<string, string[]>();
+  /** Everything a node is linked to, also through tunnels (cleared with the graph). */
+  private linked = new Map<string, Link[]>();
+  /** Where the running process's last hop got stuck (see Proc.stuck). */
+  private stuck: string | null = null;
   private nextId = 0;
   /** Next run of each scheduler, monitor and report. */
   private timers = new Map<string, number>();
@@ -432,6 +448,7 @@ export class LiveSim {
   setGraph(g: SimGraph, s: SimSettings) {
     this.g = g;
     this.s = s;
+    this.linked.clear();
     this.problems = graphProblems(g);
     const apps = [...g.nodes.values()].filter((n) => n.role === "app");
     const dist = (onlyUp: boolean) => {
@@ -571,9 +588,52 @@ export class LiveSim {
     return /data ?base|\bdb\b|sql|mongo|postgres|maria/i.test(l) ? l : `Database ${l}`;
   }
   private near(id: string, r: SimRole) {
-    return this.nbrs(id)
-      .map((e) => this.node(e.to))
-      .filter((n): n is SimNode => !!n && n.role === r);
+    return this.links(id)
+      .filter((l) => this.node(l.to)?.role === r)
+      .map((l) => this.end(l));
+  }
+  /** The node at the end of a link; not up when a tunnel on the way is down. */
+  private end(l: Link): SimNode {
+    const n = this.node(l.to)!;
+    return n.up && !l.via.every((v) => this.up(v)) ? { ...n, up: false } : n;
+  }
+  /**
+   * Direct neighbours first, then the nodes behind pass-through ones (app →
+   * VPN → database). Arrows must run the same way all along: two things that
+   * both hang off a firewall are not connected to each other.
+   */
+  private links(id: string): Link[] {
+    let out = this.linked.get(id);
+    if (out) return out;
+    out = this.nbrs(id).map((e) => ({ to: e.to, forward: e.forward, via: [] }));
+    const seen = new Set([id, ...out.map((l) => l.to)]);
+    for (const forward of [true, false]) {
+      const q = out.filter((l) => l.forward === forward && !l.via.length && this.node(l.to)?.role === "pass");
+      const been = new Set(q.map((l) => l.to));
+      while (q.length) {
+        const l = q.shift()!;
+        for (const e of this.nbrs(l.to)) {
+          if (e.forward !== forward || e.to === id || been.has(e.to)) continue;
+          been.add(e.to);
+          const next = { to: e.to, forward, via: [...l.via, l.to] };
+          if (this.node(e.to)?.role === "pass") q.push(next);
+          if (!seen.has(e.to)) (seen.add(e.to), out.push(next));
+        }
+      }
+    }
+    this.linked.set(id, out);
+    return out;
+  }
+  /** Tunnels to go through between two nodes, in order. */
+  private between(a: string, b: string): string[] {
+    const there = this.links(a).find((l) => l.to === b);
+    if (there) return there.via;
+    return [...(this.links(b).find((l) => l.to === a)?.via ?? [])].reverse();
+  }
+  /** Right after a hop: the failure if a tunnel on the way was down. */
+  private cut(from: string, to: string): Served | null {
+    const at = this.stuck;
+    return at ? { outcome: "fail", failedAt: at, error: `${this.L(at)} is down: ${this.L(from)} cannot reach ${this.L(to)}.`, via: this.L(from) } : null;
   }
 
   private spawn(t: number) {
@@ -704,6 +764,12 @@ export class LiveSim {
     if (target.role === "proxy") {
       yield { k: "hop", to: target.id, rw };
       path.push(target.id);
+      const cut = this.cut(app, target.id);
+      if (cut) {
+        yield { k: "work", ms: 1 };
+        yield* this.back(path);
+        return cut;
+      }
       if (!this.up(target.id)) {
         yield { k: "work", ms: 1 };
         yield* this.back(path);
@@ -716,12 +782,18 @@ export class LiveSim {
         const none = !this.near(target.id, "db").length;
         return fail(
           target.id,
-          none ? `${this.L(target.id)} has no database connected to it.` : write ? `${this.L(target.id)} has no primary database up: writes fail.` : `${this.L(target.id)} has no database up for reads.`,
+          none ? `${this.L(target.id)} has no database connected to it.` : write ? `${this.L(target.id)} has no primary database it can reach: writes fail.` : `${this.L(target.id)} has no database it can reach for reads.`,
         );
       }
     }
     yield { k: "hop", to: db.id, rw };
     path.push(db.id);
+    const cut = this.cut(path[path.length - 2], db.id);
+    if (cut) {
+      yield { k: "work", ms: 1 };
+      yield* this.back(path);
+      return { ...cut, via: this.L(app) };
+    }
     if (!this.up(db.id)) {
       yield { k: "work", ms: 1 };
       yield* this.back(path);
@@ -742,10 +814,11 @@ export class LiveSim {
   /** App → file/object storage and back. */
   private *files(app: string, store: SimNode, write: boolean): Generator<Act, Served | null, void> {
     yield { k: "hop", to: store.id, rw: write ? "W" : "R" };
-    const up = this.up(store.id);
+    const cut = this.cut(app, store.id);
+    const up = !cut && this.up(store.id);
     yield { k: "work", ms: up ? store.ms : 1 };
     yield { k: "hop", to: app, back: true };
-    return up ? null : { outcome: "fail", failedAt: store.id, error: `${this.L(store.id)} is down: ${write ? "uploads" : "file reads"} from the app fail.`, via: this.L(app) };
+    return cut ?? (up ? null : { outcome: "fail", failedAt: store.id, error: `${this.L(store.id)} is down: ${write ? "uploads" : "file reads"} from the app fail.`, via: this.L(app) });
   }
 
   /** Call another app server (through balancers on the way) and come back. */
@@ -791,23 +864,27 @@ export class LiveSim {
 
   /** Sign-in services to ask at this node (not the ones traffic passes through). */
   private *signIn(at: string): Generator<Act, Served | null, void> {
-    const all = this.near(at, "auth").filter((n) => !n.inline);
+    // On the way in, a VPN or firewall asks for itself when the request gets there.
+    const direct = this.nbrs(at).map((e) => e.to);
+    const all = this.near(at, "auth").filter((n) => !n.inline && (this.node(at)?.role === "app" || direct.includes(n.id)));
     const a = this.turn(`au:${at}`, all.filter((n) => n.up)) ?? all[0];
     if (!a) return null;
     yield { k: "hop", to: a.id };
-    const up = this.up(a.id);
+    const cut = this.cut(at, a.id);
+    const up = !cut && this.up(a.id);
     yield { k: "work", ms: up ? a.ms : 1 };
     yield { k: "hop", to: at, back: true };
-    return up ? null : { outcome: "fail", failedAt: a.id, error: `${this.L(a.id)} is down: nobody can be signed in.`, via: this.L(at) };
+    return cut ?? (up ? null : { outcome: "fail", failedAt: a.id, error: `${this.L(a.id)} is down: nobody can be signed in.`, via: this.L(at) });
   }
 
   /** App → search engine and back. */
   private *find(app: string, n: SimNode): Generator<Act, Served | null, void> {
     yield { k: "hop", to: n.id };
-    const up = this.up(n.id);
+    const cut = this.cut(app, n.id);
+    const up = !cut && this.up(n.id);
     yield { k: "work", ms: up ? n.ms : 1 };
     yield { k: "hop", to: app, back: true };
-    return up ? null : { outcome: "fail", failedAt: n.id, error: `${this.L(n.id)} is down: searches fail, the rest keeps working.`, via: this.L(app) };
+    return cut ?? (up ? null : { outcome: "fail", failedAt: n.id, error: `${this.L(n.id)} is down: searches fail, the rest keeps working.`, via: this.L(app) });
   }
 
   /** Call an outside service: a try that times out is made again. */
@@ -815,11 +892,13 @@ export class LiveSim {
     const st = this.outside.get(n.id) ?? { calls: 0, retries: 0, failed: 0 };
     this.outside.set(n.id, st);
     st.calls++;
+    let cut: Served | null = null;
     for (let i = 1; i <= TRIES; i++) {
       const now = this.node(n.id) ?? n;
       yield { k: "hop", to: n.id };
-      const bad = !this.up(n.id) || this.rand() * 100 < now.fail;
-      if (Number.isFinite(now.cap)) {
+      cut = this.cut(from, n.id);
+      const bad = !!cut || !this.up(n.id) || this.rand() * 100 < now.fail;
+      if (!cut && Number.isFinite(now.cap)) {
         yield { k: "acq" };
         yield { k: "work", ms: bad ? now.ms * TIMEOUT_X : now.ms };
         yield { k: "rel", node: n.id };
@@ -829,13 +908,17 @@ export class LiveSim {
       if (i < TRIES) st.retries++;
     }
     st.failed++;
+    if (cut) return cut;
     return { outcome: "fail", failedAt: n.id, error: `${this.L(n.id)} timed out ${TRIES} times${this.up(n.id) ? "" : " (it is down)"}.`, via: this.L(from) };
   }
 
+  private *lost(why: Served): Generator<Act, void, void> {
+    yield { k: "end", ...why };
+  }
   /** Every consumer of a broker gets its own copy of a message. */
   private *publish(b: string): Generator<Act, void, void> {
     if (!this.up(b)) return yield { k: "end", outcome: "fail", failedAt: b, error: `${this.L(b)} is down: the event is lost.` };
-    const to = [...new Set(this.nbrs(b).filter((e) => ["worker", "queue", "ws"].includes(this.node(e.to)!.role) || (e.forward && this.node(e.to)!.role === "app")).map((e) => e.to))];
+    const to = [...new Set(this.links(b).filter((e) => ["worker", "queue", "ws"].includes(this.node(e.to)!.role) || (e.forward && this.node(e.to)!.role === "app")).map((e) => e.to))];
     if (!to.length) return yield { k: "end", outcome: "fail", failedAt: b, error: `${this.L(b)} has no consumer connected to it.` };
     for (const c of to) yield { k: "job", gen: () => this.consume(b, c) };
     yield { k: "end", outcome: "db" };
@@ -843,6 +926,11 @@ export class LiveSim {
   private *consume(from: string, id: string): Generator<Act, void, void> {
     const role = this.node(id)?.role;
     yield { k: "hop", to: id };
+    const cut = this.cut(from, id);
+    if (cut) {
+      yield { k: "work", ms: 1 };
+      return yield { k: "end", ...cut };
+    }
     if (!this.up(id)) {
       yield { k: "work", ms: 1 };
       return yield { k: "end", outcome: "fail", failedAt: id, error: role === "ws" ? `${this.L(id)} is down: live updates do not reach the users.` : `${this.L(id)} is down: work from ${this.L(from)} is not done.` };
@@ -885,30 +973,34 @@ export class LiveSim {
     yield { k: "end", outcome: "fail", failedAt: ws, error: `${this.L(ws)} has no way to reach a client.` };
   }
   private *deliver(path: string[]): Generator<Act, void, void> {
-    for (const id of path) yield { k: "hop", to: id };
+    for (const id of path) {
+      yield { k: "hop", to: id };
+      if (this.stuck) return yield { k: "end", outcome: "fail", failedAt: this.stuck, error: `${this.L(this.stuck)} is down: live updates do not reach the users.` };
+    }
     yield { k: "end", outcome: "db" };
   }
 
   /** The scheduler starts one job, taking turns over what it is wired to. */
   private *cronRun(n: SimNode): Generator<Act, void, void> {
-    const all = this.nbrs(n.id).filter((e) => e.forward || this.node(e.to)!.role !== "app").map((e) => this.node(e.to)!);
+    const all = this.links(n.id).filter((e) => e.forward || this.node(e.to)!.role !== "app").map((e) => this.end(e));
     const c = this.turn(`cr:${n.id}`, all.filter((x) => ["app", "worker", "queue", "broker"].includes(x.role)));
     yield { k: "work", ms: n.ms };
     if (!c) return yield { k: "end", outcome: "fail", failedAt: n.id, error: `${this.L(n.id)} has no server, worker or queue to start a job on.` };
-    if (c.role === "queue" || c.role === "broker" || !this.up(c.id)) return yield* this.consume(n.id, c.id);
+    if (c.role === "queue" || c.role === "broker" || !c.up) return yield* this.consume(n.id, c.id);
     yield { k: "hop", to: c.id };
     yield* this.labour(c.id, this.near(c.id, "proxy")[0] ?? this.near(c.id, "db").sort((a, b) => Number(a.db === "replica") - Number(b.db === "replica"))[0]);
   }
 
   /** Monitoring asks one node after the other how it is doing. */
   private *scrape(n: SimNode): Generator<Act, void, void> {
-    const c = this.turn(`mo:${n.id}`, [...new Set(this.nbrs(n.id).map((e) => e.to))]);
+    const c = this.turn(`mo:${n.id}`, [...new Set(this.links(n.id).map((e) => e.to))]);
     if (!c) return yield { k: "end", outcome: "db" };
     yield { k: "hop", to: c };
-    const up = this.up(c);
+    const cut = this.cut(n.id, c);
+    const up = !cut && this.up(c);
     yield { k: "work", ms: 1 };
     yield { k: "hop", to: n.id, back: true };
-    yield up ? { k: "end", outcome: "db" } : { k: "end", outcome: "fail", failedAt: c, error: `${this.L(c)} does not answer.`, via: this.L(n.id) };
+    yield up ? { k: "end", outcome: "db" } : { k: "end", outcome: "fail", failedAt: c, error: cut?.error ?? `${this.L(c)} does not answer.`, via: this.L(n.id) };
   }
 
   /** A report: one heavy read, from a replica if there is one. */
@@ -966,10 +1058,11 @@ export class LiveSim {
       }
       for (const b of this.near(app, "broker")) {
         // A consumer does not publish what it was sent.
-        if (this.nbrs(b.id).some((e) => e.forward && e.to === app) && !this.nbrs(app).some((e) => e.forward && e.to === b.id)) continue;
+        if (this.links(b.id).some((e) => e.forward && e.to === app) && !this.links(app).some((e) => e.forward && e.to === b.id)) continue;
         yield { k: "hop", to: b.id };
+        const cut = this.cut(app, b.id);
         yield { k: "work", ms: b.ms };
-        yield { k: "job", gen: () => this.publish(b.id) };
+        yield { k: "job", gen: () => (cut ? this.lost(cut) : this.publish(b.id)) };
         yield { k: "hop", to: app, back: true };
       }
       for (const w of this.near(app, "ws")) yield { k: "job", gen: () => this.consume(app, w.id) };
@@ -1068,6 +1161,7 @@ export class LiveSim {
 
   private step(p: Proc, t: number) {
     for (let guard = 0; guard < 10000; guard++) {
+      this.stuck = p.stuck ?? null;
       const r = p.gen.next();
       if (r.done) {
         p.tr.end = t;
@@ -1082,11 +1176,25 @@ export class LiveSim {
       const a = r.value;
       switch (a.k) {
         case "hop": {
-          const e = this.nbrs(p.at).find((x) => x.to === a.to) ?? null;
-          const d = this.hopMs(p.at, a.to);
-          p.tr.segs.push({ k: "hop", from: p.at, to: a.to, arrow: e?.arrow || null, forward: e?.forward ?? true, t0: t, t1: t + d, back: !!a.back, ...(a.rw ? { rw: a.rw } : {}) });
-          p.at = a.to;
-          return this.push(t + d, p);
+          p.stuck = undefined;
+          let at = t;
+          for (const to of [...this.between(p.at, a.to), a.to]) {
+            const e = this.nbrs(p.at).find((x) => x.to === to);
+            // Way back out of a tunnel: the same arrow, looked up from the other end.
+            const r2 = e ? undefined : this.nbrs(to).find((x) => x.to === p.at);
+            const d = this.hopMs(p.at, to);
+            p.tr.segs.push({ k: "hop", from: p.at, to, arrow: (e ?? r2)?.arrow || null, forward: e ? e.forward : r2 ? !r2.forward : true, t0: at, t1: at + d, back: !!a.back, ...(a.rw ? { rw: a.rw } : {}) });
+            p.at = to;
+            at += d;
+            if (to === a.to || a.back) continue;
+            const n = this.node(to);
+            if (!n?.up) {
+              p.stuck = to;
+              break;
+            }
+            if (n.ms) p.tr.segs.push({ k: "at", node: to, t0: at, t1: (at += n.ms), wait: false });
+          }
+          return this.push(at, p);
         }
         case "work":
           p.tr.segs.push({ k: "at", node: p.at, t0: t, t1: t + a.ms, wait: false });
