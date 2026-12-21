@@ -99,7 +99,7 @@ export class SimPlayer {
     return a && b ? [a, b] : null;
   }
 
-  private where(r: ReqTrace, t: number): { p: Point; back: boolean; wait: boolean } | null {
+  private where(r: ReqTrace, t: number): { p: Point; back: boolean; wait: boolean; rw?: "R" | "W" } | null {
     if (t < r.start || t > r.end) return null;
     let last: Seg | null = null;
     for (const s of r.segs) {
@@ -107,7 +107,7 @@ export class SimPlayer {
         if (s.k === "hop") {
           const path = this.hopPath(s);
           if (!path) return null;
-          return { p: along(path, (t - s.t0) / Math.max(0.001, s.t1 - s.t0)), back: s.back, wait: false };
+          return { p: along(path, (t - s.t0) / Math.max(0.001, s.t1 - s.t0)), back: s.back, wait: false, rw: s.rw };
         }
         const c = this.center(s.node);
         return c ? { p: c, back: false, wait: s.wait } : null;
@@ -161,6 +161,19 @@ export class SimPlayer {
       }
       const fill = r.job ? OUTCOME_COLOR.job : w.back && r.outcome ? OUTCOME_COLOR[r.outcome] : OUTCOME_COLOR.going;
       env(x, y, fill, w.wait ? 0.75 : 1);
+      // Queries say whether they read or write (visible split at a DB proxy).
+      if (w.rw) {
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = col(w.rw === "W" ? "#e8590c" : "#1c7ed6");
+        ctx.beginPath();
+        ctx.arc(x + W / 2, y - H / 2, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = col("#ffffff");
+        ctx.font = "700 10px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(w.rw, x + W / 2, y - H / 2 + 0.5);
+      }
     }
     ctx.globalAlpha = 1;
     // Busy badges.

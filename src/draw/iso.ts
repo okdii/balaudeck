@@ -21,7 +21,9 @@ export type IsoKind =
   | "database"
   | "queue"
   | "worker"
+  | "proxysql"
   | "storage"
+  | "objstore"
   | "gateway"
   | "firewall"
   | "cloud"
@@ -48,7 +50,9 @@ export const ISO_KINDS: { kind: IsoKind; label: string; color: string; badge: st
   { kind: "database", label: "Database", color: "#4c6ef5", badge: "database" },
   { kind: "queue", label: "Queue", color: "#f6c343", badge: "queue" },
   { kind: "worker", label: "Worker", color: "#f783ac", badge: "settings" },
-  { kind: "storage", label: "Storage", color: "#ff922b", badge: "storage" },
+  { kind: "proxysql", label: "ProxySQL", color: "#e8590c", badge: "network" },
+  { kind: "storage", label: "Storage", color: "#748ffc", badge: "server" },
+  { kind: "objstore", label: "Object Storage", color: "#40c057", badge: "storage" },
   { kind: "gateway", label: "API gateway", color: "#9775fa", badge: "gateway" },
   { kind: "firewall", label: "Firewall", color: "#e8590c", badge: "shield" },
   { kind: "cloud", label: "Cloud", color: "#74c0fc", badge: "cloud" },
@@ -369,12 +373,67 @@ const DRAW = {
     s.raw(`<circle cx="${f(x)}" cy="${f(y)}" r="3.5" fill="#e9ecef" stroke="${OUT}" stroke-width="0.8"/><circle cx="${f(x + 3)}" cy="${f(y - 5)}" r="2.5" fill="#e9ecef" stroke="${OUT}" stroke-width="0.8"/>`);
   },
   storage(s, c) {
-    const b = s.box(0, 0, 0, 46, 46, 24, shade(c));
-    s.faceLine(b.left, [[0, 8], [46, 8]], mix(c, "#000000", 0.3), 1.2);
-    s.faceLine(b.right, [[0, 8], [46, 8]], mix(c, "#000000", 0.4), 1.2);
-    s.rectOn(b.left, 17, 12, 12, 6, "#ffffff", OUT, 0.8);
-    s.rectOn(b.top, 6, 6, 34, 34, mix(c, "#000000", 0.15), OUT, 0.8);
-    s.rectOn(b.top, 6, 6, 34, 6, mix(c, "#ffffff", 0.2), "none");
+    // Disk array (NAS / SAN): drive bays in front, a drive pulled half out.
+    const b = s.box(0, 0, 0, 58, 40, 34, shade(c));
+    for (let r = 0; r < 2; r++)
+      for (let k = 0; k < 4; k++) {
+        s.rectOn(b.left, 4 + k * 13, 4 + r * 14, 11, 12, "#eef0f8", OUT, 0.8);
+        s.faceLine(b.left, [[6.5 + k * 13, 7 + r * 14], [12.5 + k * 13, 7 + r * 14]], "#9aa1b9", 1.3);
+        s.circleOn(b.left, 9.5 + k * 13, 12.5 + r * 14, 1.4, r * 4 + k === 6 ? "#ffd43b" : "#69db7c", OUT, 0.5, 8);
+      }
+    for (let i = 0; i < 4; i++) s.faceLine(b.right, [[7, 8 + i * 6], [33, 8 + i * 6]], mix(c, "#000000", 0.45), 1.6);
+    // Platter on top.
+    s.circleOn(b.top, 29, 20, 15, "#d5d9e8", OUT, 1, 28);
+    s.circleOn(b.top, 29, 20, 4.5, c, OUT, 0.9, 16);
+    s.faceLine(b.top, [[50, 33], [36, 24]], DARK, 2.2);
+  },
+  proxysql(s, c) {
+    // Switch box: one way in, split to a writer (orange) and readers (blue).
+    const b = s.box(0, 0, 0, 60, 52, 14, shade(c));
+    for (let i = 0; i < 5; i++) s.rectOn(b.left, 6 + i * 10, 4, 7, 6, DARK, OUT, 0.7);
+    for (let i = 0; i < 3; i++) s.circleOn(b.right, 14 + i * 12, 7, 2, i === 2 ? "#ffd43b" : "#69db7c", OUT, 0.6, 10);
+    s.rectOn(b.top, 4, 4, 52, 44, mix(c, "#ffffff", 0.72), OUT, 0.8);
+    const fl = (u: number, v: number): [number, number, number] => [u, v, 14];
+    const W = "#e8590c",
+      R = "#1c7ed6";
+    s.faceLine(fl, [[30, 45], [30, 28], [14, 16]], W, 2.6);
+    s.faceLine(fl, [[30, 28], [45, 14]], R, 2.6);
+    s.faceLine(fl, [[30, 28], [47, 34]], R, 2.6);
+    const cyl = (x: number, y: number, col: string) => {
+      s.cylinder(x, y, 14, 6, 6, col, mix(col, "#ffffff", 0.4));
+      s.cylinder(x, y, 20, 6, 6, col, mix(col, "#ffffff", 0.4));
+    };
+    cyl(13, 14, W);
+    cyl(46, 12, R);
+    cyl(48, 36, R);
+    s.face(fl, [[30, 22], [36, 28], [30, 34], [24, 28]], "#ffffff", OUT, 1.1);
+  },
+  objstore(s, c) {
+    // Bucket with a cube, a ball and a file sticking out.
+    const P = 24; // centre of the bucket on the floor
+    const [bx, by] = s.pt(P, P, 0),
+      [tx, ty] = s.pt(P, P, 32);
+    const r0 = 18,
+      r1 = 28;
+    const ell = (r: number) => `${f(r)} ${f(r / 2)}`;
+    s.grow(tx - r1, ty - r1 / 2);
+    s.grow(tx + r1, by + r0 / 2);
+    // Inside of the rim.
+    s.raw(`<ellipse cx="${f(tx)}" cy="${f(ty)}" rx="${r1}" ry="${r1 / 2}" fill="${mix(c, "#000000", 0.45)}" stroke="${OUT}" stroke-width="1.3"/>`);
+    s.box(P - 13, P - 10, 27, 14, 14, 16, shade("#ffa94d"));
+    s.sphere(P + 9, P - 7, 38, 8, "#4dabf7");
+    const pg = (u: number, v: number): [number, number, number] => [P - 7 + u, P + 7, 52 - v];
+    s.face(pg, [[0, 0], [10, 0], [15, 5], [15, 24], [0, 24]], "#ffffff", OUT, 1);
+    for (let i = 0; i < 3; i++) s.faceLine(pg, [[3, 7 + i * 4], [12, 7 + i * 4]], "#9aa1b9", 1.2);
+    // Front of the bucket, over what it holds.
+    const g = "bk";
+    s.defs.push(
+      `<linearGradient id="${g}" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${mix(c, "#ffffff", 0.25)}"/><stop offset="0.55" stop-color="${c}"/><stop offset="1" stop-color="${mix(c, "#000000", 0.28)}"/></linearGradient>`,
+    );
+    s.raw(
+      `<path d="M ${f(tx - r1)} ${f(ty)} L ${f(bx - r0)} ${f(by)} A ${ell(r0)} 0 0 0 ${f(bx + r0)} ${f(by)} L ${f(tx + r1)} ${f(ty)} A ${ell(r1)} 0 0 1 ${f(tx - r1)} ${f(ty)} Z" fill="url(#${g})" stroke="${OUT}" stroke-width="1.3" stroke-linejoin="round"/>`,
+      );
+    s.raw(`<path d="M ${f(tx - 24.5)} ${f(ty + 11)} A 24.5 12.2 0 0 0 ${f(tx + 24.5)} ${f(ty + 11)}" fill="none" stroke="#ffffff" stroke-width="2.4" opacity="0.75"/>`);
   },
   gateway(s, c) {
     const sh = shade(c);

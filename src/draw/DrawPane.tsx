@@ -20,7 +20,7 @@ import { k8sOf, rolloutLeft } from "./k8s";
 import { SimPanel } from "./SimPanel";
 import { StepsBar, focusSets } from "./StepsPanel";
 import { FLOW_STYLES, fxOf, isDarkColor, THEMES, type FlowSpeed, type FlowStyle, type Fx, type Pattern, type Theme } from "./themes";
-import { roleOf, simCfgOf, SIM_ROLES, type SimRole } from "./sim";
+import { roleOf, simCfgOf, SIM_ROLES, type DbRole, type SimRole } from "./sim";
 
 interface Props {
   drawing: DrawingRec;
@@ -1275,6 +1275,33 @@ export default function DrawPane({ drawing, onSave }: Props) {
                   </label>
                 )}
               </div>
+            </Section>
+          )}
+          {simNode && roleOf(simNode) === "proxy" && (
+            <Section label="Reads sent to replicas">
+              <Choice<number>
+                value={simCfgOf(simNode).reads ?? 100}
+                options={[
+                  [100, "100%"],
+                  [80, "80%"],
+                  [50, "50%"],
+                  [0, "No split"],
+                ]}
+                onPick={(v) => engineRef.current?.setSimCfg([simNode.id], { reads: v === 100 ? undefined : v })}
+              />
+            </Section>
+          )}
+          {simNode && roleOf(simNode) === "db" && (
+            <Section label="Database role">
+              <Choice<DbRole | "auto">
+                value={simCfgOf(simNode).db ?? "auto"}
+                options={[
+                  ["auto", "Auto"],
+                  ["primary", "Primary"],
+                  ["replica", "Replica"],
+                ]}
+                onPick={(v) => engineRef.current?.setSimCfg([simNode.id], { db: v === "auto" ? undefined : v })}
+              />
             </Section>
           )}
           {simNode && roleOf(simNode) && roleOf(simNode) !== "client" && k8sOf(simNode)?.role !== "pod" && (

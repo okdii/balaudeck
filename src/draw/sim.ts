@@ -9,7 +9,7 @@ import type { DrawElement, LinearElement } from "./types";
 import { isoOf, type IsoKind } from "./iso";
 import { k8sOf, podServing } from "./k8s";
 
-export type SimRole = "client" | "dns" | "cdn" | "lb" | "app" | "cache" | "db" | "queue" | "worker" | "pass" | "k8snode" | "cp";
+export type SimRole = "client" | "dns" | "cdn" | "lb" | "app" | "cache" | "db" | "proxy" | "store" | "queue" | "worker" | "pass" | "k8snode" | "cp";
 
 export const SIM_ROLES: { role: SimRole; label: string }[] = [
   { role: "client", label: "Client" },
@@ -19,7 +19,9 @@ export const SIM_ROLES: { role: SimRole; label: string }[] = [
   { role: "pass", label: "Pass-through" },
   { role: "app", label: "App server" },
   { role: "cache", label: "Cache" },
+  { role: "proxy", label: "DB proxy (read/write split)" },
   { role: "db", label: "Database" },
+  { role: "store", label: "File / object storage" },
   { role: "queue", label: "Queue" },
   { role: "worker", label: "Background worker" },
   { role: "k8snode", label: "K8s worker node" },
@@ -33,7 +35,12 @@ export interface SimNodeCfg {
   /** Concurrent slots (app workers, DB connections, background workers). */
   cap?: number;
   up?: boolean;
+  /** Database: primary (takes writes) or replica (reads only); unset = worked out from the drawing. */
+  db?: DbRole;
+  /** DB proxy: percent of reads sent to replicas (default 100; 0 = no split). */
+  reads?: number;
 }
+export type DbRole = "primary" | "replica";
 
 export interface SimSettings {
   count: number;
@@ -86,7 +93,9 @@ const KIND_ROLE: Record<IsoKind, SimRole> = {
   api: "app",
   cache: "cache",
   database: "db",
-  storage: "db",
+  storage: "store",
+  objstore: "store",
+  proxysql: "proxy",
   queue: "queue",
   worker: "worker",
   docker: "app",
@@ -99,7 +108,7 @@ const KIND_ROLE: Record<IsoKind, SimRole> = {
   registry: "pass",
 };
 
-const DEFAULT_MS: Record<SimRole, number> = { client: 0, dns: 8, cdn: 2, lb: 1, pass: 1, app: 11, cache: 1, db: 12, queue: 1, worker: 15, k8snode: 0, cp: 0 };
+const DEFAULT_MS: Record<SimRole, number> = { client: 0, dns: 8, cdn: 2, lb: 1, pass: 1, app: 11, cache: 1, proxy: 1, db: 12, store: 6, queue: 1, worker: 15, k8snode: 0, cp: 0 };
 
 export const simCfgOf = (el: DrawElement): SimNodeCfg => (el.customData?.sim as SimNodeCfg | undefined) ?? {};
 
@@ -123,6 +132,10 @@ export interface SimNode {
   ms: number;
   cap: number;
   up: boolean;
+  /** Databases: known primary / replica (undefined = nothing in the drawing says). */
+  db?: DbRole;
+  /** DB proxies: percent of reads sent to replicas. */
+  reads?: number;
 }
 
 export interface SimEdge {
@@ -153,7 +166,7 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
       SIM_ROLES.find((r) => r.role === role)!.label;
     const defCap = role === "app" ? s.workers : role === "db" ? s.dbConns : role === "worker" ? 2 : Infinity;
     const up = cfg.up !== false && podServing(el, (id) => byId.get(id));
-    nodes.set(el.id, { id: el.id, role, label, ms: cfg.ms ?? DEFAULT_MS[role], cap: cfg.cap ?? defCap, up });
+    nodes.set(el.id, { id: el.id, role, label, ms: cfg.ms ?? DEFAULT_MS[role], cap: cfg.cap ?? defCap, up, ...(role === "db" ? { db: cfg.db } : {}), ...(role === "proxy" ? { reads: cfg.reads ?? 100 } : {}) });
     owner.set(el.id, el.id);
     if (gid) for (const m of live) if (m.groupIds.includes(gid) && !owner.has(m.id) && !roleOf(m)) owner.set(m.id, el.id);
   }
@@ -167,12 +180,34 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
     adj.get(from)!.push({ to, arrow: a.id, forward: true });
     adj.get(to)!.push({ to: from, arrow: a.id, forward: false });
   }
+  // Replication arrows between databases say which is which: the source is the
+  // primary, the target a replica. Failing that, their names.
+  const into = new Set<string>(),
+    outOf = new Set<string>(),
+    peers = new Set<string>();
+  for (const [id, es] of adj)
+    for (const e of es) {
+      if (!e.forward || nodes.get(id)!.role !== "db" || nodes.get(e.to)!.role !== "db") continue;
+      outOf.add(id);
+      into.add(e.to);
+      // An arrow each way: multi-primary. (One arrow with two heads is not a
+      // sign of that: isometric diagrams draw every solid link that way.)
+      if (adj.get(e.to)!.some((x) => x.forward && x.to === id)) (peers.add(id), peers.add(e.to));
+    }
+  for (const n of nodes.values()) {
+    if (n.role !== "db" || n.db) continue;
+    if (peers.has(n.id)) n.db = "primary";
+    else if (into.has(n.id)) n.db = "replica";
+    else if (outOf.has(n.id)) n.db = "primary";
+    else if (/replica|slave|standby|secondary|read[- ]?only|reader/i.test(n.label)) n.db = "replica";
+    else if (/primary|master|writer/i.test(n.label)) n.db = "primary";
+  }
   // Kubernetes Services reach their pods by label (no arrows), and the pods
   // use whatever the Service is wired to behind it (DB, cache, queue).
   for (const svc of live) {
     const d = k8sOf(svc);
     if (d?.role !== "svc" || !d.app || !nodes.has(svc.id)) continue;
-    const backends = adj.get(svc.id)!.filter((e) => ["db", "cache", "queue"].includes(nodes.get(e.to)?.role ?? ""));
+    const backends = adj.get(svc.id)!.filter((e) => ["db", "proxy", "store", "cache", "queue"].includes(nodes.get(e.to)?.role ?? ""));
     for (const pod of live) {
       const p = k8sOf(pod);
       if (p?.role !== "pod" || p.app !== d.app || !nodes.has(pod.id)) continue;
@@ -191,7 +226,7 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
 
 /** Envelope state: travelling along an arrow, or sitting at a node. */
 export type Seg =
-  | { k: "hop"; from: string; to: string; arrow: string | null; forward: boolean; t0: number; t1: number; back: boolean }
+  | { k: "hop"; from: string; to: string; arrow: string | null; forward: boolean; t0: number; t1: number; back: boolean; rw?: "R" | "W" }
   | { k: "at"; node: string; t0: number; t1: number; wait: boolean };
 
 export type Outcome = "hit" | "db" | "edge" | "fail";
@@ -235,12 +270,20 @@ function rng(seed: number) {
 }
 
 type Act =
-  | { k: "hop"; to: string; back?: boolean }
+  | { k: "hop"; to: string; back?: boolean; rw?: "R" | "W" }
   | { k: "work"; ms: number }
   | { k: "acq" }
   | { k: "rel"; node: string }
   | { k: "job"; gen: () => Generator<Act, void, void> }
   | { k: "end"; outcome: Outcome; failedAt?: string; error?: string; via?: string };
+
+/** What came of handling a request at an app server. */
+interface Served {
+  outcome: Outcome;
+  failedAt?: string;
+  error?: string;
+  via?: string;
+}
 
 interface Proc {
   gen: Generator<Act, void, void>;
@@ -254,6 +297,8 @@ interface Pool {
 }
 
 const FRONT: SimRole[] = ["client", "cdn", "lb", "pass", "app"];
+/** What an app server can call, or call through, to reach another app server. */
+const CALLABLE: SimRole[] = ["app", "lb", "pass", "cdn"];
 
 /** Problems that stop a run before it starts. */
 export function graphProblems(g: SimGraph): string[] {
@@ -280,6 +325,8 @@ export class LiveSim {
   ok = 0;
   failed = 0;
   dbQueries = 0;
+  /** Reads and writes served per database. */
+  rw = new Map<string, { r: number; w: number }>();
   now = 0;
   problems: string[] = [];
 
@@ -294,6 +341,8 @@ export class LiveSim {
   private dAll = new Map<string, number>();
   private dUp = new Map<string, number>();
   private starts: SimNode[] = [];
+  /** App → app calls: node → the next nodes its arrows lead on to. */
+  private calls = new Map<string, string[]>();
   private nextId = 0;
   /** Loop mode: next spawn time and interval (ms); null = no loop. */
   private loopNext: number | null = null;
@@ -330,6 +379,7 @@ export class LiveSim {
     };
     this.dAll = dist(false);
     this.dUp = dist(true);
+    this.calls = this.callMap();
     // Requests start at the outermost client (a user in front of a browser
     // starts there and passes through the browser).
     const clients = [...g.nodes.values()].filter((n) => n.role === "client");
@@ -474,24 +524,205 @@ export class LiveSim {
     return ties[i % ties.length];
   }
 
+  /**
+   * Arrows drawn from an app server to another one (directly or through a
+   * balancer) are calls it makes. Arrows that lead back round to the caller
+   * are left out: calls must end, and pools waiting on each other would jam.
+   */
+  private callMap() {
+    const fwd = (id: string) => this.nbrs(id).filter((e) => e.forward && CALLABLE.includes(this.node(e.to)!.role)).map((e) => e.to);
+    const reach = new Map<string, Set<string>>();
+    for (const n of this.g.nodes.values()) {
+      if (!CALLABLE.includes(n.role)) continue;
+      const seen = new Set([n.id]);
+      const all = new Set<string>();
+      const q = [n.id];
+      while (q.length)
+        for (const to of fwd(q.pop()!)) {
+          all.add(to);
+          if (!seen.has(to)) (seen.add(to), q.push(to));
+        }
+      reach.set(n.id, all);
+    }
+    const out = new Map<string, string[]>();
+    for (const [id] of reach) {
+      const to = [...new Set(fwd(id))].filter((d) => {
+        const r = reach.get(d)!;
+        return !r.has(id) && (this.node(d)!.role === "app" || [...r].some((x) => this.node(x)!.role === "app"));
+      });
+      if (to.length) out.set(id, to);
+    }
+    return out;
+  }
+  private callable(id: string): boolean {
+    const n = this.node(id);
+    return !!n && n.up && (n.role === "app" || (this.calls.get(id) ?? []).some((x) => this.callable(x)));
+  }
+  /** Next node to call from here: takes turns over the healthy ones. */
+  private nextCall(id: string): string | null {
+    const all = this.calls.get(id) ?? [];
+    const up = all.filter((x) => this.callable(x));
+    return this.turn(`call:${id}`, up.length ? up : all);
+  }
+  private turn<T>(key: string, xs: T[]): T | null {
+    if (!xs.length) return null;
+    const i = this.rr.get(key) ?? 0;
+    this.rr.set(key, i + 1);
+    return xs[i % xs.length];
+  }
+
   private *back(path: string[]): Generator<Act, void, void> {
     for (let i = path.length - 1; i > 0; i--) yield { k: "hop", to: path[i - 1], back: true };
   }
 
-  /** App → DB and back. Returns false if the DB was down. */
-  private *query(app: string, db: string): Generator<Act, boolean, void> {
-    yield { k: "hop", to: db };
-    if (!this.up(db)) {
+  /** The database a proxy sends a query to; null when none can take it. */
+  private route(proxy: SimNode, write: boolean): SimNode | null {
+    const all = this.near(proxy.id, "db");
+    const primary = all.filter((d) => d.db === "primary");
+    const rest = all.filter((d) => !d.db);
+    // Nothing in the drawing says which is the primary: the first one wired up.
+    if (!primary.length && rest.length) primary.push(rest.shift()!);
+    const replicas = [...all.filter((d) => d.db === "replica"), ...rest].filter((d) => d.up);
+    const main = this.turn(`w:${proxy.id}`, primary.filter((d) => d.up));
+    if (write) return main;
+    const share = proxy.reads ?? 100;
+    if (share <= 0) return main;
+    const split = this.rand() * 100 < share;
+    // Reads survive the loss of either side.
+    return split || !main ? (this.turn(`r:${proxy.id}`, replicas) ?? main) : main;
+  }
+
+  /** One query from an app (through its DB proxy if it has one) and back. Returns why it failed. */
+  private *query(app: string, target: SimNode, write: boolean): Generator<Act, Served | null, void> {
+    const rw = write ? "W" : "R";
+    const what = write ? "writes" : "reads";
+    const path = [app];
+    let db: SimNode | null = target;
+    const fail = (at: string, error: string): Served => ({ outcome: "fail", failedAt: at, error, via: this.L(app) });
+    if (target.role === "proxy") {
+      yield { k: "hop", to: target.id, rw };
+      path.push(target.id);
+      if (!this.up(target.id)) {
+        yield { k: "work", ms: 1 };
+        yield* this.back(path);
+        return fail(target.id, `${this.L(target.id)} is down: the app cannot reach any database.`);
+      }
+      yield { k: "work", ms: target.ms };
+      db = this.route(this.node(target.id) ?? target, write);
+      if (!db) {
+        yield* this.back(path);
+        const none = !this.near(target.id, "db").length;
+        return fail(
+          target.id,
+          none ? `${this.L(target.id)} has no database connected to it.` : write ? `${this.L(target.id)} has no primary database up: writes fail.` : `${this.L(target.id)} has no database up for reads.`,
+        );
+      }
+    }
+    yield { k: "hop", to: db.id, rw };
+    path.push(db.id);
+    if (!this.up(db.id)) {
       yield { k: "work", ms: 1 };
-      yield { k: "hop", to: app, back: true };
-      return false;
+      yield* this.back(path);
+      return fail(db.id, `${this.dbName(db.id)} is down: ${what} from the app fail.`);
     }
     yield { k: "acq" };
-    yield { k: "work", ms: this.node(db)?.ms ?? 12 };
-    yield { k: "rel", node: db };
+    yield { k: "work", ms: this.node(db.id)?.ms ?? 12 };
+    yield { k: "rel", node: db.id };
     this.dbQueries++;
+    const n = this.rw.get(db.id) ?? { r: 0, w: 0 };
+    if (write) n.w++;
+    else n.r++;
+    this.rw.set(db.id, n);
+    yield* this.back(path);
+    return null;
+  }
+
+  /** App → file/object storage and back. */
+  private *files(app: string, store: SimNode, write: boolean): Generator<Act, Served | null, void> {
+    yield { k: "hop", to: store.id, rw: write ? "W" : "R" };
+    const up = this.up(store.id);
+    yield { k: "work", ms: up ? store.ms : 1 };
     yield { k: "hop", to: app, back: true };
-    return true;
+    return up ? null : { outcome: "fail", failedAt: store.id, error: `${this.L(store.id)} is down: ${write ? "uploads" : "file reads"} from the app fail.`, via: this.L(app) };
+  }
+
+  /** Call another app server (through balancers on the way) and come back. */
+  private *call(from: string, first: string): Generator<Act, Served, void> {
+    const path = [from];
+    let nx: string | null = first;
+    for (;;) {
+      const prev = path[path.length - 1];
+      if (!nx) {
+        yield* this.back(path);
+        return { outcome: "fail", failedAt: prev, error: `No route from ${this.L(prev)} to an app server.`, via: this.L(from) };
+      }
+      yield { k: "hop", to: nx };
+      path.push(nx);
+      const n = this.node(nx);
+      if (!n || !n.up) {
+        yield { k: "work", ms: 1 };
+        yield* this.back(path);
+        return { outcome: "fail", failedAt: nx, error: `${this.L(nx)} is down or not ready; ${this.L(prev)} calls it.`, via: this.L(from) };
+      }
+      if (n.role === "app") break;
+      if (n.ms) yield { k: "work", ms: n.ms };
+      nx = this.nextCall(nx);
+    }
+    const r = yield* this.serve(path[path.length - 1]);
+    yield* this.back(path);
+    return r;
+  }
+
+  /** Handle a request at an app server: call on, then cache, database, files and queue. */
+  private *serve(app: string): Generator<Act, Served, void> {
+    yield { k: "acq" };
+    // Went down while this request waited for a worker.
+    if (!this.up(app)) {
+      yield { k: "rel", node: app };
+      return { outcome: "fail", failedAt: app, error: `${this.L(app)} went down while the request waited for a free worker.` };
+    }
+    yield { k: "work", ms: this.node(app)?.ms ?? 11 };
+    const r = yield* this.handle(app);
+    yield { k: "rel", node: app };
+    return r;
+  }
+
+  private *handle(app: string): Generator<Act, Served, void> {
+    const next = this.nextCall(app);
+    const down = next ? yield* this.call(app, next) : null;
+    if (down?.outcome === "fail") return down;
+    const cache = this.near(app, "cache").find((c) => c.up);
+    // An app wired to a proxy talks to its databases through it.
+    const proxies = this.near(app, "proxy");
+    const db: SimNode | undefined = this.turn(`px:${app}`, proxies.filter((x) => x.up)) ?? proxies[0] ?? this.near(app, "db")[0];
+    const stores = this.near(app, "store");
+    const store = this.turn(`st:${app}`, stores.filter((x) => x.up)) ?? stores[0];
+    let outcome: Outcome = down && !cache && !db && !store ? down.outcome : "db";
+    let hit = false;
+    if (cache) {
+      yield { k: "hop", to: cache.id };
+      yield { k: "work", ms: cache.ms };
+      yield { k: "hop", to: app, back: true };
+      hit = this.rand() * 100 < this.s.cacheHit;
+    }
+    if (hit) outcome = "hit";
+    else {
+      const bad = db ? yield* this.query(app, db, false) : store ? yield* this.files(app, store, false) : null;
+      if (bad) return bad;
+    }
+    const q = this.near(app, "queue")[0];
+    if (this.rand() * 100 < this.s.writes) {
+      const bad = (db ? yield* this.query(app, db, true) : null) ?? (store ? yield* this.files(app, store, true) : null);
+      if (bad) return bad;
+      if (q && q.up) {
+        yield { k: "hop", to: q.id };
+        yield { k: "work", ms: q.ms };
+        yield { k: "job", gen: () => this.emailJob(q.id) };
+        yield { k: "hop", to: app, back: true };
+      }
+      if (db || store || q || !down) outcome = "db";
+    }
+    return { outcome };
   }
 
   private *emailJob(queue: string): Generator<Act, void, void> {
@@ -551,52 +782,9 @@ export class LiveSim {
         return yield { k: "end", outcome: "edge" };
       }
     }
-    const app = cur;
-    yield { k: "acq" };
-    // Went down while this request waited for a worker.
-    if (!this.up(app)) {
-      yield { k: "rel", node: app };
-      yield* this.back(path);
-      return yield { k: "end", outcome: "fail", failedAt: app, error: `${this.L(app)} went down while the request waited for a free worker.` };
-    }
-    yield { k: "work", ms: this.node(app)?.ms ?? 11 };
-    let outcome: Outcome = "db";
-    let failed: string | undefined;
-    const cache = this.near(app, "cache").find((c) => c.up);
-    let hit = false;
-    if (cache) {
-      yield { k: "hop", to: cache.id };
-      yield { k: "work", ms: cache.ms };
-      yield { k: "hop", to: app, back: true };
-      hit = this.rand() * 100 < this.s.cacheHit;
-    }
-    const db = this.near(app, "db")[0];
-    let why = "";
-    let via: string | undefined;
-    if (hit) outcome = "hit";
-    else if (db && !(yield* this.query(app, db.id))) {
-      failed = db.id;
-      why = `${this.dbName(db.id)} is down: reads from the app fail${cache ? " on a cache miss" : ""}.`;
-      via = this.L(app);
-    }
-    if (!failed && this.rand() * 100 < this.s.writes) {
-      if (db && !(yield* this.query(app, db.id))) {
-        failed = db.id;
-        why = `${this.dbName(db.id)} is down: writes from the app fail.`;
-        via = this.L(app);
-      }
-      const q = this.near(app, "queue")[0];
-      if (!failed && q && q.up) {
-        yield { k: "hop", to: q.id };
-        yield { k: "work", ms: q.ms };
-        yield { k: "job", gen: () => this.emailJob(q.id) };
-        yield { k: "hop", to: app, back: true };
-      }
-      if (!failed) outcome = "db";
-    }
-    yield { k: "rel", node: app };
+    const r = yield* this.serve(cur);
     yield* this.back(path);
-    yield failed ? { k: "end", outcome: "fail", failedAt: failed, error: why, via } : { k: "end", outcome };
+    yield { k: "end", ...r };
   }
 
   private pool(id: string) {
@@ -641,7 +829,7 @@ export class LiveSim {
         case "hop": {
           const e = this.nbrs(p.at).find((x) => x.to === a.to) ?? null;
           const d = this.hopMs(p.at, a.to);
-          p.tr.segs.push({ k: "hop", from: p.at, to: a.to, arrow: e?.arrow || null, forward: e?.forward ?? true, t0: t, t1: t + d, back: !!a.back });
+          p.tr.segs.push({ k: "hop", from: p.at, to: a.to, arrow: e?.arrow || null, forward: e?.forward ?? true, t0: t, t1: t + d, back: !!a.back, ...(a.rw ? { rw: a.rw } : {}) });
           p.at = a.to;
           return this.push(t + d, p);
         }

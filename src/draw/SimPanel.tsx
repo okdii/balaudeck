@@ -117,7 +117,7 @@ export function SimPanel({ eng, version, onClose }: Props) {
   const t = cur?.now ?? 0;
   const maxT = Math.max(1, ...chart.map((x) => (x.end === Infinity ? t - x.start : x.end - x.start)));
   const toggles = [...graph.nodes.values()].filter((n) => {
-    if (!["app", "db", "cache", "lb", "cdn", "worker", "pass", "k8snode", "cp"].includes(n.role)) return false;
+    if (!["app", "db", "proxy", "store", "cache", "lb", "cdn", "worker", "pass", "k8snode", "cp"].includes(n.role)) return false;
     const el = eng.get(n.id);
     return !(el && k8sOf(el)?.role === "pod");
   });
@@ -294,6 +294,25 @@ export function SimPanel({ eng, version, onClose }: Props) {
               <span>DB queries</span>
             </div>
           </div>
+
+          {cur.rw.size > 0 && (
+            <>
+              <div className="draw-sim-label">Reads and writes per database</div>
+              {[...graph.nodes.values()]
+                .filter((n) => cur.rw.has(n.id))
+                .map((n) => (
+                  <div key={n.id} className="draw-sim-busy">
+                    <span>
+                      {maskText(n.label)}
+                      {n.db ? ` (${n.db})` : ""}
+                    </span>
+                    <b>
+                      {cur.rw.get(n.id)!.r} R · {cur.rw.get(n.id)!.w} W
+                    </b>
+                  </div>
+                ))}
+            </>
+          )}
 
           {pools.length > 0 && (
             <>
