@@ -117,7 +117,7 @@ export function SimPanel({ eng, version, onClose }: Props) {
   const t = cur?.now ?? 0;
   const maxT = Math.max(1, ...chart.map((x) => (x.end === Infinity ? t - x.start : x.end - x.start)));
   const toggles = [...graph.nodes.values()].filter((n) => {
-    if (!["app", "db", "proxy", "store", "cache", "lb", "cdn", "worker", "pass", "k8snode", "cp"].includes(n.role)) return false;
+    if (!["app", "db", "proxy", "store", "cache", "lb", "cdn", "worker", "pass", "k8snode", "cp", "queue", "search", "ws", "broker", "cron", "auth", "ext", "ai", "monitor", "bi"].includes(n.role)) return false;
     const el = eng.get(n.id);
     return !(el && k8sOf(el)?.role === "pod");
   });
@@ -132,7 +132,7 @@ export function SimPanel({ eng, version, onClose }: Props) {
     for (const x of [...src, ...(cur?.jobs ?? [])]) {
       if (x.outcome !== "fail") continue;
       const why = x.error || "Failed (no reason recorded).";
-      const k = x.job ? `Background job: ${why}` : why;
+      const k = x.check ? `Monitoring alert: ${why}` : x.job ? `Background job: ${why}` : why;
       const g = m.get(k) ?? { ids: [], via: new Set<string>() };
       g.ids.push(x.id + 1);
       if (x.via) g.via.add(x.via);
@@ -266,7 +266,7 @@ export function SimPanel({ eng, version, onClose }: Props) {
 
       {toggles.map((n) => (
         <div key={n.id} className="draw-sim-row spread">
-          <label title={n.label}>{n.label}</label>
+          <label>{maskText(n.label)}</label>
           <div className="draw-seg">
             <button className={n.up ? "on" : ""} onClick={() => toggleNode(n.id, true)}>
               Up
@@ -294,6 +294,20 @@ export function SimPanel({ eng, version, onClose }: Props) {
               <span>DB queries</span>
             </div>
           </div>
+
+          {cur.outside.size > 0 && (
+            <>
+              <div className="draw-sim-label">Calls to outside services</div>
+              {[...cur.outside].map(([id, o]) => (
+                <div key={id} className="draw-sim-busy">
+                  <span>{maskText(graph.nodes.get(id)?.label ?? "?")}</span>
+                  <b>
+                    {o.calls} · {o.retries} retried{o.failed ? ` · ${o.failed} failed` : ""}
+                  </b>
+                </div>
+              ))}
+            </>
+          )}
 
           {cur.rw.size > 0 && (
             <>

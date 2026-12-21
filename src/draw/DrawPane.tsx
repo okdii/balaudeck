@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./draw.css";
 import type { DrawingRec } from "../types";
 import type { Arrowhead, ArrowType, DrawElement, FillStyle, ItemStyle, SceneDoc, StrokeStyle, TextElement, Tool } from "./types";
@@ -15,12 +15,12 @@ import { getSettings, subscribeSettings } from "../settings";
 import { complete } from "../ai/termAi";
 import { ATTACH_ACCEPT, attachmentPayload, MAX_ATTACHMENTS, toAttachment, type AiAttachment } from "./aiAttach";
 import { AI_SYSTEM, describeSelection, graphToElements, parseGraph , AI_LAYOUTS, layoutDirective, type AiLayoutChoice } from "./ai";
-import { ISO_KINDS, isoFile, isoOf, type IsoKind } from "./iso";
+import { ISO_GROUPS, ISO_KINDS, isoFile, isoMatches, isoOf, type IsoKind } from "./iso";
 import { k8sOf, rolloutLeft } from "./k8s";
 import { SimPanel } from "./SimPanel";
 import { StepsBar, focusSets } from "./StepsPanel";
 import { FLOW_STYLES, fxOf, isDarkColor, THEMES, type FlowSpeed, type FlowStyle, type Fx, type Pattern, type Theme } from "./themes";
-import { roleOf, simCfgOf, SIM_ROLES, type DbRole, type SimRole } from "./sim";
+import { FLAKY, roleOf, SHARE, simCfgOf, SIM_ROLES, TIMED, type DbRole, type SimRole } from "./sim";
 
 interface Props {
   drawing: DrawingRec;
@@ -132,6 +132,10 @@ export default function DrawPane({ drawing, onSave }: Props) {
     });
   }, []);
   const [isoOpen, setIsoOpen] = useState(false);
+  const [isoQuery, setIsoQuery] = useState("");
+  useEffect(() => {
+    if (!isoOpen) setIsoQuery("");
+  }, [isoOpen]);
   const [themeOpen, setThemeOpen] = useState(false);
   const [simOpen, setSimOpen] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(() => !!initialDoc.balaudeck?.steps?.length);
@@ -149,6 +153,10 @@ export default function DrawPane({ drawing, onSave }: Props) {
     setSimOpen(!!st.sim);
   }, []);
   const isoThumbs = useMemo(() => (isoOpen ? ISO_KINDS.map((k) => ({ ...k, src: isoFile(k.kind, k.color).dataURL })) : []), [isoOpen]);
+  const isoFound = ISO_GROUPS.map((g) => ({
+    label: g.label,
+    items: g.kinds.flatMap((k) => isoThumbs.filter((t) => t.kind === k && isoMatches(k, isoQuery.trim()))),
+  })).filter((g) => g.items.length);
   const insertIso = useCallback((kind: IsoKind) => {
     engineRef.current?.insertIso(kind);
     setIsoOpen(false);
@@ -1061,12 +1069,32 @@ export default function DrawPane({ drawing, onSave }: Props) {
 
       {isoOpen && !zen && !viewMode && (
         <div className="draw-ui draw-iso-picker" onPointerDown={(e) => e.stopPropagation()}>
-          {isoThumbs.map((k) => (
-            <button key={k.kind} className="draw-iso-item" title={k.label} onClick={() => insertIso(k.kind)}>
-              <img src={k.src} alt="" draggable={false} />
-              <span>{k.label}</span>
-            </button>
+          <input
+            className="draw-iso-search"
+            autoFocus={window.matchMedia("(hover: hover)").matches}
+            value={isoQuery}
+            placeholder="Search icons (redis, s3, kafka…)"
+            onChange={(e) => setIsoQuery(e.target.value)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Escape") setIsoOpen(false);
+              const first = e.key === "Enter" && isoQuery.trim() ? isoFound[0]?.items[0] : undefined;
+              if (first) insertIso(first.kind);
+            }}
+          />
+          {isoFound.map((g) => (
+            <Fragment key={g.label}>
+              <div className="draw-iso-group">{g.label}</div>
+              {g.items.map((k) => (
+                <button key={k.kind} className="draw-iso-item" title={k.label} onClick={() => insertIso(k.kind)}>
+                  <img src={k.src} alt="" draggable={false} />
+                  <span>{k.label}</span>
+                </button>
+              ))}
+            </Fragment>
           ))}
+          {!isoFound.length && <div className="draw-iso-group">No icon matches “{isoQuery.trim()}”.</div>}
+          {"kubernetes cluster k8s template".includes(isoQuery.trim().toLowerCase()) && (
           <button
             className="draw-iso-item draw-iso-template"
             title="Kubernetes cluster: 3 control plane nodes behind a VIP, 3 worker nodes running pods, a Service, Ingress and MySQL"
@@ -1082,6 +1110,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
               template · pods fail over between nodes
             </span>
           </button>
+          )}
         </div>
       )}
 
@@ -1291,14 +1320,41 @@ export default function DrawPane({ drawing, onSave }: Props) {
               />
             </Section>
           )}
+          {simNode && SHARE[roleOf(simNode) ?? "client"] !== undefined && (
+            <Section label="Requests that use it">
+              <Choice<number>
+                value={simCfgOf(simNode).share ?? SHARE[roleOf(simNode)!]!}
+                options={[10, 30, 50, 100].map((v) => [v, `${v}%`])}
+                onPick={(v) => engineRef.current?.setSimCfg([simNode.id], { share: v })}
+              />
+            </Section>
+          )}
+          {simNode && FLAKY[roleOf(simNode) ?? "client"] !== undefined && (
+            <Section label="Calls that time out">
+              <Choice<number>
+                value={simCfgOf(simNode).fail ?? FLAKY[roleOf(simNode)!]!}
+                options={[0, 10, 30, 60].map((v) => [v, `${v}%`])}
+                onPick={(v) => engineRef.current?.setSimCfg([simNode.id], { fail: v })}
+              />
+            </Section>
+          )}
+          {simNode && TIMED[roleOf(simNode) ?? "client"] !== undefined && (
+            <Section label="Runs every">
+              <Choice<number>
+                value={simCfgOf(simNode).every ?? TIMED[roleOf(simNode)!]!}
+                options={[100, 200, 500, 1000].map((v) => [v, v < 1000 ? `${v} ms` : "1 s"])}
+                onPick={(v) => engineRef.current?.setSimCfg([simNode.id], { every: v })}
+              />
+            </Section>
+          )}
           {simNode && roleOf(simNode) === "db" && (
             <Section label="Database role">
               <Choice<DbRole | "auto">
                 value={simCfgOf(simNode).db ?? "auto"}
                 options={[
                   ["auto", "Auto"],
-                  ["primary", "Primary"],
-                  ["replica", "Replica"],
+                  ["primary", "Primary (main)"],
+                  ["replica", "Replica (secondary)"],
                 ]}
                 onPick={(v) => engineRef.current?.setSimCfg([simNode.id], { db: v === "auto" ? undefined : v })}
               />

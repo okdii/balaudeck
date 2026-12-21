@@ -36,7 +36,19 @@ export type IsoKind =
   | "k8snode"
   | "pod"
   | "ingress"
-  | "svc";
+  | "svc"
+  | "search"
+  | "websocket"
+  | "broker"
+  | "scheduler"
+  | "auth"
+  | "external"
+  | "monitoring"
+  | "bi"
+  | "ai"
+  | "vpn"
+  | "git"
+  | "cicd";
 
 export const ISO_KINDS: { kind: IsoKind; label: string; color: string; badge: string }[] = [
   { kind: "user", label: "User", color: "#3ec7a9", badge: "user" },
@@ -66,7 +78,63 @@ export const ISO_KINDS: { kind: IsoKind; label: string; color: string; badge: st
   { kind: "pod", label: "Pod", color: "#326ce5", badge: "helm" },
   { kind: "ingress", label: "Ingress", color: "#326ce5", badge: "network" },
   { kind: "svc", label: "K8s Service", color: "#326ce5", badge: "network" },
+  { kind: "search", label: "Search engine", color: "#f06595", badge: "search" },
+  { kind: "websocket", label: "WebSocket", color: "#9775fa", badge: "bolt" },
+  { kind: "broker", label: "Message broker", color: "#fab005", badge: "network" },
+  { kind: "scheduler", label: "Scheduler", color: "#15aabf", badge: "clock" },
+  { kind: "auth", label: "Auth / SSO", color: "#fab005", badge: "key" },
+  { kind: "external", label: "External API", color: "#5c7cfa", badge: "payment" },
+  { kind: "monitoring", label: "Monitoring", color: "#ff922b", badge: "health" },
+  { kind: "bi", label: "BI / analytics", color: "#f6c343", badge: "chart" },
+  { kind: "ai", label: "AI / LLM", color: "#845ef7", badge: "ai" },
+  { kind: "vpn", label: "VPN / tunnel", color: "#20c997", badge: "lock" },
+  { kind: "git", label: "Git repo", color: "#f1502f", badge: "code" },
+  { kind: "cicd", label: "CI/CD", color: "#40c057", badge: "settings" },
 ];
+
+/** How the picker sorts the icons; `find` = other names people search for. */
+export const ISO_GROUPS: { label: string; kinds: IsoKind[] }[] = [
+  { label: "Clients and network", kinds: ["user", "laptop", "mobile", "globe", "cloud", "dns", "cdn", "firewall", "vpn", "lb", "gateway"] },
+  { label: "Apps and services", kinds: ["server", "api", "worker", "scheduler", "websocket", "auth", "external", "ai"] },
+  { label: "Data and messages", kinds: ["database", "proxysql", "cache", "search", "storage", "objstore", "queue", "broker", "bi"] },
+  { label: "Containers and Kubernetes", kinds: ["docker", "container", "registry", "k8s", "k8snode", "pod", "ingress", "svc"] },
+  { label: "DevOps", kinds: ["git", "cicd", "monitoring"] },
+];
+const ISO_FIND: Partial<Record<IsoKind, string>> = {
+  user: "person customer pengguna",
+  laptop: "laptop web frontend",
+  mobile: "phone android ios telefon",
+  globe: "internet web",
+  cdn: "cloudflare waf edge",
+  lb: "nginx haproxy",
+  vpn: "ssh wireguard openvpn bastion",
+  server: "backend web php node laravel",
+  worker: "job horizon",
+  scheduler: "cron cronjob timer jadual",
+  websocket: "realtime reverb pusher socket.io live",
+  auth: "login oauth keycloak identity sign-in",
+  external: "payment gateway sms email stripe webhook third party bayaran",
+  ai: "claude gpt openai model agent",
+  database: "mysql postgres mariadb mongo sql",
+  proxysql: "pgbouncer maxscale read write split",
+  cache: "redis memcached",
+  search: "typesense elasticsearch opensearch meilisearch algolia carian",
+  storage: "nas san nfs disk file",
+  objstore: "s3 minio bucket blob r2",
+  queue: "sqs redis",
+  broker: "kafka rabbitmq nats pubsub event",
+  bi: "power bi metabase tableau report dashboard laporan",
+  registry: "docker hub harbor ecr",
+  k8s: "control plane cluster",
+  svc: "kubernetes service",
+  git: "github gitlab bitbucket repository",
+  cicd: "pipeline jenkins github actions deploy",
+  monitoring: "grafana prometheus alert uptime logs",
+};
+export function isoMatches(kind: IsoKind, query: string) {
+  const hay = `${kind} ${isoInfo(kind).label} ${ISO_FIND[kind] ?? ""}`.toLowerCase();
+  return query.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
+}
 export const isIsoKind = (k: unknown): k is IsoKind => ISO_KINDS.some((x) => x.kind === k);
 export const isoInfo = (k: IsoKind) => ISO_KINDS.find((x) => x.kind === k)!;
 
@@ -551,6 +619,189 @@ Object.assign(DRAW, {
     s.circleOn(r.left, 4, 6, 1.6, "#69db7c", OUT, 0.6, 10);
     const beam = s.box(2, 9, 40, 80, 16, 6, shade(mix(c, "#ffffff", 0.2)));
     s.rectOn(beam.left, 26, 1.5, 28, 3, mix(c, "#000000", 0.3), "none");
+  },
+  search(s: Iso, c: string) {
+    // Index cards in a tray, with a magnifier in front.
+    const b = s.box(0, 0, 0, 52, 44, 12, shade(c));
+    s.rectOn(b.left, 18, 4, 16, 4, "#ffffff", OUT, 0.8);
+    for (let i = 0; i < 4; i++) {
+      const pl = (u: number, v: number): [number, number, number] => [6 + u, 7 + i * 8, 34 - v];
+      s.face(pl, [[0, 0], [40, 0], [40, 22], [0, 22]], i % 2 ? "#ffffff" : mix(c, "#ffffff", 0.7), OUT, 1);
+      s.face(pl, [[4 + i * 8, -4], [13 + i * 8, -4], [13 + i * 8, 0], [4 + i * 8, 0]], c, OUT, 0.8);
+      if (i === 3) for (let k = 0; k < 3; k++) s.faceLine(pl, [[4, 5 + k * 5], [18 + (k % 2) * 6, 5 + k * 5]], "#9aa1b9", 1.4);
+    }
+    const [x, y] = s.pt(38, 44, 20);
+    s.grow(x + 24, y + 24);
+    s.raw(
+      `<line x1="${f(x + 8)}" y1="${f(y + 8)}" x2="${f(x + 20)}" y2="${f(y + 20)}" stroke="${OUT}" stroke-width="7" stroke-linecap="round"/><line x1="${f(x + 9)}" y1="${f(y + 9)}" x2="${f(x + 20)}" y2="${f(y + 20)}" stroke="#ffd43b" stroke-width="4" stroke-linecap="round"/><circle cx="${f(x)}" cy="${f(y)}" r="11.5" fill="#d0ebff" fill-opacity="0.85" stroke="${OUT}" stroke-width="4.6"/><circle cx="${f(x)}" cy="${f(y)}" r="11.5" fill="none" stroke="#ffffff" stroke-width="2"/>`,
+    );
+  },
+  websocket(s: Iso, c: string) {
+    // A hub with an antenna, sending waves both ways.
+    const b = s.box(0, 0, 0, 44, 44, 16, shade(c));
+    for (let i = 0; i < 3; i++) s.circleOn(b.right, 12 + i * 10, 8, 2, i ? "#69db7c" : "#ffd43b", OUT, 0.6, 10);
+    s.faceLine(b.left, [[8, 6], [36, 6], [31, 2.5]], "#ffffff", 1.8);
+    s.faceLine(b.left, [[36, 11], [8, 11], [13, 14.5]], "#ffffff", 1.8);
+    s.cylinder(22, 22, 16, 9, 4, mix(c, "#ffffff", 0.2), mix(c, "#ffffff", 0.5));
+    s.cylinder(22, 22, 20, 2, 18, "#9aa1b9", "#c2c7da");
+    const [x, y] = s.sphere(22, 22, 43, 5.5, "#ffd43b");
+    s.grow(x - 25, y - 16);
+    s.grow(x + 25, y + 16);
+    const arc = (r: number, k: number) => `M ${f(x + k * r * 0.72)} ${f(y - r * 0.7)} A ${f(r)} ${f(r)} 0 0 ${k > 0 ? 1 : 0} ${f(x + k * r * 0.72)} ${f(y + r * 0.7)}`;
+    s.raw(`<path d="${[12, 18, 24].flatMap((r) => [arc(r, 1), arc(r, -1)]).join(" ")}" fill="none" stroke="${c}" stroke-width="2.6" stroke-linecap="round"/>`);
+  },
+  broker(s: Iso, c: string) {
+    // Three topic lanes of messages leaving one hub.
+    s.box(0, 0, 0, 72, 48, 6, shade(DARK));
+    for (let r = 0; r < 3; r++) {
+      s.box(20, 3 + r * 15, 6, 49, 12, 3, shade(mix(c, "#ffffff", 0.6)));
+      for (let k = 0; k < 3; k++) if (r !== 1 || k !== 1) {
+        const m = s.box(27 + k * 14, 5 + r * 15, 9, 9, 8, 7, shade([c, "#4dabf7", "#69db7c"][r]));
+        s.faceLine(m.top, [[0, 0], [4.5, 4], [9, 0]], OUT, 0.9);
+      }
+    }
+    const h = s.box(3, 3, 6, 15, 42, 24, shade(c));
+    for (let r = 0; r < 3; r++) s.circleOn(h.right, 6 + r * 15, 10, 3.4, "#ffffff", OUT, 1, 14);
+    for (let i = 0; i < 3; i++) s.faceLine(h.left, [[3, 6 + i * 5], [12, 6 + i * 5]], mix(c, "#000000", 0.4), 1.4);
+  },
+  scheduler(s: Iso, c: string) {
+    // A clock standing on a base.
+    const b = s.box(0, 0, 0, 48, 28, 7, shade(mix(c, "#000000", 0.15)));
+    for (let i = 0; i < 4; i++) s.rectOn(b.left, 6 + i * 10, 2, 6, 3, i ? mix(c, "#ffffff", 0.5) : "#ffd43b", OUT, 0.6);
+    const k = s.box(3, 7, 7, 42, 14, 42, shade(c));
+    s.circleOn(k.left, 21, 21, 18, "#ffffff", OUT, 1.4, 32);
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      s.faceLine(k.left, [[21 + 14 * Math.cos(a), 21 + 14 * Math.sin(a)], [21 + 16 * Math.cos(a), 21 + 16 * Math.sin(a)]], i % 3 ? "#9aa1b9" : OUT, 1.3);
+    }
+    s.faceLine(k.left, [[21, 9], [21, 21], [29, 26]], OUT, 2.4);
+    s.circleOn(k.left, 21, 21, 1.8, "#fa5252", "none", 0, 10);
+  },
+  auth(s: Iso, c: string) {
+    // A padlock with a keyhole.
+    s.box(0, 0, 0, 48, 32, 5, shade(GRAY));
+    const arch = (r: number): string => {
+      const z = 45;
+      const [ax, ay] = s.pt(24 - r, 16, 30),
+        [bx, by] = s.pt(24 - r, 16, z),
+        [cx, cy] = s.pt(24 + r, 16, z),
+        [dx, dy] = s.pt(24 + r, 16, 30);
+      s.grow(bx, by - r);
+      return `M ${f(ax)} ${f(ay)} L ${f(bx)} ${f(by)} C ${f(bx)} ${f(by - r * 1.35)} ${f(cx)} ${f(cy - r * 1.35)} ${f(cx)} ${f(cy)} L ${f(dx)} ${f(dy)}`;
+    };
+    const d = arch(11);
+    s.raw(`<path d="${d}" fill="none" stroke="${OUT}" stroke-width="8.6"/><path d="${d}" fill="none" stroke="#adb5bd" stroke-width="6"/><path d="${d}" fill="none" stroke="#e9ecef" stroke-width="1.6"/>`);
+    const b = s.box(5, 7, 5, 38, 18, 29, shade(c));
+    s.circleOn(b.left, 19, 12, 4.6, DARK, "none", 0, 18);
+    s.face(b.left, [[17, 13], [21, 13], [23, 23], [15, 23]], DARK, "none");
+    s.faceLine(b.right, [[9, 8], [9, 21]], mix(c, "#000000", 0.4), 1.6);
+  },
+  external(s: Iso, c: string) {
+    // Somebody else's service: a building with a card and a plug-in port.
+    const g = s.box(0, 0, 0, 60, 48, 5, shade(mix("#69db7c", "#ffffff", 0.35)));
+    void g;
+    const b = s.box(6, 5, 5, 28, 28, 42, shade(c));
+    for (let r = 0; r < 4; r++) for (let k = 0; k < 3; k++) {
+      s.rectOn(b.left, 4 + k * 8, 5 + r * 9, 5, 5, (r + k) % 3 ? "#d0ebff" : "#ffd43b", OUT, 0.6);
+      s.rectOn(b.right, 4 + k * 8, 5 + r * 9, 5, 5, (r * 2 + k) % 3 ? "#d0ebff" : "#ffd43b", OUT, 0.6);
+    }
+    const card = (u: number, v: number): [number, number, number] => [24 + u, 43, 29 - v];
+    s.face(card, [[0, 0], [31, 0], [31, 21], [0, 21]], "#ffffff", OUT, 1.3);
+    s.rectOn(card, 0, 4, 31, 5, DARK, "none");
+    s.rectOn(card, 4, 12, 7, 5, "#ffd43b", OUT, 0.7);
+    s.faceLine(card, [[15, 15], [27, 15]], "#9aa1b9", 1.5);
+  },
+  monitoring(s: Iso, c: string) {
+    // A screen with a pulse line and gauges.
+    s.box(14, 0, 0, 34, 26, 4, shade(GRAY));
+    s.box(27, 9, 4, 8, 6, 10, shade("#9aa1b9"));
+    const b = s.box(0, 8, 13, 62, 6, 40, shade(DARK));
+    s.rectOn(b.left, 3, 3, 56, 34, "#1b1d33", OUT, 0.8);
+    s.faceLine(b.left, [[6, 14], [16, 14], [20, 7], [25, 21], [29, 11], [32, 14], [56, 14]], c, 2.2);
+    for (let i = 0; i < 6; i++) {
+      const h = [5, 8, 4, 9, 6, 10][i];
+      s.rectOn(b.left, 7 + i * 5, 34 - h, 3.4, h, i === 5 ? "#ff6b6b" : "#69db7c", "none", 0);
+    }
+    s.circleOn(b.left, 48, 29, 5.5, "#4dabf7", OUT, 0.8, 18);
+    s.face(b.left, [[48, 29], [48, 23.5], [53, 27]], "#ffd43b", OUT, 0.6);
+  },
+  bi(s: Iso, c: string) {
+    // 3D bar chart with a rising line.
+    s.box(0, 0, 0, 62, 30, 5, shade("#eef0f8"));
+    const hs = [14, 24, 19, 36];
+    hs.forEach((h, i) => {
+      const b = s.box(5 + i * 14, 9, 5, 10, 13, h, shade([c, "#4dabf7", "#69db7c", mix(c, "#e8590c", 0.45)][i]));
+      s.faceLine(b.left, [[3, 3], [3, h - 3]], "#ffffff", 1.1);
+    });
+    const pts: [number, number, number][] = [[10, 22, 27], [24, 22, 37], [38, 22, 33], [54, 22, 50]];
+    s.line3(pts, OUT, 3.6);
+    s.line3(pts, "#fa5252", 2);
+    for (const p of pts) {
+      const [x, y] = s.pt(...p);
+      s.raw(`<circle cx="${f(x)}" cy="${f(y)}" r="2.6" fill="#ffffff" stroke="${OUT}" stroke-width="1.1"/>`);
+    }
+    s.grow(s.pt(54, 22, 50)[0] + 3, s.pt(54, 22, 50)[1] - 3);
+  },
+  ai(s: Iso, c: string) {
+    // A chip with pins and a spark.
+    for (let i = 0; i < 5; i++) {
+      s.box(8 + i * 9, -5, 3, 4, 6, 3, shade("#ffd43b"));
+      s.box(-5, 8 + i * 9, 3, 6, 4, 3, shade("#ffd43b"));
+    }
+    s.box(0, 0, 0, 52, 52, 10, shade(DARK));
+    for (let i = 0; i < 5; i++) {
+      s.box(8 + i * 9, 51, 3, 4, 6, 3, shade("#ffd43b"));
+      s.box(51, 8 + i * 9, 3, 6, 4, 3, shade("#ffd43b"));
+    }
+    const t = s.box(8, 8, 10, 36, 36, 8, shade(c));
+    const star = (u: number, v: number, r: number): UV[] => Array.from({ length: 8 }, (_, k) => {
+      const a = (k / 8) * Math.PI * 2 - Math.PI / 4 - Math.PI / 2;
+      const q = k % 2 ? r * 0.3 : r;
+      return [u + q * Math.cos(a), v + q * Math.sin(a)] as UV;
+    });
+    s.face(t.top, star(17, 19, 14), "#ffffff", OUT, 1);
+    s.face(t.top, star(29, 8, 6), "#ffd43b", OUT, 0.8);
+  },
+  vpn(s: Iso, c: string) {
+    // A pipe between two ends, with a lock on it.
+    const e = shade(c);
+    s.box(0, 0, 0, 12, 34, 34, e);
+    for (const [z, h, col] of [[8, 18, mix(c, "#ffffff", 0.45)]] as [number, number, string][]) {
+      const p = s.box(12, 8, z, 54, 18, h, shade(col));
+      for (let i = 0; i < 4; i++) s.faceLine(p.left, [[7 + i * 13, 0], [7 + i * 13, h]], mix(c, "#000000", 0.1), 1.6);
+    }
+    const r = s.box(66, 0, 0, 12, 34, 34, e);
+    s.circleOn(r.right, 17, 17, 11, DARK, OUT, 1.2, 24);
+    s.circleOn(r.right, 17, 17, 6.5, "#ffd43b", OUT, 0.9, 18);
+    const [x, y] = s.pt(39, 26, 20);
+    s.raw(
+      `<path d="M ${f(x - 5)} ${f(y - 4)} V ${f(y - 9)} A 5 5 0 0 1 ${f(x + 5)} ${f(y - 9)} V ${f(y - 4)}" fill="none" stroke="${OUT}" stroke-width="5"/><path d="M ${f(x - 5)} ${f(y - 4)} V ${f(y - 9)} A 5 5 0 0 1 ${f(x + 5)} ${f(y - 9)} V ${f(y - 4)}" fill="none" stroke="#e9ecef" stroke-width="2.6"/><rect x="${f(x - 9)}" y="${f(y - 5)}" width="18" height="15" rx="3" fill="#ffd43b" stroke="${OUT}" stroke-width="1.3"/><circle cx="${f(x)}" cy="${f(y + 1.5)}" r="2" fill="${OUT}"/><path d="M ${f(x)} ${f(y + 2)} V ${f(y + 6)}" stroke="${OUT}" stroke-width="1.8" stroke-linecap="round"/>`,
+    );
+  },
+  git(s: Iso, c: string) {
+    // A slab with a branch and a merge.
+    const b = s.box(0, 0, 0, 56, 56, 12, shade(c));
+    for (let i = 0; i < 3; i++) s.faceLine(b.left, [[6, 4 + i * 2.5], [30 - i * 6, 4 + i * 2.5]], mix(c, "#ffffff", 0.5), 1);
+    const fl = (u: number, v: number): [number, number, number] => [u, v, 12];
+    s.rectOn(b.top, 4, 4, 48, 48, mix(c, "#ffffff", 0.82), OUT, 0.8);
+    s.faceLine(fl, [[18, 46], [18, 10]], DARK, 3);
+    s.faceLine(fl, [[18, 38], [38, 30], [38, 22], [18, 14]], c, 3);
+    for (const [u, v, col] of [[18, 10, "#69db7c"], [38, 26, c], [18, 43, "#4dabf7"]] as [number, number, string][])
+      s.cylinder(u, v, 12, 5, 6, col, mix(col, "#ffffff", 0.45));
+  },
+  cicd(s: Iso, c: string) {
+    // Three stages on a line: build, test, ship.
+    const base = s.box(0, 0, 0, 86, 32, 6, shade(DARK));
+    for (let i = 0; i < 7; i++) s.circleOn(base.left, 7 + i * 12, 3, 1.6, "#9aa1b9", "none", 0, 8);
+    const cols = ["#4dabf7", "#ffd43b", c];
+    for (let i = 0; i < 3; i++) {
+      const b = s.box(4 + i * 28, 6, 6, 20, 20, 20, shade(cols[i]));
+      const m = b.left;
+      if (i === 0) for (const p of [[[8, 6], [4, 10], [8, 14]], [[12, 6], [16, 10], [12, 14]]] as UV[][]) s.faceLine(m, p, OUT, 2);
+      if (i === 1) s.faceLine(m, [[4, 10], [9, 15], [16, 5]], OUT, 2.4);
+      if (i === 2) s.faceLine(m, [[10, 16], [10, 4], [5, 9], [10, 4], [15, 9]], "#ffffff", 2.4);
+      if (i < 2) s.face((u, v) => [24 + i * 28 + u, 16 + v, 6.2], [[1, -2], [4, -2], [4, -5], [8, 0], [4, 5], [4, 2], [1, 2]], "#ffffff", OUT, 0.7);
+    }
   },
 });
 

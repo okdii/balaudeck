@@ -9,7 +9,7 @@ import type { DrawElement, LinearElement } from "./types";
 import { isoOf, type IsoKind } from "./iso";
 import { k8sOf, podServing } from "./k8s";
 
-export type SimRole = "client" | "dns" | "cdn" | "lb" | "app" | "cache" | "db" | "proxy" | "store" | "queue" | "worker" | "pass" | "k8snode" | "cp";
+export type SimRole = "client" | "dns" | "cdn" | "lb" | "app" | "cache" | "db" | "proxy" | "store" | "queue" | "worker" | "pass" | "k8snode" | "cp" | "search" | "ws" | "broker" | "cron" | "auth" | "ext" | "ai" | "monitor" | "bi";
 
 export const SIM_ROLES: { role: SimRole; label: string }[] = [
   { role: "client", label: "Client" },
@@ -24,6 +24,15 @@ export const SIM_ROLES: { role: SimRole; label: string }[] = [
   { role: "store", label: "File / object storage" },
   { role: "queue", label: "Queue" },
   { role: "worker", label: "Background worker" },
+  { role: "search", label: "Search engine" },
+  { role: "ws", label: "WebSocket / realtime" },
+  { role: "broker", label: "Message broker (every consumer)" },
+  { role: "cron", label: "Scheduler" },
+  { role: "auth", label: "Sign-in / SSO" },
+  { role: "ext", label: "External API" },
+  { role: "ai", label: "AI / LLM" },
+  { role: "monitor", label: "Monitoring" },
+  { role: "bi", label: "BI / analytics" },
   { role: "k8snode", label: "K8s worker node" },
   { role: "cp", label: "K8s control plane" },
 ];
@@ -39,7 +48,22 @@ export interface SimNodeCfg {
   db?: DbRole;
   /** DB proxy: percent of reads sent to replicas (default 100; 0 = no split). */
   reads?: number;
+  /** Search, external API, AI: percent of requests that use it. */
+  share?: number;
+  /** External API, AI: percent of calls that time out. */
+  fail?: number;
+  /** Scheduler, monitoring, BI: runs every … ms. */
+  every?: number;
 }
+/** Roles only some requests need, with the default share (percent). */
+export const SHARE: Partial<Record<SimRole, number>> = { search: 30, ext: 30, ai: 30 };
+/** Roles whose calls time out now and then, with the default rate (percent). */
+export const FLAKY: Partial<Record<SimRole, number>> = { ext: 10, ai: 0 };
+/** Roles that work by themselves, on a timer, with the default interval (ms). */
+export const TIMED: Partial<Record<SimRole, number>> = { cron: 200, monitor: 200, bi: 200 };
+/** Tries before giving up on an external call, and how long a timeout takes. */
+const TRIES = 3;
+const TIMEOUT_X = 2;
 export type DbRole = "primary" | "replica";
 
 export interface SimSettings {
@@ -78,7 +102,8 @@ export function restoreSim(raw: unknown): SimSettings {
   };
 }
 
-const KIND_ROLE: Record<IsoKind, SimRole> = {
+/** Null: a picture only, never part of the traffic. */
+const KIND_ROLE: Record<IsoKind, SimRole | null> = {
   user: "client",
   laptop: "client",
   mobile: "client",
@@ -106,9 +131,21 @@ const KIND_ROLE: Record<IsoKind, SimRole> = {
   svc: "lb",
   k8s: "pass",
   registry: "pass",
+  search: "search",
+  websocket: "ws",
+  broker: "broker",
+  scheduler: "cron",
+  auth: "auth",
+  external: "ext",
+  ai: "ai",
+  monitoring: "monitor",
+  bi: "bi",
+  vpn: "pass",
+  git: null,
+  cicd: null,
 };
 
-const DEFAULT_MS: Record<SimRole, number> = { client: 0, dns: 8, cdn: 2, lb: 1, pass: 1, app: 11, cache: 1, proxy: 1, db: 12, store: 6, queue: 1, worker: 15, k8snode: 0, cp: 0 };
+const DEFAULT_MS: Record<SimRole, number> = { client: 0, dns: 8, cdn: 2, lb: 1, pass: 1, app: 11, cache: 1, proxy: 1, db: 12, store: 6, queue: 1, worker: 15, k8snode: 0, cp: 0, search: 5, ws: 1, broker: 1, cron: 1, auth: 4, ext: 40, ai: 150, monitor: 0, bi: 60 };
 
 export const simCfgOf = (el: DrawElement): SimNodeCfg => (el.customData?.sim as SimNodeCfg | undefined) ?? {};
 
@@ -136,6 +173,11 @@ export interface SimNode {
   db?: DbRole;
   /** DB proxies: percent of reads sent to replicas. */
   reads?: number;
+  share: number;
+  fail: number;
+  every: number;
+  /** Sign-in drawn between the client and the app: traffic passes through it. */
+  inline?: boolean;
 }
 
 export interface SimEdge {
@@ -164,9 +206,21 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
     const label =
       (texts.find((t) => t.type === "text" && (t.containerId === el.id || (gid && t.groupIds.includes(gid)))) as { text?: string } | undefined)?.text?.trim() ||
       SIM_ROLES.find((r) => r.role === role)!.label;
-    const defCap = role === "app" ? s.workers : role === "db" ? s.dbConns : role === "worker" ? 2 : Infinity;
+    const defCap = role === "app" ? s.workers : role === "db" ? s.dbConns : role === "worker" ? 2 : role === "ai" ? 4 : Infinity;
     const up = cfg.up !== false && podServing(el, (id) => byId.get(id));
-    nodes.set(el.id, { id: el.id, role, label, ms: cfg.ms ?? DEFAULT_MS[role], cap: cfg.cap ?? defCap, up, ...(role === "db" ? { db: cfg.db } : {}), ...(role === "proxy" ? { reads: cfg.reads ?? 100 } : {}) });
+    nodes.set(el.id, {
+      id: el.id,
+      role,
+      label,
+      ms: cfg.ms ?? DEFAULT_MS[role],
+      cap: cfg.cap ?? defCap,
+      up,
+      share: cfg.share ?? SHARE[role] ?? 100,
+      fail: cfg.fail ?? FLAKY[role] ?? 0,
+      every: Math.max(20, cfg.every ?? TIMED[role] ?? 200),
+      ...(role === "db" ? { db: cfg.db } : {}),
+      ...(role === "proxy" ? { reads: cfg.reads ?? 100 } : {}),
+    });
     owner.set(el.id, el.id);
     if (gid) for (const m of live) if (m.groupIds.includes(gid) && !owner.has(m.id) && !roleOf(m)) owner.set(m.id, el.id);
   }
@@ -199,15 +253,23 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
     if (peers.has(n.id)) n.db = "primary";
     else if (into.has(n.id)) n.db = "replica";
     else if (outOf.has(n.id)) n.db = "primary";
-    else if (/replica|slave|standby|secondary|read[- ]?only|reader/i.test(n.label)) n.db = "replica";
-    else if (/primary|master|writer/i.test(n.label)) n.db = "primary";
+    else if (/replica|slave|standby|secondary|read[- ]?only|reader|sekunder/i.test(n.label)) n.db = "replica";
+    else if (/primary|master|writer|\bmain\b|utama/i.test(n.label)) n.db = "primary";
+  }
+  // A sign-in service with traffic arrows both into it and on to a server is a
+  // stop on the way in; otherwise it is asked on the side.
+  for (const n of nodes.values()) {
+    if (n.role !== "auth") continue;
+    const es = adj.get(n.id)!;
+    const front = (id: string) => FRONT.includes(nodes.get(id)!.role);
+    n.inline = es.some((e) => !e.forward && front(e.to)) && es.some((e) => e.forward && front(e.to) && nodes.get(e.to)!.role !== "client" && !es.some((x) => !x.forward && x.to === e.to));
   }
   // Kubernetes Services reach their pods by label (no arrows), and the pods
   // use whatever the Service is wired to behind it (DB, cache, queue).
   for (const svc of live) {
     const d = k8sOf(svc);
     if (d?.role !== "svc" || !d.app || !nodes.has(svc.id)) continue;
-    const backends = adj.get(svc.id)!.filter((e) => ["db", "proxy", "store", "cache", "queue"].includes(nodes.get(e.to)?.role ?? ""));
+    const backends = adj.get(svc.id)!.filter((e) => ["db", "proxy", "store", "cache", "queue", "search", "ws", "broker", "auth", "ext", "ai"].includes(nodes.get(e.to)?.role ?? ""));
     for (const pod of live) {
       const p = k8sOf(pod);
       if (p?.role !== "pod" || p.app !== d.app || !nodes.has(pod.id)) continue;
@@ -247,6 +309,8 @@ export interface ReqTrace {
   segs: Seg[];
   /** A background job (not a user request). */
   job?: boolean;
+  /** A monitoring check: not work, and its failures are alerts. */
+  check?: boolean;
 }
 
 export interface PoolState {
@@ -300,6 +364,10 @@ const FRONT: SimRole[] = ["client", "cdn", "lb", "pass", "app"];
 /** What an app server can call, or call through, to reach another app server. */
 const CALLABLE: SimRole[] = ["app", "lb", "pass", "cdn"];
 
+/** Can traffic on its way to an app server go through this node? */
+const isFront = (n?: SimNode) => !!n && (FRONT.includes(n.role) || !!n.inline);
+const isCallable = (n?: SimNode) => !!n && (CALLABLE.includes(n.role) || !!n.inline);
+
 /** Problems that stop a run before it starts. */
 export function graphProblems(g: SimGraph): string[] {
   const nodes = [...g.nodes.values()];
@@ -327,6 +395,8 @@ export class LiveSim {
   dbQueries = 0;
   /** Reads and writes served per database. */
   rw = new Map<string, { r: number; w: number }>();
+  /** Calls to outside services: tries that timed out, and calls given up on. */
+  outside = new Map<string, { calls: number; retries: number; failed: number }>();
   now = 0;
   problems: string[] = [];
 
@@ -344,6 +414,9 @@ export class LiveSim {
   /** App → app calls: node → the next nodes its arrows lead on to. */
   private calls = new Map<string, string[]>();
   private nextId = 0;
+  /** Next run of each scheduler, monitor and report. */
+  private timers = new Map<string, number>();
+  private timed: SimNode[] = [];
   /** Loop mode: next spawn time and interval (ms); null = no loop. */
   private loopNext: number | null = null;
   private loopEvery = 10;
@@ -369,7 +442,7 @@ export class LiveSim {
         const c = q.shift()!;
         for (const e of this.nbrs(c)) {
           const n = g.nodes.get(e.to)!;
-          if (!FRONT.includes(n.role) || d.has(e.to)) continue;
+          if (!isFront(n) || d.has(e.to)) continue;
           if (onlyUp && !n.up) continue;
           d.set(e.to, d.get(c)! + 1);
           q.push(e.to);
@@ -380,6 +453,7 @@ export class LiveSim {
     this.dAll = dist(false);
     this.dUp = dist(true);
     this.calls = this.callMap();
+    this.timed = [...g.nodes.values()].filter((n) => TIMED[n.role]);
     // Requests start at the outermost client (a user in front of a browser
     // starts there and passes through the browser).
     const clients = [...g.nodes.values()].filter((n) => n.role === "client");
@@ -429,8 +503,15 @@ export class LiveSim {
     for (let guard = 0; guard < 200000; guard++) {
       const nextLoop = this.loopNext ?? Infinity;
       const nextEv = this.heap.length ? this.heap[0].t : Infinity;
-      const next = Math.min(nextLoop, nextEv);
+      const timer = this.nextTimer();
+      const next = Math.min(nextLoop, nextEv, timer?.t ?? Infinity);
       if (next === Infinity || next > t) break;
+      if (timer && timer.t === next) {
+        this.now = next;
+        this.timers.set(timer.n.id, next + timer.n.every);
+        this.tick(timer.n, next);
+        continue;
+      }
       if (nextLoop <= nextEv) {
         this.now = nextLoop;
         this.spawn(nextLoop);
@@ -449,6 +530,27 @@ export class LiveSim {
   }
 
   // ---- internals
+
+  /** The scheduler, monitor or report due next (they run while there is user traffic). */
+  private nextTimer(): { t: number; n: SimNode } | null {
+    if (!this.timed.length || this.problems.length || (this.loopNext === null && this.sent === this.ok + this.failed)) return null;
+    let best: { t: number; n: SimNode } | null = null;
+    for (const n of this.timed) {
+      const due = this.timers.get(n.id);
+      // First run (or first after a quiet spell): shortly after traffic starts.
+      const t = due === undefined || due < this.now ? this.now + (due === undefined ? n.every / 2 : 0) : due;
+      if (t !== due) this.timers.set(n.id, t);
+      if (!best || t < best.t) best = { t, n };
+    }
+    return best;
+  }
+  private tick(n: SimNode, t: number) {
+    if (!n.up) return;
+    const gen = n.role === "cron" ? this.cronRun(n) : n.role === "monitor" ? this.scrape(n) : this.report(n);
+    const tr: ReqTrace = { id: this.jobs.length, start: t, end: Infinity, segs: [], job: true, ...(n.role === "monitor" ? { check: true } : {}) };
+    this.jobs.push(tr);
+    this.push(t, { gen, tr, at: n.id });
+  }
 
   private nbrs(id: string) {
     return this.g.adj.get(id) ?? [];
@@ -493,7 +595,7 @@ export class LiveSim {
       if (!n || (onlyUp && !n.up)) continue;
       if (n.role === "app") return true;
       for (const e of this.nbrs(c)) {
-        if (visited.has(e.to) || !FRONT.includes(this.node(e.to)?.role ?? "db")) continue;
+        if (visited.has(e.to) || !isFront(this.node(e.to))) continue;
         visited.add(e.to);
         q.push(e.to);
       }
@@ -530,10 +632,10 @@ export class LiveSim {
    * are left out: calls must end, and pools waiting on each other would jam.
    */
   private callMap() {
-    const fwd = (id: string) => this.nbrs(id).filter((e) => e.forward && CALLABLE.includes(this.node(e.to)!.role)).map((e) => e.to);
+    const fwd = (id: string) => this.nbrs(id).filter((e) => e.forward && isCallable(this.node(e.to))).map((e) => e.to);
     const reach = new Map<string, Set<string>>();
     for (const n of this.g.nodes.values()) {
-      if (!CALLABLE.includes(n.role)) continue;
+      if (!isCallable(n)) continue;
       const seen = new Set([n.id]);
       const all = new Set<string>();
       const q = [n.id];
@@ -593,7 +695,7 @@ export class LiveSim {
   }
 
   /** One query from an app (through its DB proxy if it has one) and back. Returns why it failed. */
-  private *query(app: string, target: SimNode, write: boolean): Generator<Act, Served | null, void> {
+  private *query(app: string, target: SimNode, write: boolean, ms?: number): Generator<Act, Served | null, void> {
     const rw = write ? "W" : "R";
     const what = write ? "writes" : "reads";
     const path = [app];
@@ -605,7 +707,7 @@ export class LiveSim {
       if (!this.up(target.id)) {
         yield { k: "work", ms: 1 };
         yield* this.back(path);
-        return fail(target.id, `${this.L(target.id)} is down: the app cannot reach any database.`);
+        return fail(target.id, `${this.L(target.id)} is down: ${this.L(app)} cannot reach any database.`);
       }
       yield { k: "work", ms: target.ms };
       db = this.route(this.node(target.id) ?? target, write);
@@ -623,10 +725,10 @@ export class LiveSim {
     if (!this.up(db.id)) {
       yield { k: "work", ms: 1 };
       yield* this.back(path);
-      return fail(db.id, `${this.dbName(db.id)} is down: ${what} from the app fail.`);
+      return fail(db.id, `${this.dbName(db.id)} is down: ${what} from ${this.L(app)} fail.`);
     }
     yield { k: "acq" };
-    yield { k: "work", ms: this.node(db.id)?.ms ?? 12 };
+    yield { k: "work", ms: ms ?? this.node(db.id)?.ms ?? 12 };
     yield { k: "rel", node: db.id };
     this.dbQueries++;
     const n = this.rw.get(db.id) ?? { r: 0, w: 0 };
@@ -687,10 +789,152 @@ export class LiveSim {
     return r;
   }
 
+  /** Sign-in services to ask at this node (not the ones traffic passes through). */
+  private *signIn(at: string): Generator<Act, Served | null, void> {
+    const all = this.near(at, "auth").filter((n) => !n.inline);
+    const a = this.turn(`au:${at}`, all.filter((n) => n.up)) ?? all[0];
+    if (!a) return null;
+    yield { k: "hop", to: a.id };
+    const up = this.up(a.id);
+    yield { k: "work", ms: up ? a.ms : 1 };
+    yield { k: "hop", to: at, back: true };
+    return up ? null : { outcome: "fail", failedAt: a.id, error: `${this.L(a.id)} is down: nobody can be signed in.`, via: this.L(at) };
+  }
+
+  /** App → search engine and back. */
+  private *find(app: string, n: SimNode): Generator<Act, Served | null, void> {
+    yield { k: "hop", to: n.id };
+    const up = this.up(n.id);
+    yield { k: "work", ms: up ? n.ms : 1 };
+    yield { k: "hop", to: app, back: true };
+    return up ? null : { outcome: "fail", failedAt: n.id, error: `${this.L(n.id)} is down: searches fail, the rest keeps working.`, via: this.L(app) };
+  }
+
+  /** Call an outside service: a try that times out is made again. */
+  private *outsideCall(from: string, n: SimNode): Generator<Act, Served | null, void> {
+    const st = this.outside.get(n.id) ?? { calls: 0, retries: 0, failed: 0 };
+    this.outside.set(n.id, st);
+    st.calls++;
+    for (let i = 1; i <= TRIES; i++) {
+      const now = this.node(n.id) ?? n;
+      yield { k: "hop", to: n.id };
+      const bad = !this.up(n.id) || this.rand() * 100 < now.fail;
+      if (Number.isFinite(now.cap)) {
+        yield { k: "acq" };
+        yield { k: "work", ms: bad ? now.ms * TIMEOUT_X : now.ms };
+        yield { k: "rel", node: n.id };
+      } else yield { k: "work", ms: bad ? now.ms * TIMEOUT_X : now.ms };
+      yield { k: "hop", to: from, back: true };
+      if (!bad) return null;
+      if (i < TRIES) st.retries++;
+    }
+    st.failed++;
+    return { outcome: "fail", failedAt: n.id, error: `${this.L(n.id)} timed out ${TRIES} times${this.up(n.id) ? "" : " (it is down)"}.`, via: this.L(from) };
+  }
+
+  /** Every consumer of a broker gets its own copy of a message. */
+  private *publish(b: string): Generator<Act, void, void> {
+    if (!this.up(b)) return yield { k: "end", outcome: "fail", failedAt: b, error: `${this.L(b)} is down: the event is lost.` };
+    const to = [...new Set(this.nbrs(b).filter((e) => ["worker", "queue", "ws"].includes(this.node(e.to)!.role) || (e.forward && this.node(e.to)!.role === "app")).map((e) => e.to))];
+    if (!to.length) return yield { k: "end", outcome: "fail", failedAt: b, error: `${this.L(b)} has no consumer connected to it.` };
+    for (const c of to) yield { k: "job", gen: () => this.consume(b, c) };
+    yield { k: "end", outcome: "db" };
+  }
+  private *consume(from: string, id: string): Generator<Act, void, void> {
+    const role = this.node(id)?.role;
+    yield { k: "hop", to: id };
+    if (!this.up(id)) {
+      yield { k: "work", ms: 1 };
+      return yield { k: "end", outcome: "fail", failedAt: id, error: role === "ws" ? `${this.L(id)} is down: live updates do not reach the users.` : `${this.L(id)} is down: work from ${this.L(from)} is not done.` };
+    }
+    if (role === "ws") return yield* this.live(id);
+    if (role === "queue") return yield* this.emailJob(id);
+    if (role === "broker") return yield* this.publish(id);
+    yield* this.labour(id);
+  }
+  /** Background work at a worker or app server: its own time, then the services it is wired to. */
+  private *labour(id: string, db?: SimNode): Generator<Act, void, void> {
+    yield { k: "acq" };
+    yield { k: "work", ms: this.node(id)?.ms ?? 15 };
+    const ext = this.node(id)?.role === "worker" ? (this.near(id, "ext")[0] ?? this.near(id, "ai")[0]) : undefined;
+    const bad = (db ? yield* this.query(id, db, true) : null) ?? (ext ? yield* this.outsideCall(id, ext) : null);
+    yield { k: "rel", node: id };
+    yield { k: "end", ...(bad ?? { outcome: "db" as const }) };
+  }
+
+  /** A live update pushed to the clients: straight to connected ones, else back along the way they came in. */
+  private *live(ws: string): Generator<Act, void, void> {
+    if (!this.up(ws)) return yield { k: "end", outcome: "fail", failedAt: ws, error: `${this.L(ws)} is down: live updates do not reach the users.` };
+    yield { k: "work", ms: this.node(ws)?.ms ?? 1 };
+    const direct = this.near(ws, "client");
+    if (direct.length) {
+      for (const c of direct.slice(1)) yield { k: "job", gen: () => this.deliver([c.id]) };
+      return yield* this.deliver([direct[0].id]);
+    }
+    const from = new Map<string, string>([[ws, ""]]);
+    const q = [ws];
+    while (q.length) {
+      const c = q.shift()!;
+      if (this.node(c)!.role === "client") {
+        const path: string[] = [];
+        for (let x = c; x !== ws; x = from.get(x)!) path.unshift(x);
+        return yield* this.deliver(path);
+      }
+      for (const e of this.nbrs(c)) if (!from.has(e.to) && isFront(this.node(e.to)) && this.up(e.to)) (from.set(e.to, c), q.push(e.to));
+    }
+    yield { k: "end", outcome: "fail", failedAt: ws, error: `${this.L(ws)} has no way to reach a client.` };
+  }
+  private *deliver(path: string[]): Generator<Act, void, void> {
+    for (const id of path) yield { k: "hop", to: id };
+    yield { k: "end", outcome: "db" };
+  }
+
+  /** The scheduler starts one job, taking turns over what it is wired to. */
+  private *cronRun(n: SimNode): Generator<Act, void, void> {
+    const all = this.nbrs(n.id).filter((e) => e.forward || this.node(e.to)!.role !== "app").map((e) => this.node(e.to)!);
+    const c = this.turn(`cr:${n.id}`, all.filter((x) => ["app", "worker", "queue", "broker"].includes(x.role)));
+    yield { k: "work", ms: n.ms };
+    if (!c) return yield { k: "end", outcome: "fail", failedAt: n.id, error: `${this.L(n.id)} has no server, worker or queue to start a job on.` };
+    if (c.role === "queue" || c.role === "broker" || !this.up(c.id)) return yield* this.consume(n.id, c.id);
+    yield { k: "hop", to: c.id };
+    yield* this.labour(c.id, this.near(c.id, "proxy")[0] ?? this.near(c.id, "db").sort((a, b) => Number(a.db === "replica") - Number(b.db === "replica"))[0]);
+  }
+
+  /** Monitoring asks one node after the other how it is doing. */
+  private *scrape(n: SimNode): Generator<Act, void, void> {
+    const c = this.turn(`mo:${n.id}`, [...new Set(this.nbrs(n.id).map((e) => e.to))]);
+    if (!c) return yield { k: "end", outcome: "db" };
+    yield { k: "hop", to: c };
+    const up = this.up(c);
+    yield { k: "work", ms: 1 };
+    yield { k: "hop", to: n.id, back: true };
+    yield up ? { k: "end", outcome: "db" } : { k: "end", outcome: "fail", failedAt: c, error: `${this.L(c)} does not answer.`, via: this.L(n.id) };
+  }
+
+  /** A report: one heavy read, from a replica if there is one. */
+  private *report(n: SimNode): Generator<Act, void, void> {
+    const dbs = this.near(n.id, "db").sort((a, b) => Number(b.db === "replica") - Number(a.db === "replica"));
+    const db = this.near(n.id, "proxy")[0] ?? dbs.find((d) => d.up) ?? dbs[0];
+    if (!db) return yield { k: "end", outcome: "db" };
+    const bad = yield* this.query(n.id, db, false, n.ms);
+    yield { k: "end", ...(bad ?? { outcome: "db" as const }) };
+  }
+
   private *handle(app: string): Generator<Act, Served, void> {
+    const denied = yield* this.signIn(app);
+    if (denied) return denied;
     const next = this.nextCall(app);
     const down = next ? yield* this.call(app, next) : null;
     if (down?.outcome === "fail") return down;
+    // Some requests are searches: the search engine answers those by itself.
+    const engines = this.near(app, "search");
+    const engine = this.turn(`se:${app}`, engines.filter((x) => x.up)) ?? engines[0];
+    if (engine && this.rand() * 100 < engine.share) return (yield* this.find(app, engine)) ?? { outcome: "db" };
+    for (const n of [...this.near(app, "ai"), ...this.near(app, "ext")]) {
+      if (this.rand() * 100 >= n.share) continue;
+      const bad = yield* this.outsideCall(app, n);
+      if (bad) return bad;
+    }
     const cache = this.near(app, "cache").find((c) => c.up);
     // An app wired to a proxy talks to its databases through it.
     const proxies = this.near(app, "proxy");
@@ -720,6 +964,15 @@ export class LiveSim {
         yield { k: "job", gen: () => this.emailJob(q.id) };
         yield { k: "hop", to: app, back: true };
       }
+      for (const b of this.near(app, "broker")) {
+        // A consumer does not publish what it was sent.
+        if (this.nbrs(b.id).some((e) => e.forward && e.to === app) && !this.nbrs(app).some((e) => e.forward && e.to === b.id)) continue;
+        yield { k: "hop", to: b.id };
+        yield { k: "work", ms: b.ms };
+        yield { k: "job", gen: () => this.publish(b.id) };
+        yield { k: "hop", to: app, back: true };
+      }
+      for (const w of this.near(app, "ws")) yield { k: "job", gen: () => this.consume(app, w.id) };
       if (db || store || q || !down) outcome = "db";
     }
     return { outcome };
@@ -729,10 +982,7 @@ export class LiveSim {
     const w = this.near(queue, "worker").find((n) => n.up);
     if (!w) return yield { k: "end", outcome: "fail", failedAt: queue, error: `${this.L(queue)} has no running worker for the background job.` };
     yield { k: "hop", to: w.id };
-    yield { k: "acq" };
-    yield { k: "work", ms: this.node(w.id)?.ms ?? 15 };
-    yield { k: "rel", node: w.id };
-    yield { k: "end", outcome: "db" };
+    yield* this.labour(w.id);
   }
 
   private *request(start: string): Generator<Act, void, void> {
@@ -747,6 +997,11 @@ export class LiveSim {
         yield { k: "hop", to: dns.id };
         yield { k: "work", ms: dns.ms };
         yield { k: "hop", to: cur, back: true };
+      }
+      const denied = yield* this.signIn(cur);
+      if (denied) {
+        yield* this.back(path);
+        return yield { k: "end", ...denied };
       }
       const nx = this.pick(cur, seen);
       if (!nx) {
@@ -937,8 +1192,8 @@ export function summarize(reqs: ReqTrace[], jobs: ReqTrace[], g: SimGraph): stri
     const top = [...at.entries()].sort((a, b) => b[1] - a[1])[0];
     if (top) parts.push(`Most failures at ${g.nodes.get(top[0])?.label ?? "a node"}${g.nodes.get(top[0])?.up === false ? " (it is down)" : ""}.`);
   }
-  const doneJobs = jobs.filter((j) => j.end !== Infinity);
-  if (doneJobs.length) parts.push(`${doneJobs.length} background job${doneJobs.length === 1 ? "" : "s"} ran after the response.`);
+  const doneJobs = jobs.filter((j) => j.end !== Infinity && !j.check && j.segs.length);
+  if (doneJobs.length) parts.push(`${doneJobs.length} job${doneJobs.length === 1 ? "" : "s"} ran in the background.`);
   return parts.join(" ");
 }
 
