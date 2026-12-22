@@ -49,6 +49,7 @@ import { downSets } from "./sim";
 import { bindTargetAt, glueArrowsOf, glueLinear, newBinding } from "./binding";
 import { simplify } from "./route";
 import { bowPoint } from "./binding";
+import { buildTemplate, type Template } from "./templates";
 import { appName, k8sCluster, k8sOf, reconcile, runsJobs, type K8sStatus } from "./k8s";
 import { measureText } from "./fonts";
 import { clamp, randomId, randomInteger, rotatePoint, snapAngle, type Point } from "./util";
@@ -2244,11 +2245,20 @@ export class DrawEngine {
 
   /** Drop a Kubernetes cluster template (control plane, nodes, pods, Service) into empty space. */
   insertK8sCluster() {
+    this.insertBelow((x, y) => k8sCluster(x, y, this.hooks.getStyle(), new Set(this.els.flatMap((e) => (!e.isDeleted && k8sOf(e)?.app) || []))));
+  }
+
+  /** Drop a ready-made diagram into empty space. */
+  insertTemplate(t: Template) {
+    this.insertBelow((x, y) => buildTemplate(t, x, y, this.hooks.getStyle()));
+  }
+
+  private insertBelow(build: (x: number, y: number) => { elements: DrawElement[]; files: BinaryFiles }) {
     const live = this.els.filter((e) => !e.isDeleted);
     const all = commonBounds(live);
     const x = all ? all[0] : this.width / 2 / this.vp.zoom - this.vp.scrollX - 700;
     const y = all ? all[3] + 120 : this.height / 2 / this.vp.zoom - this.vp.scrollY - 300;
-    const { elements, files } = k8sCluster(x, y, this.hooks.getStyle(), new Set(live.flatMap((e) => k8sOf(e)?.app ?? [])));
+    const { elements, files } = build(x, y);
     this.files = { ...this.files, ...files };
     this.commit([...this.els, ...elements], []);
     this.reglue(elements.map((e) => e.id));

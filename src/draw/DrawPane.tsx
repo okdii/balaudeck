@@ -16,12 +16,13 @@ import { complete } from "../ai/termAi";
 import { ATTACH_ACCEPT, attachmentPayload, MAX_ATTACHMENTS, toAttachment, type AiAttachment } from "./aiAttach";
 import { AI_SYSTEM, describeSelection, graphToElements, parseGraph , AI_LAYOUTS, layoutDirective, type AiLayoutChoice } from "./ai";
 import { ISO_GROUPS, ISO_KINDS, isoFile, isoMatches, isoOf, type IsoKind } from "./iso";
+import { TEMPLATES, templateMatches, templateThumb } from "./templates";
 import { appName, isVip, isWorker, k8sOf, rolloutLeft, runsJobs } from "./k8s";
 import { FilmPanel } from "./FilmPanel";
 import { SimPanel } from "./SimPanel";
 import { StepsBar, focusSets } from "./StepsPanel";
 import { FLOW_STYLES, fxOf, isDarkColor, THEMES, type FlowSpeed, type FlowStyle, type Fx, type Pattern, type Theme } from "./themes";
-import { calledByOthers, FLAKY, roleOf, SHARE, simCfgOf, SIM_ROLES, TIMED, type DbRole, type SimRole } from "./sim";
+import { CAN_STANDBY, calledByOthers, FLAKY, roleOf, SHARE, simCfgOf, SIM_ROLES, TIMED, type DbRole, type SimRole } from "./sim";
 
 interface Props {
   drawing: DrawingRec;
@@ -137,6 +138,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
   }, []);
   const [isoOpen, setIsoOpen] = useState(false);
   const [isoQuery, setIsoQuery] = useState("");
+  const [isoTab, setIsoTab] = useState<"icons" | "templates">("icons");
   useEffect(() => {
     if (!isoOpen) setIsoQuery("");
   }, [isoOpen]);
@@ -162,6 +164,8 @@ export default function DrawPane({ drawing, onSave }: Props) {
     label: g.label,
     items: g.kinds.flatMap((k) => isoThumbs.filter((t) => t.kind === k && isoMatches(k, isoQuery.trim()))),
   })).filter((g) => g.items.length);
+  const tplFound = isoOpen ? TEMPLATES.filter((t) => templateMatches(t, isoQuery)) : [];
+  const k8sFound = "kubernetes cluster k8s template pods nodes control plane".includes(isoQuery.trim().toLowerCase());
   const insertIso = useCallback((kind: IsoKind) => {
     engineRef.current?.insertIso(kind);
     setIsoOpen(false);
@@ -991,6 +995,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
               {eng?.app.gridModeEnabled ? "✓ " : ""}Snap to grid <kbd>⌘'</kbd>
             </button>
             <button onClick={() => (setMenu(false), setThemeOpen(true))}>Theme…</button>
+            {!viewMode && <button onClick={() => (setMenu(false), setIsoTab("templates"), setIsoOpen(true))}>Templates…</button>}
             <button
               onClick={() => run(toggleDark)}
             >
@@ -1079,16 +1084,24 @@ export default function DrawPane({ drawing, onSave }: Props) {
             className="draw-iso-search"
             autoFocus={window.matchMedia("(hover: hover)").matches}
             value={isoQuery}
-            placeholder="Search icons (redis, s3, kafka…)"
+            placeholder={isoTab === "icons" ? "Search icons (redis, s3, kafka…)" : "Search templates (ha, ci/cd, backup…)"}
             onChange={(e) => setIsoQuery(e.target.value)}
             onKeyDown={(e) => {
               e.stopPropagation();
               if (e.key === "Escape") setIsoOpen(false);
-              const first = e.key === "Enter" && isoQuery.trim() ? isoFound[0]?.items[0] : undefined;
+              const first = isoTab === "icons" && e.key === "Enter" && isoQuery.trim() ? isoFound[0]?.items[0] : undefined;
               if (first) insertIso(first.kind);
             }}
           />
-          {isoFound.map((g) => (
+          <div className="draw-seg draw-iso-tabs">
+            {(["icons", "templates"] as const).map((t) => (
+              <button key={t} className={isoTab === t ? "on" : ""} onClick={() => setIsoTab(t)}>
+                {t === "icons" ? "Icons" : "Templates"}
+                {isoQuery.trim() ? ` (${t === "icons" ? isoFound.reduce((n, g) => n + g.items.length, 0) : tplFound.length + (k8sFound ? 1 : 0)})` : ""}
+              </button>
+            ))}
+          </div>
+          {isoTab === "icons" && isoFound.map((g) => (
             <Fragment key={g.label}>
               <div className="draw-iso-group">{g.label}</div>
               {g.items.map((k) => (
@@ -1099,23 +1112,40 @@ export default function DrawPane({ drawing, onSave }: Props) {
               ))}
             </Fragment>
           ))}
-          {!isoFound.length && <div className="draw-iso-group">No icon matches “{isoQuery.trim()}”.</div>}
-          {"kubernetes cluster k8s template".includes(isoQuery.trim().toLowerCase()) && (
-          <button
-            className="draw-iso-item draw-iso-template"
-            title="Kubernetes cluster: 3 control plane nodes behind a VIP, 3 worker nodes running nginx, php-fpm, worker and Gotenberg pods, with Ingress, Redis, MySQL and a queue"
-            onClick={() => {
-              engineRef.current?.insertK8sCluster();
-              setIsoOpen(false);
-            }}
-          >
-            <img src={isoThumbs.find((k) => k.kind === "k8snode")?.src} alt="" draggable={false} />
-            <span>
-              <b>Kubernetes cluster</b>
-              <br />
-              template · pods fail over between nodes
-            </span>
-          </button>
+          {isoTab === "icons" && !isoFound.length && <div className="draw-iso-group">No icon matches “{isoQuery.trim()}”.</div>}
+          {isoTab === "templates" && (
+            <div className="draw-tpls">
+              {tplFound.map((t) => (
+                <button
+                  key={t.id}
+                  className="draw-tpl"
+                  onClick={() => {
+                    engineRef.current?.insertTemplate(t);
+                    setIsoOpen(false);
+                    setTool("selection");
+                  }}
+                >
+                  <img src={templateThumb(t)} alt="" draggable={false} />
+                  <b>{t.name}</b>
+                  <span>{t.hint}</span>
+                </button>
+              ))}
+              {k8sFound && (
+                <button
+                  className="draw-tpl"
+                  onClick={() => {
+                    engineRef.current?.insertK8sCluster();
+                    setIsoOpen(false);
+                    setTool("selection");
+                  }}
+                >
+                  <img src={isoThumbs.find((k) => k.kind === "k8snode")?.src} alt="" draggable={false} />
+                  <b>Kubernetes cluster</b>
+                  <span>3 control planes behind a VIP, 3 worker nodes; pods fail over between nodes</span>
+                </button>
+              )}
+              {!tplFound.length && !k8sFound && <div className="draw-iso-group">No template matches “{isoQuery.trim()}”.</div>}
+            </div>
           )}
         </div>
       )}
@@ -1368,14 +1398,16 @@ export default function DrawPane({ drawing, onSave }: Props) {
           )}
           {simNode && roleOf(simNode) && roleOf(simNode) !== "client" && k8sOf(simNode)?.role !== "pod" && (
             <Section label="Status">
-              <Choice<"up" | "down">
-                value={simCfgOf(simNode).up === false ? "down" : "up"}
+              <Choice<"up" | "standby" | "down">
+                value={simCfgOf(simNode).up === false ? "down" : simCfgOf(simNode).standby ? "standby" : "up"}
                 options={[
                   ["up", "Up"],
+                  ...(CAN_STANDBY.includes(roleOf(simNode)!) && !k8sOf(simNode) ? ([["standby", "Standby"]] as ["standby", string][]) : []),
                   ["down", "Down"],
                 ]}
-                onPick={(v) => engineRef.current?.setSimCfg([simNode.id], { up: v === "up" ? undefined : false })}
+                onPick={(v) => engineRef.current?.setSimCfg([simNode.id], v === "down" ? { up: false } : { up: undefined, standby: v === "standby" || undefined })}
               />
+              {simCfgOf(simNode).standby && <small className="draw-hint">Takes traffic only when the others beside it are down.</small>}
             </Section>
           )}
           {simNode && (k8sOf(simNode) ? k8sOf(simNode)!.role === "svc" : isoOf(simNode)?.kind === "svc" || (runsJobs(simNode) && k8sDrawn(eng?.els))) && (

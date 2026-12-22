@@ -948,14 +948,47 @@
   }
 }
 
-.draw-iso-template {
+.draw-iso-tabs {
   grid-column: 1 / -1;
-  flex-direction: row;
-  justify-content: flex-start;
-  gap: 12px;
-  padding: 8px 12px;
-  border: 1px dashed var(--d-border, rgba(128, 128, 128, 0.35));
+  margin: 6px 0 2px;
+}
+.draw-iso-tabs button {
+  flex: 1;
+}
+.draw-tpls {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px;
+  padding-top: 4px;
+}
+.draw-tpl {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid var(--d-border, rgba(128, 128, 128, 0.35));
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
   text-align: left;
+  cursor: pointer;
+}
+.draw-tpl:hover {
+  background: var(--d-hover, rgba(128, 128, 128, 0.14));
+}
+.draw-tpl img {
+  width: 100%;
+  height: 96px;
+  object-fit: contain;
+  margin-bottom: 4px;
+}
+.draw-tpl span {
+  font-size: 11px;
+  line-height: 1.35;
+  opacity: 0.7;
 }
 .draw-count {
   align-self: center;

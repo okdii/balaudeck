@@ -46,6 +46,8 @@ export interface SimNodeCfg {
   /** Concurrent slots (app workers, DB connections, background workers). */
   cap?: number;
   up?: boolean;
+  /** Takes traffic only when the others beside it are down. */
+  standby?: boolean;
   /** Database: primary (takes writes) or replica (reads only); unset = worked out from the drawing. */
   db?: DbRole;
   /** DB proxy: percent of reads sent to replicas (default 100; 0 = no split). */
@@ -57,6 +59,8 @@ export interface SimNodeCfg {
   /** Scheduler, monitoring, BI: runs every … ms. */
   every?: number;
 }
+/** Roles that can wait on standby. */
+export const CAN_STANDBY: readonly SimRole[] = ["lb", "app", "cdn", "pass", "proxy"];
 /** Roles only some requests need, with the default share (percent). */
 export const SHARE: Partial<Record<SimRole, number>> = { search: 30, ext: 30, ai: 30 };
 /** Roles whose calls time out now and then, with the default rate (percent). */
@@ -260,6 +264,7 @@ export interface SimNode {
   ms: number;
   cap: number;
   up: boolean;
+  standby?: boolean;
   /** A Deployment of background workers: its pods, which do the work. */
   pods?: string[];
   /** Down because the box it stands in is: that box. */
@@ -320,6 +325,7 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
       cap: cfg.cap ?? defCap,
       up,
       ...(inside ? { inside } : {}),
+      ...(cfg.standby ? { standby: true } : {}),
       share: cfg.share ?? SHARE[role] ?? 100,
       fail: cfg.fail ?? FLAKY[role] ?? 0,
       every: Math.max(20, cfg.every ?? TIMED[role] ?? 200),
@@ -829,6 +835,17 @@ export class LiveSim {
     return false;
   }
 
+  /** Of the healthy ones: those not on standby, or the standbys when nothing else is left. */
+  private active(ids: string[]): string[] {
+    const on = ids.filter((id) => !this.node(id)?.standby);
+    return on.length ? on : ids;
+  }
+  private ready(xs: SimNode[]): SimNode[] {
+    const up = xs.filter((x) => x.up);
+    const on = up.filter((x) => !x.standby);
+    return on.length ? on : up;
+  }
+
   private pick(cur: string, seen: Set<string>): string | null {
     const cand = this.nbrs(cur)
       .map((e) => e.to)
@@ -837,7 +854,6 @@ export class LiveSim {
     const up = cand.filter((id) => this.dUp.has(id));
     const pool = up.length ? up : cand;
     const d = up.length ? this.dUp : this.dAll;
-    const best = Math.min(...pool.map((id) => d.get(id)!));
     // A load balancer spreads over every neighbour that leads on towards an
     // app server: the closer ones, plus any it has an arrow to that gets there
     // by its own route, however long (DNS → server, DNS → K8s Service → pod).
@@ -846,7 +862,11 @@ export class LiveSim {
     const here = d.get(cur);
     const fwd = new Set(this.nbrs(cur).filter((e) => e.forward).map((e) => e.to));
     const onward = here === undefined ? pool : pool.filter((id) => d.get(id)! < here || (fwd.has(id) && this.reaches(id, seen, up.length > 0)));
-    const ties = this.node(cur)?.role === "lb" ? (onward.length ? onward : pool) : pool.filter((id) => d.get(id) === best);
+    // Standbys wait until nothing else gets there.
+    const lb = this.node(cur)?.role === "lb";
+    const open = this.active(lb && onward.length ? onward : pool);
+    const best = Math.min(...open.map((id) => d.get(id)!));
+    const ties = lb ? open : open.filter((id) => d.get(id) === best);
     const i = this.rr.get(cur) ?? 0;
     this.rr.set(cur, i + 1);
     return ties[i % ties.length];
@@ -889,7 +909,7 @@ export class LiveSim {
   /** Next node to call from here: takes turns over the healthy ones. */
   private nextCall(id: string): string | null {
     const all = this.calls.get(id) ?? [];
-    const up = all.filter((x) => this.callable(x));
+    const up = this.active(all.filter((x) => this.callable(x)));
     return this.turn(`call:${id}`, up.length ? up : all);
   }
   /**
@@ -899,7 +919,7 @@ export class LiveSim {
   private *callOn(from: string, all: string[], write: boolean): Generator<Act, Served | null, void> {
     const some = all.filter((x) => this.node(x)!.share < 100);
     const main = all.filter((x) => !some.includes(x));
-    const up = main.filter((x) => this.callable(x));
+    const up = this.active(main.filter((x) => this.callable(x)));
     const next = this.turn(`call:${from}`, up.length ? up : main);
     const got = next ? yield* this.call(from, next, write) : null;
     if (got?.outcome === "fail") return got;
@@ -1256,7 +1276,7 @@ export class LiveSim {
     const cache = this.near(app, "cache").find((c) => c.up);
     // An app wired to a proxy talks to its databases through it.
     const proxies = this.near(app, "proxy");
-    const db: SimNode | undefined = this.turn(`px:${app}`, proxies.filter((x) => x.up)) ?? proxies[0] ?? this.near(app, "db")[0];
+    const db: SimNode | undefined = this.turn(`px:${app}`, this.ready(proxies)) ?? proxies[0] ?? this.near(app, "db")[0];
     const stores = this.near(app, "store");
     const store = this.turn(`st:${app}`, stores.filter((x) => x.up)) ?? stores[0];
     let outcome: Outcome = down && !cache && !db && !store ? down.outcome : "db";
