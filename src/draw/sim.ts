@@ -86,15 +86,22 @@ export interface SimSettings {
   dbConns: number;
   /** Requests that may wait at one server for a free worker; the next ones are turned away. */
   line: number;
+  /** Longest a request waits in line before it is given up on (ms); 0 = for ever. */
+  timeout: number;
+  /** What an app server does when it stays overloaded: turn requests away only, or crash as well. */
+  crash: "off" | "restart" | "stay";
   /** Loop mode: requests per (simulated) second. */
   rate: number;
 }
 
-export const DEFAULT_SIM: SimSettings = { count: 30, spread: 300, cacheHit: 80, edgeHit: 0, writes: 10, workers: 16, dbConns: 10, line: 100, rate: 50 };
+export const DEFAULT_SIM: SimSettings = { count: 30, spread: 300, cacheHit: 80, edgeHit: 0, writes: 10, workers: 16, dbConns: 10, line: 100, timeout: 1000, crash: "restart", rate: 50 };
+/** A server whose line has been full for this long crashes; and how long a restart takes (ms). */
+const CRASH_AFTER = 300;
+const RESTART = 400;
 
 export function restoreSim(raw: unknown): SimSettings {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const n = (k: keyof SimSettings, lo: number, hi: number) => {
+  const n = (k: Exclude<keyof SimSettings, "crash">, lo: number, hi: number) => {
     const v = r[k];
     return typeof v === "number" && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : DEFAULT_SIM[k];
   };
@@ -107,6 +114,8 @@ export function restoreSim(raw: unknown): SimSettings {
     workers: Math.round(n("workers", 1, 256)),
     dbConns: Math.round(n("dbConns", 1, 256)),
     line: Math.round(n("line", 0, 5000)),
+    timeout: n("timeout", 0, 60000),
+    crash: r.crash === "off" || r.crash === "stay" ? r.crash : DEFAULT_SIM.crash,
     rate: Math.round(n("rate", 1, 1000)),
   };
 }
@@ -533,6 +542,8 @@ interface Proc {
   at: string;
   /** The last hop ended here, at a VPN or firewall that is down, not where it was going. */
   stuck?: string;
+  /** Gave up waiting in line: it goes on without a slot. */
+  late?: boolean;
   /** Nodes where it occupies a worker or connection. */
   held?: string[];
 }
@@ -587,7 +598,18 @@ export class LiveSim {
   outside = new Map<string, { calls: number; retries: number; failed: number }>();
   now = 0;
   problems: string[] = [];
+  /** Servers that crashed under load → when they are back (Infinity: not by themselves). */
+  crashed = new Map<string, number>();
+  crashes = 0;
 
+  /** The drawing as it is; `g` also has the crashed servers down. */
+  private base!: SimGraph;
+  /** Servers about to crash (once the current step is over). */
+  private failing = new Set<string>();
+  /** When a server's waiting line filled up. */
+  private fullSince = new Map<string, number>();
+  /** The running process's wait just timed out (see Proc.late). */
+  private late = false;
   private g: SimGraph;
   private s: SimSettings;
   private rand: () => number;
@@ -621,12 +643,16 @@ export class LiveSim {
   }
 
   /** New drawing state / settings: applies from now on. */
-  setGraph(g: SimGraph, s: SimSettings) {
+  setGraph(drawn: SimGraph, s: SimSettings) {
+    this.base = drawn;
+    // Switched off by hand, removed, or crashes no longer wanted.
+    for (const id of this.crashed.keys()) if (!drawn.nodes.get(id)?.up || s.crash === "off") this.crashed.delete(id);
+    const g = this.crashed.size ? { ...drawn, nodes: new Map([...drawn.nodes].map(([id, n]) => [id, this.crashed.has(id) ? { ...n, up: false } : n])) } : drawn;
     const fell = new Set([...g.nodes.values()].filter((n) => !n.up && this.g.nodes.get(n.id)?.up).map((n) => n.id));
     this.g = g;
     this.s = s;
     this.linked.clear();
-    this.problems = graphProblems(g);
+    this.problems = graphProblems(drawn);
     const apps = [...g.nodes.values()].filter((n) => n.role === "app");
     const dist = (onlyUp: boolean) => {
       const d = new Map<string, number>();
@@ -659,6 +685,35 @@ export class LiveSim {
     if (fell.size) this.drop(fell);
     // Capacity may have grown: let waiting requests in.
     for (const [id, p] of this.pools) this.drain(id, p, this.now);
+  }
+
+  /** Start a crashed server again. */
+  revive(id: string) {
+    if (!this.crashed.delete(id)) return;
+    this.fullSince.delete(id);
+    this.setGraph(this.base, this.s);
+  }
+  private crash() {
+    for (const id of this.failing) {
+      if (!this.up(id)) continue;
+      this.crashed.set(id, this.s.crash === "stay" ? Infinity : this.now + RESTART);
+      this.fullSince.delete(id);
+      this.crashes++;
+    }
+    this.failing.clear();
+    this.setGraph(this.base, this.s);
+  }
+  /** The waiting request that runs out of time first. */
+  private nextLate(): { t: number; p: Proc; pool: Pool } | null {
+    if (!this.s.timeout) return null;
+    let best: { t: number; p: Proc; pool: Pool } | null = null;
+    for (const pool of this.pools.values())
+      for (const p of pool.queue) {
+        // Background jobs have nobody waiting for them.
+        const t = p.tr.job ? Infinity : p.tr.start + this.s.timeout;
+        if (t < (best?.t ?? Infinity)) best = { t, p, pool };
+      }
+    return best;
   }
 
   /** Queue `count` requests spread over `spread` ms from now. */
@@ -700,8 +755,25 @@ export class LiveSim {
       const nextLoop = this.loopNext ?? Infinity;
       const nextEv = this.heap.length ? this.heap[0].t : Infinity;
       const timer = this.nextTimer();
-      const next = Math.min(nextLoop, nextEv, timer?.t ?? Infinity);
+      const late = this.nextLate();
+      const back = Math.min(Infinity, ...this.crashed.values());
+      const next = Math.min(nextLoop, nextEv, timer?.t ?? Infinity, late?.t ?? Infinity, back);
       if (next === Infinity || next > t) break;
+      if (back === next) {
+        this.now = Math.max(this.now, next);
+        for (const [id, at] of [...this.crashed]) if (at <= next) this.revive(id);
+        continue;
+      }
+      if (late && late.t === next) {
+        // Its time may have run out before it got in line.
+        this.now = Math.max(this.now, next);
+        late.pool.queue.splice(late.pool.queue.indexOf(late.p), 1);
+        const w = late.p.tr.segs[late.p.tr.segs.length - 1];
+        if (w?.k === "at" && w.wait) w.t1 = this.now;
+        late.p.late = true;
+        this.push(this.now, late.p);
+        continue;
+      }
       if (timer && timer.t === next) {
         this.now = next;
         this.timers.set(timer.n.id, next + timer.n.every);
@@ -717,6 +789,7 @@ export class LiveSim {
       const { t: et, p } = this.pop();
       this.now = et;
       this.step(p, et);
+      if (this.failing.size) this.crash();
     }
     if (Number.isFinite(t)) this.now = Math.max(this.now, t);
     // Loop mode runs forever: forget old finished requests.
@@ -1025,6 +1098,10 @@ export class LiveSim {
       return fail(db.id, `${this.dbName(db.id)} is down: ${what} from ${this.L(app)} fail.`);
     }
     yield { k: "acq" };
+    if (this.late) {
+      yield* this.back(path);
+      return { ...this.gaveUp(db.id, "connection"), via: this.L(app) };
+    }
     yield { k: "work", ms: ms ?? this.node(db.id)?.ms ?? 12 };
     yield { k: "rel", node: db.id };
     this.dbQueries++;
@@ -1062,7 +1139,7 @@ export class LiveSim {
       if (!n || !n.up) {
         yield { k: "work", ms: 1 };
         yield* this.back(path);
-        return { outcome: "fail", failedAt: nx, error: `${this.L(nx)} is down or not ready; ${this.L(prev)} calls it.`, via: this.L(from) };
+        return { outcome: "fail", failedAt: nx, error: `${this.L(nx)} ${this.crashed.has(nx) ? "has crashed" : "is down or not ready"}; ${this.L(prev)} calls it.`, via: this.L(from) };
       }
       if (n.role === "app") break;
       if (n.ms) yield { k: "work", ms: n.ms };
@@ -1073,18 +1150,28 @@ export class LiveSim {
     return r;
   }
 
+  private gaveUp(at: string, what: string): Served {
+    const ms = this.s.timeout;
+    return { outcome: "fail", failedAt: at, error: `Timed out (504): no free ${what} at ${this.L(at)} within ${ms >= 1000 ? `${ms / 1000} s` : `${ms} ms`}.` };
+  }
+
   /** Handle a request at an app server: call on, then cache, database, files and queue. */
   private *serve(app: string, write: boolean): Generator<Act, Served, void> {
     const pl = this.pool(app);
+    if (pl.queue.length <= this.s.line / 2) this.fullSince.delete(app);
     if (pl.busy >= this.cap(app) && pl.queue.length >= this.s.line) {
+      const since = this.fullSince.get(app) ?? this.now;
+      this.fullSince.set(app, since);
+      if (this.s.crash && this.s.crash !== "off" && this.now - since >= CRASH_AFTER) this.failing.add(app);
       yield { k: "work", ms: 1 };
       return { outcome: "fail", failedAt: app, error: `${this.L(app)} is overloaded (503): all its workers are busy and its waiting line of ${this.s.line} is full.` };
     }
     yield { k: "acq" };
+    if (this.late) return this.gaveUp(app, "worker");
     // Went down while this request waited for a worker.
     if (!this.up(app)) {
       yield { k: "rel", node: app };
-      return { outcome: "fail", failedAt: app, error: `${this.L(app)} went down while the request waited for a free worker.` };
+      return { outcome: "fail", failedAt: app, error: `${this.L(app)} ${this.crashed.has(app) ? "crashed" : "went down"} while the request waited for a free worker.` };
     }
     yield { k: "work", ms: this.node(app)?.ms ?? 11 };
     const r = yield* this.handle(app, write);
@@ -1130,6 +1217,11 @@ export class LiveSim {
       const bad = !!cut || !this.up(n.id) || this.rand() * 100 < now.fail;
       if (!cut && Number.isFinite(now.cap)) {
         yield { k: "acq" };
+        if (this.late) {
+          yield { k: "hop", to: from, back: true };
+          st.failed++;
+          return { ...this.gaveUp(n.id, "slot"), via: this.L(from) };
+        }
         yield { k: "work", ms: bad ? now.ms * TIMEOUT_X : now.ms };
         yield { k: "rel", node: n.id };
       } else yield { k: "work", ms: bad ? now.ms * TIMEOUT_X : now.ms };
@@ -1376,7 +1468,7 @@ export class LiveSim {
         return yield* this.reply(path, {
           outcome: "fail",
           failedAt: cur,
-          error: `${this.L(cur)} is down or not ready; ${this.L(prev)} sent the request there${
+          error: `${this.L(cur)} ${this.crashed.has(cur) ? "has crashed" : "is down or not ready"}; ${this.L(prev)} sent the request there${
             this.node(prev)?.role === "lb" ? " because no healthy server was left" : ""
           }.`,
         });
@@ -1432,7 +1524,7 @@ export class LiveSim {
       for (const seg of p.tr.segs) seg.t1 = Math.min(seg.t1, Math.max(seg.t0, this.now));
       p.tr.outcome = "fail";
       p.tr.failedAt = at;
-      p.tr.error = `${this.L(at)} went down while working on the request.`;
+      p.tr.error = `${this.L(at)} ${this.crashed.has(at) ? "crashed" : "went down"} while working on the request.`;
       this.finish(p, this.now);
     }
   }
@@ -1453,6 +1545,8 @@ export class LiveSim {
   private step(p: Proc, t: number) {
     for (let guard = 0; guard < 10000; guard++) {
       this.stuck = p.stuck ?? null;
+      this.late = !!p.late;
+      p.late = false;
       const r = p.gen.next();
       if (r.done) {
         this.finish(p, t);

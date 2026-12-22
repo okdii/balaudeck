@@ -27,6 +27,17 @@ const SPREADS: [number, string][] = [
   [1000, "1 s"],
 ];
 const RATES = [20, 50, 100, 200];
+const TIMEOUTS: [number, string][] = [
+  [500, "500 ms"],
+  [1000, "1 s"],
+  [3000, "3 s"],
+  [0, "Off"],
+];
+const CRASH: [SimSettings["crash"], string][] = [
+  ["off", "Never"],
+  ["restart", "Restarts"],
+  ["stay", "Stays down"],
+];
 /** Loop mode plays at a fixed slow-motion factor. */
 const LOOP_SLOW = 40;
 
@@ -225,6 +236,11 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
         </div>
       ) : cur ? (
         <p className="draw-sim-summary">
+          {cur.crashes > 0 && (
+            <b className="draw-sim-crashes">
+              {cur.crashes} server crash{cur.crashes === 1 ? "" : "es"}.{" "}
+            </b>
+          )}
           {maskText(
             looping
               ? `Live · ${s.rate} requests/s · ${inFlight} in flight. ${summarize(done.slice(-50), [], graph)} Switch servers Up/Down or move the sliders: it applies right away.`
@@ -267,6 +283,26 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
           ))}
         </div>
       </div>
+      <div className="draw-sim-row spread" title="A request that waits longer than this for a free worker or connection fails with a 504.">
+        <label>Timeout</label>
+        <div className="draw-seg">
+          {TIMEOUTS.map(([v, l]) => (
+            <button key={v} className={s.timeout === v ? "on" : ""} onClick={() => update({ timeout: v })}>
+              {l}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="draw-sim-row spread" title="A server whose waiting line stays full crashes and loses the requests it had.">
+        <label>Crash</label>
+        <div className="draw-seg">
+          {CRASH.map(([v, l]) => (
+            <button key={v} className={s.crash === v ? "on" : ""} onClick={() => update({ crash: v })}>
+              {l}
+            </button>
+          ))}
+        </div>
+      </div>
       <div className="draw-sim-row spread">
         <label>DB connections</label>
         <div className="draw-seg">
@@ -283,9 +319,10 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
           <label>
             {maskText(n.label)}
             {n.inside && <small className="draw-sim-in">Its box is down</small>}
+            {cur?.crashed.has(n.id) && <small className="draw-sim-in">{cur.crashed.get(n.id) === Infinity ? "Crashed: press Up to start it" : "Crashed, restarting"}</small>}
           </label>
           <div className="draw-seg">
-            <button className={n.up ? "on" : ""} disabled={!!n.inside} onClick={() => toggleNode(n.id, true)}>
+            <button className={n.up && !cur?.crashed.has(n.id) ? "on" : ""} disabled={!!n.inside} onClick={() => (cur?.crashed.has(n.id) ? cur.revive(n.id) : toggleNode(n.id, true))}>
               Up
             </button>
             <button className={!n.up ? "on bad" : ""} disabled={!!n.inside} onClick={() => toggleNode(n.id, false)}>

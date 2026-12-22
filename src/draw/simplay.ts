@@ -210,6 +210,42 @@ export class SimPlayer {
       ctx.textBaseline = "middle";
       ctx.fillText(txt, x, y - 13);
     }
+    // Crashed servers.
+    for (const [id, back] of sim.crashed) {
+      const el = eng.get(id);
+      if (!el) continue;
+      const b = elementBounds(el);
+      const [x0, y0] = eng.toScreen(b[0], b[1]),
+        [x1, y1] = eng.toScreen(b[2], b[3]);
+      const cx = (x0 + x1) / 2,
+        cy = (y0 + y1) / 2,
+        d = Math.min(x1 - x0, y1 - y0) / 4;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(cx - d, cy - d);
+      ctx.lineTo(cx + d, cy + d);
+      ctx.moveTo(cx + d, cy - d);
+      ctx.lineTo(cx - d, cy + d);
+      // A white edge, to stand out on any icon.
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = Math.max(6, 11 * z);
+      ctx.stroke();
+      ctx.strokeStyle = col("#e03131");
+      ctx.lineWidth = Math.max(3, 6 * z);
+      ctx.stroke();
+      const txt = back === Infinity ? "CRASHED" : "CRASHED · restarting";
+      ctx.font = "700 11px system-ui, sans-serif";
+      const tw = ctx.measureText(txt).width + 14;
+      ctx.fillStyle = col("#e03131");
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(cx - tw / 2, y0 - 22, tw, 18, 9);
+      else ctx.rect(cx - tw / 2, y0 - 22, tw, 18);
+      ctx.fill();
+      ctx.fillStyle = col("#ffffff");
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(txt, cx, y0 - 13);
+    }
     this.onFrame(t);
     // Keep ticking while anything is in flight, looping or paused; one more frame clears the canvas.
     const busy = !sim.idle || sim.reqs.some((r) => r.end >= t) || sim.jobs.some((r) => r.end >= t) || this.paused;
