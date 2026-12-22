@@ -15,7 +15,7 @@ export const RW_COLOR = { R: "#4dabf7", W: "#ff922b" } as const;
 export const requestColor = (r: ReqTrace) =>
   r.outcome === "fail" || r.outcome === "hit" || r.outcome === "edge" ? OUTCOME_COLOR[r.outcome] : r.rw ? RW_COLOR[r.rw] : OUTCOME_COLOR.going;
 
-function along(pts: Point[], k: number): Point {
+export function along(pts: Point[], k: number): Point {
   if (pts.length < 2) return pts[0] ?? [0, 0];
   const seg: number[] = [];
   let total = 0;

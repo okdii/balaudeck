@@ -19,7 +19,7 @@ import { ISO_GROUPS, ISO_KINDS, isoFile, isoMatches, isoOf, type IsoKind } from 
 import { TEMPLATES, templateMatches, templateThumb } from "./templates";
 import { appName, isVip, isWorker, k8sOf, rolloutLeft, runsJobs } from "./k8s";
 import { FilmPanel } from "./FilmPanel";
-import { SimPanel } from "./SimPanel";
+import { SimDock } from "./WalkPanel";
 import { StepsBar, focusSets } from "./StepsPanel";
 import { FLOW_STYLES, fxOf, isDarkColor, THEMES, type FlowSpeed, type FlowStyle, type Fx, type Pattern, type Theme } from "./themes";
 import { CAN_STANDBY, calledByOthers, FLAKY, roleOf, SHARE, simCfgOf, SIM_ROLES, TIMED, type DbRole, type SimRole } from "./sim";
@@ -1050,7 +1050,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
             <DIcon name="cube" />
             <span className="draw-key">I</span>
           </button>
-          <button className={`draw-btn${simOpen ? " on" : ""}`} title="Simulate requests" onClick={() => setSimOpen((o) => !o)}>
+          <button className={`draw-btn${simOpen ? " on" : ""}`} title="Simulate requests, or play the drawing step by step" onClick={() => setSimOpen((o) => !o)}>
             <DIcon name="play" />
           </button>
           <button
@@ -1166,7 +1166,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
         />
       )}
 
-      {simOpen && eng && !zen && <SimPanel eng={eng} version={eng.els} onClose={() => setSimOpen(false)} />}
+      {simOpen && eng && !zen && <SimDock eng={eng} version={eng.els} onClose={() => setSimOpen(false)} />}
 
       {aiOpen && (
         <div

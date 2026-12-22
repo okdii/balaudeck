@@ -5,7 +5,7 @@
 
 import { k8sOf } from "./k8s";
 import { maskText } from "../privacy";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DrawEngine } from "./engine";
 import { DIcon } from "./icons";
 import { SimPlayer, OUTCOME_COLOR, requestColor, RW_COLOR } from "./simplay";
@@ -15,6 +15,8 @@ interface Props {
   eng: DrawEngine;
   /** Changes when the scene changes (re-read nodes). */
   version: unknown;
+  /** Switch to another way of playing the drawing. */
+  tabs?: ReactNode;
   onClose: () => void;
 }
 
@@ -28,7 +30,7 @@ const RATES = [20, 50, 100, 200];
 /** Loop mode plays at a fixed slow-motion factor. */
 const LOOP_SLOW = 40;
 
-export function SimPanel({ eng, version, onClose }: Props) {
+export function SimPanel({ eng, version, tabs, onClose }: Props) {
   const [s, setS] = useState<SimSettings>(() => restoreSim(eng.extra.sim));
   const [, setTick] = useState(0);
   const sim = useRef<LiveSim | null>(null);
@@ -149,6 +151,8 @@ export function SimPanel({ eng, version, onClose }: Props) {
           <DIcon name="close" />
         </button>
       </div>
+
+      {tabs}
 
       <div className="draw-sim-counters">
         <div>

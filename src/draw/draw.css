@@ -1155,3 +1155,58 @@
   font: inherit;
   padding: 0 6px;
 }
+
+.draw-walk-pick {
+  width: 100%;
+  margin-top: 6px;
+}
+.draw-walk-log {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.draw-walk-log button {
+  display: flex;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+}
+.draw-walk-log button:hover {
+  background: var(--d-hover, rgba(128, 128, 128, 0.14));
+}
+.draw-walk-log button.on {
+  background: color-mix(in srgb, var(--d-accent) 28%, transparent);
+}
+.draw-walk-log button.later {
+  opacity: 0.55;
+}
+.draw-walk-log b {
+  min-width: 18px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.draw-walk-log span {
+  overflow-wrap: anywhere;
+}
+.draw-walk-tabs {
+  display: flex;
+  margin-bottom: 8px;
+}
+.draw-walk-tabs button {
+  flex: 1;
+  white-space: nowrap;
+}
+.draw-walk-speed {
+  margin-left: auto;
+}
+.draw-walk-count {
+  float: right;
+  font-variant-numeric: tabular-nums;
+}

@@ -44,6 +44,15 @@ export interface GitGraph {
   notes: GitNote[];
 }
 
+/** Kept on a commit's circle, for playing the history step by step. */
+export interface GitMark {
+  branch: string;
+  tag?: string;
+  label?: string;
+  /** First commit of a branch, off another one. */
+  start?: boolean;
+}
+
 /** Commit fills (Excalidraw's light palette). */
 const FILLS: Record<string, string> = {
   blue: "#a5d8ff",
@@ -139,6 +148,13 @@ export function gitToElements(g: GitGraph, style: ItemStyle, title?: string, sub
   const color = new Map(g.branches.map((b, i) => [b.id, FILLS[b.color ?? ""] ? b.color! : DEFAULT_BRANCH_COLORS[i % DEFAULT_BRANCH_COLORS.length]]));
   const small = Math.max(13, style.fontSize - 6);
 
+  const mark = (c: GitCommit): GitMark => ({
+    branch: g.branches.find((b) => b.id === c.branch)!.label,
+    ...(c.tag ? { tag: c.tag } : {}),
+    ...(c.label ? { label: c.label } : {}),
+    ...(c.from ? { start: true } : {}),
+  });
+
   // Circles.
   const circles = new Map<string, ShapeElement>();
   const center = new Map<string, Point>();
@@ -146,7 +162,7 @@ export function gitToElements(g: GitGraph, style: ItemStyle, title?: string, sub
     const cx = i * COL,
       cy = laneY.get(c.branch)!;
     const fill = c.kind === "hotfix" ? FILLS.red : c.kind === "release" ? FILLS.blue : FILLS[color.get(c.branch)!];
-    circles.set(c.id, { ...newShape("ellipse", cx - R, cy - R, { ...base, backgroundColor: fill, strokeWidth: Math.max(2, style.strokeWidth) }), width: R * 2, height: R * 2 });
+    circles.set(c.id, { ...newShape("ellipse", cx - R, cy - R, { ...base, backgroundColor: fill, strokeWidth: Math.max(2, style.strokeWidth) }), width: R * 2, height: R * 2, customData: { git: mark(c) } });
     center.set(c.id, [cx, cy]);
   });
   const get = (id: string) => [...circles.values()].find((s) => s.id === id);
@@ -189,14 +205,16 @@ export function gitToElements(g: GitGraph, style: ItemStyle, title?: string, sub
 
   // Text: tags, captions, branch names.
   const texts: DrawElement[] = [];
-  const centered = (t: TextElement, cx: number, y: number) => texts.push({ ...t, x: cx - t.width / 2, y });
+  /** What is written at a commit belongs to it. */
+  const of = (commit: string) => ({ customData: { gitOf: circles.get(commit)!.id } });
+  const centered = (t: TextElement, commit: string, y: number) => texts.push({ ...t, x: center.get(commit)![0] - t.width / 2, y, ...of(commit) });
   for (const c of g.commits) {
-    const [cx, cy] = center.get(c.id)!;
+    const cy = center.get(c.id)![1];
     if (c.tag) {
       const t = newText(0, 0, c.tag, { ...base, fontSize: small + 1 });
-      centered(t, cx, cy - R - 8 - t.height);
+      centered(t, c.id, cy - R - 8 - t.height);
     }
-    if (c.label) centered(newText(0, 0, c.label, { ...base, fontSize: small }), cx, cy + R + 6);
+    if (c.label) centered(newText(0, 0, c.label, { ...base, fontSize: small }), c.id, cy + R + 6);
   }
   for (const b of g.branches) {
     const y = laneY.get(b.id)!;
@@ -219,7 +237,7 @@ export function gitToElements(g: GitGraph, style: ItemStyle, title?: string, sub
     if (row < 0) row = rowsRight.length;
     rowsRight[row] = x + t.width;
     const ty = bottom + 30 + row * (t.height + 24);
-    texts.push({ ...t, x, y: ty });
+    texts.push({ ...t, x, y: ty, ...of(n.commit) });
     // Stop under the caption, if the commit has one.
     const tip = cy + R + (g.commits.find((c) => c.id === n.commit)?.label ? 30 : 10);
     const arrow: LinearElement = {
@@ -232,6 +250,7 @@ export function gitToElements(g: GitGraph, style: ItemStyle, title?: string, sub
       height: Math.abs(tip - (ty - 6)),
       startArrowhead: null,
       endArrowhead: "arrow",
+      ...of(n.commit),
     };
     lines.push(arrow);
   }
