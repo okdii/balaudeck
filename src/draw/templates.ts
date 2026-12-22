@@ -4,7 +4,7 @@
 
 import type { BinaryFiles, DrawElement, ImageElement, ItemStyle, LinearElement, TextElement } from "./types";
 import { isoFile, isoInfo, isoNode, type IsoKind } from "./iso";
-import type { SimNodeCfg } from "./sim";
+import { SIZES, type SimNodeCfg } from "./sim";
 import { flowData } from "./themes";
 import { commonBounds, elementBounds } from "./geometry";
 import { gitToElements, type GitCommit, type GitGraph } from "./gitLayout";
@@ -112,8 +112,8 @@ export const TEMPLATES: Template[] = [
     nodes: {
       users: n("user", "Users", 0, 0),
       fw: n("firewall", "Firewall", 1, 0),
-      web: n("server", "Nginx + PHP", 2, 0),
-      db: n("database", "MySQL", 3, 0),
+      web: n("server", "Nginx + PHP", 2, 0, { sim: SIZES.app!.small }),
+      db: n("database", "MySQL", 3, 0, { sim: SIZES.db!.small }),
       redis: n("cache", "Redis", 2, 1),
       bak: n("backup", "Nightly backup", 3, 1),
     },
@@ -162,9 +162,9 @@ export const TEMPLATES: Template[] = [
       a2: n("server", "App 2", 1, 1.5),
       p1: n("proxysql", "ProxySQL 1", 2, 0.5),
       p2: n("proxysql", "ProxySQL 2", 2, 1.5),
-      db: n("database", "Primary", 3, 0),
-      r1: n("database", "Replica 1", 3, 1),
-      r2: n("database", "Replica 2", 3, 2),
+      db: n("database", "Primary", 3, 0, { sim: SIZES.db!.large }),
+      r1: n("database", "Replica 1", 3, 1, { sim: SIZES.db!.large }),
+      r2: n("database", "Replica 2", 3, 2, { sim: SIZES.db!.large }),
       bak: n("backup", "Nightly backup", 3, 3),
     },
     edges: [
@@ -373,12 +373,12 @@ export const TEMPLATES: Template[] = [
       users: n("mobile", "Mobile app", 0, 1),
       gw: n("gateway", "API gateway", 1, 1),
       auth: n("auth", "Sign-in", 1, 0),
-      s1: n("api", "Catalog service", 2, 0),
-      s2: n("api", "Account service", 2, 1),
-      s3: n("api", "Order service", 2, 2),
-      d1: n("database", "Catalog DB", 3, 0),
-      d2: n("database", "Account DB", 3, 1),
-      d3: n("database", "Order DB", 3, 2),
+      s1: n("api", "Catalog service", 2, 0, { sim: SIZES.app!.small }),
+      s2: n("api", "Account service", 2, 1, { sim: SIZES.app!.small }),
+      s3: n("api", "Order service", 2, 2, { sim: SIZES.app!.small }),
+      d1: n("database", "Catalog DB", 3, 0, { sim: SIZES.db!.small }),
+      d2: n("database", "Account DB", 3, 1, { sim: SIZES.db!.small }),
+      d3: n("database", "Order DB", 3, 2, { sim: SIZES.db!.small }),
       bus: n("broker", "Event broker", 2, 3),
       w1: n("worker", "Notifications", 3, 3),
       w2: n("worker", "Invoices", 3, 4),
@@ -396,7 +396,7 @@ export const TEMPLATES: Template[] = [
       users: n("user", "Users", 0, 1),
       cdn: n("cdn", "CDN", 1, 1),
       gw: n("gateway", "API gateway", 2, 1),
-      fn: n("serverless", "API function", 3, 1),
+      fn: n("serverless", "API function", 3, 1, { sim: { cap: 200, line: 500 } }),
       s3: n("objstore", "Uploads", 4, 0),
       db: n("database", "Database", 4, 1),
       q: n("queue", "Queue", 4, 2),
@@ -455,11 +455,11 @@ export const TEMPLATES: Template[] = [
       users: n("user", "Users", 0, 1),
       dns: n("dns", "DNS failover", 1, 1, { sim: { role: "lb" } }),
       lb1: n("lb", "Load balancer A", 2, 0),
-      a1: n("server", "App A", 3, 0),
-      db1: n("database", "Primary database", 4, 0),
+      a1: n("server", "App A", 3, 0, { sim: SIZES.app!.large }),
+      db1: n("database", "Primary database", 4, 0, { sim: SIZES.db!.large }),
       lb2: n("lb", "Load balancer B", 2, 2, { sim: { standby: true } }),
-      a2: n("server", "App B", 3, 2),
-      db2: n("database", "Replica database", 4, 2),
+      a2: n("server", "App B", 3, 2, { sim: SIZES.app!.small }),
+      db2: n("database", "Replica database", 4, 2, { sim: SIZES.db!.small }),
       bak: n("backup", "Off-site backup", 5, 0),
     },
     edges: [e("users>dns"), e("dns>lb1"), e("dns>lb2", DASH), e("lb1>a1"), e("a1>db1"), e("lb2>a2"), e("a2>db2"), e("db1>db2", { ...DASH, label: "replication" }), e("db1>bak", DASH)],
