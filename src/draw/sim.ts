@@ -664,7 +664,8 @@ export class LiveSim {
   /** Keep sending one request every `every` ms (null stops). */
   loop(every: number | null) {
     if (every !== null) this.loopEvery = every;
-    this.loopNext = every === null ? null : Math.max(this.loopNext ?? this.now, this.now);
+    // Going faster must not wait for the next request of the old, slower rate.
+    this.loopNext = every === null ? null : Math.min(Math.max(this.loopNext ?? this.now, this.now), this.now + every);
   }
   get looping() {
     return this.loopNext !== null;

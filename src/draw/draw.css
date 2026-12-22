@@ -1210,3 +1210,33 @@
   float: right;
   font-variant-numeric: tabular-nums;
 }
+.draw-sim-card {
+  margin: 0 0 8px;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--d-border);
+  border-radius: 8px;
+}
+.draw-sim-card .draw-hint {
+  display: block;
+  margin-top: 6px;
+}
+.draw-sim-unit {
+  color: var(--d-muted);
+  white-space: nowrap;
+}
+.draw-seg.wide {
+  display: flex;
+}
+.draw-seg.wide button {
+  flex: 1;
+  padding: 0 4px;
+  white-space: nowrap;
+}
+.draw-sim-run {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+}
+.draw-sim-run .draw-chip {
+  flex: 1;
+}

@@ -33,6 +33,8 @@ const LOOP_SLOW = 40;
 export function SimPanel({ eng, version, tabs, onClose }: Props) {
   const [s, setS] = useState<SimSettings>(() => restoreSim(eng.extra.sim));
   const [, setTick] = useState(0);
+  /** Non-stop traffic instead of one batch. */
+  const [steady, setSteady] = useState(false);
   const sim = useRef<LiveSim | null>(null);
   const player = useRef<SimPlayer | null>(null);
   const lastPaint = useRef(0);
@@ -96,6 +98,12 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
       player.current!.wake();
     }
     setTick((n) => n + 1);
+  };
+
+  const setMode = (on: boolean) => {
+    // The button for stopping belongs to non-stop: leaving it stops the traffic.
+    if (!on && sim.current?.looping) toggleLoop();
+    setSteady(on);
   };
 
   const togglePause = () => {
@@ -169,33 +177,44 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
         </div>
       </div>
 
-      <div className="draw-sim-row">
-        <label>Requests</label>
-        <input
-          type="number"
-          min={1}
-          max={500}
-          value={s.count}
-          onChange={(e) =>
-            update({
-              count: Math.max(1, Math.min(500, Number(e.target.value) || 1)),
-            })
-          }
-          onKeyDown={(e) => e.stopPropagation()}
-        />
-        <button
-          className="draw-chip on"
-          onClick={send}
-          title={running ? "Add these requests to the running traffic" : "Send a batch of requests"}
-        >
-          Send
-        </button>
-        <button className={`draw-chip${looping ? " on" : ""}`} onClick={toggleLoop} title="Keep sending requests until stopped">
-          {looping ? "Stop" : "Loop"}
-        </button>
-        <button className="draw-chip" disabled={!running} onClick={togglePause}>
-          {paused ? "Resume" : "Pause"}
-        </button>
+      <div className="draw-sim-card">
+        <div className="draw-seg wide">
+          <button className={!steady ? "on" : ""} title="Send a number of requests, then stop" onClick={() => setMode(false)}>
+            One batch
+          </button>
+          <button className={steady ? "on" : ""} title="Keep sending requests until you stop it" onClick={() => setMode(true)}>
+            Non-stop
+          </button>
+        </div>
+        <div className="draw-sim-row">
+          {steady ? (
+            <NumBox key="rate" label="Requests per second" value={s.rate} max={1000} onChange={(rate) => update({ rate })} />
+          ) : (
+            <NumBox key="count" label="Requests in a batch" value={s.count} max={500} onChange={(count) => update({ count })} />
+          )}
+          <span className="draw-sim-unit">{steady ? "requests every second" : "requests, spread over"}</span>
+        </div>
+        <div className="draw-seg wide">
+          {(steady ? RATES.map((v): [number, string] => [v, String(v)]) : SPREADS).map(([v, l]) => (
+            <button key={v} className={(steady ? s.rate : s.spread) === v ? "on" : ""} onClick={() => update(steady ? { rate: v } : { spread: v })}>
+              {l}
+            </button>
+          ))}
+        </div>
+        {steady && (
+          <small className="draw-hint">
+            Played {LOOP_SLOW}× slower: you see{" "}
+            {s.rate >= LOOP_SLOW ? `about ${Math.round(s.rate / LOOP_SLOW)} a second` : `one about every ${Math.round((LOOP_SLOW / s.rate) * 10) / 10} s`}.
+          </small>
+        )}
+        <div className="draw-sim-run">
+          <button className="draw-chip on" onClick={steady ? toggleLoop : send} title={!steady && running ? "Add these requests to the ones still moving" : undefined}>
+            {!steady ? "Send" : looping ? "Stop" : "Start"}
+          </button>
+          <button className="draw-chip" disabled={!running} onClick={togglePause}>
+            {paused ? "Resume" : "Pause"}
+          </button>
+        </div>
       </div>
 
       {problems ? (
@@ -216,30 +235,11 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
         </p>
       ) : (
         <p className="draw-sim-summary">
-          Each envelope is one request: blue (R) reads, orange (W) writes, purple is background work. Press Send for a batch, or Loop for steady traffic, then take a server down and watch the requests
+          Each envelope is one request: blue (R) reads, orange (W) writes, purple is background work. Send one batch, or choose Non-stop for steady traffic, then take a server down and watch the requests
           go around it.
           {graph.nodes.size === 0 && " Add isometric icons (I) and connect them with arrows first."}
         </p>
       )}
-
-      <div className="draw-sim-label">Send over</div>
-      <div className="draw-seg">
-        {SPREADS.map(([v, l]) => (
-          <button key={v} className={s.spread === v ? "on" : ""} onClick={() => update({ spread: v })}>
-            {l}
-          </button>
-        ))}
-      </div>
-      <div className="draw-sim-row spread">
-        <label>Loop rate (req/s)</label>
-        <div className="draw-seg">
-          {RATES.map((v) => (
-            <button key={v} className={s.rate === v ? "on" : ""} onClick={() => update({ rate: v })}>
-              {v}
-            </button>
-          ))}
-        </div>
-      </div>
 
       <Slider label="Cache hit" value={s.cacheHit} onChange={(v) => update({ cacheHit: v })} />
       <Slider label="Requests that write" value={s.writes} onChange={(v) => update({ writes: v })} />
@@ -401,6 +401,30 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
         </>
       )}
     </div>
+  );
+}
+
+/** A whole number from 1 to `max`. The box may be empty or too big while typing; leaving it puts the value in use back. */
+function NumBox({ label, value, max, onChange }: { label: string; value: number; max: number; onChange: (v: number) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return (
+    <input
+      type="number"
+      aria-label={label}
+      min={1}
+      max={max}
+      value={draft ?? value}
+      onChange={(e) => {
+        setDraft(e.target.value);
+        const v = Math.round(Number(e.target.value));
+        if (v >= 1) onChange(Math.min(max, v));
+      }}
+      onBlur={() => setDraft(null)}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") setDraft(null);
+      }}
+    />
   );
 }
 
