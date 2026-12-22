@@ -44,7 +44,7 @@ import {
 } from "./scene";
 import { renderStatic } from "./render";
 import { themeElements, isDarkColor, mix, type FlowSpeed, type FlowStyle, type Fx, type Pattern, type Theme } from "./themes";
-import { isoInfo, isoNode, recolorIso, type IsoKind } from "./iso";
+import { fitLabel, isoInfo, isoNode, overflowingLabels, recolorIso, type IsoKind } from "./iso";
 import { downSets } from "./sim";
 import { bindTargetAt, glueArrowsOf, glueLinear, newBinding } from "./binding";
 import { simplify } from "./route";
@@ -142,6 +142,7 @@ export class DrawEngine {
     this.files = doc.files ?? {};
     this.app = { ...DEFAULT_APP_STATE, ...doc.appState };
     this.selected.clear();
+    this.fitLabels(overflowingLabels(this.els));
     this.undoStack = [];
     this.redoStack = [];
     this.invalidate();
@@ -1655,6 +1656,11 @@ export class DrawEngine {
     this.reassignFrames(ids);
   }
 
+  /** Labels under icons follow their text (ids of the texts that changed). */
+  private fitLabels(ids: Iterable<string>) {
+    for (const id of ids) this.replace(new Map(fitLabel(this.els, id).map((e) => [e.id, e])));
+  }
+
   /** Re-wrap/re-centre labels of the given containers. */
   private relayoutLabels(ids: Set<string>, bump = true) {
     const upd = new Map<string, DrawElement>();
@@ -1768,6 +1774,7 @@ export class DrawEngine {
       upd.set(id, mutate(t, { text: value, originalText: value, width: m.width, height: m.height }));
     }
     this.replace(upd);
+    this.fitLabels([id]);
     this.invalidate();
   }
 
@@ -1915,6 +1922,7 @@ export class DrawEngine {
     this.els = next;
     for (const id of sel) this.routeElbow(id);
     this.relayoutLabels(sel);
+    if ("fontSize" in patch || "fontFamily" in patch) this.fitLabels(sel);
     this.pushHistory(before);
     this.changed(true);
   }
@@ -2193,6 +2201,7 @@ export class DrawEngine {
       return u;
     });
     if (fontChanged.size) this.relayoutLabels(fontChanged);
+    this.fitLabels(this.els.filter((e, i) => e !== before[i] && e.type === "text").map((e) => e.id));
     this.app = { ...this.app, viewBackgroundColor: t.bg };
     const keepSnap = this.app.gridModeEnabled;
     if (t.pattern === "none") this.app = { ...this.app, gridType: undefined, gridSize: keepSnap ? this.app.gridSize : null };
