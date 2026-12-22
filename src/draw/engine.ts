@@ -49,7 +49,7 @@ import { downSets } from "./sim";
 import { bindTargetAt, glueArrowsOf, glueLinear, newBinding } from "./binding";
 import { simplify } from "./route";
 import { bowPoint } from "./binding";
-import { appName, k8sCluster, k8sOf, reconcile, type K8sStatus } from "./k8s";
+import { appName, k8sCluster, k8sOf, reconcile, runsJobs, type K8sStatus } from "./k8s";
 import { measureText } from "./fonts";
 import { clamp, randomId, randomInteger, rotatePoint, snapAngle, type Point } from "./util";
 
@@ -2265,7 +2265,10 @@ export class DrawEngine {
     const el = this.get(id);
     if (!el) return;
     const was = k8sOf(el);
-    const name = app === null ? undefined : appName(app);
+    let name = app === null ? undefined : appName(app);
+    // Requests and background jobs never share pods: a worker gets a name of its own.
+    const jobs = runsJobs(el);
+    if (name && this.els.some((e) => !e.isDeleted && e.id !== id && k8sOf(e)?.role === "svc" && k8sOf(e)!.app === name && runsJobs(e) !== jobs)) name = appName(`${name.slice(0, 17)}-${jobs ? "worker" : "web"}`);
     if (was?.app === name) return;
     const before = this.els;
     const peer = this.els.find((e) => !e.isDeleted && e.id !== id && k8sOf(e)?.role === "svc" && k8sOf(e)!.app === name);

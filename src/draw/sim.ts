@@ -7,7 +7,7 @@
 
 import type { DrawElement, LinearElement } from "./types";
 import { isoOf, type IsoKind } from "./iso";
-import { k8sOf, podServing } from "./k8s";
+import { k8sOf, podServing, runsJobs } from "./k8s";
 import { elementBounds } from "./geometry";
 
 export type SimRole = "client" | "dns" | "cdn" | "lb" | "app" | "cache" | "db" | "proxy" | "store" | "queue" | "worker" | "pass" | "k8snode" | "cp" | "search" | "ws" | "broker" | "cron" | "auth" | "ext" | "ai" | "monitor" | "bi";
@@ -49,7 +49,7 @@ export interface SimNodeCfg {
   db?: DbRole;
   /** DB proxy: percent of reads sent to replicas (default 100; 0 = no split). */
   reads?: number;
-  /** Search, external API, AI: percent of requests that use it. */
+  /** Search, external API, AI, a server or Service that others call: percent of requests that use it. */
   share?: number;
   /** External API, AI: percent of calls that time out. */
   fail?: number;
@@ -161,6 +161,26 @@ export function roleOf(el: DrawElement): SimRole | null {
   return iso ? KIND_ROLE[iso.kind] : null;
 }
 
+/** Is this a server or Service that another server, Service or worker calls (so it can be needed by only some requests)? */
+export function calledByOthers(els: readonly DrawElement[], el: DrawElement): boolean {
+  const role = roleOf(el);
+  if ((role !== "app" && role !== "lb") || k8sOf(el)?.role === "pod") return false;
+  const live = els.filter((e) => !e.isDeleted);
+  const nodeAt = (id?: string) => {
+    const e = id ? live.find((x) => x.id === id) : undefined;
+    if (!e || roleOf(e)) return e;
+    const gid = e.groupIds[e.groupIds.length - 1];
+    return gid ? live.find((x) => x.groupIds.includes(gid) && roleOf(x)) : undefined;
+  };
+  return live.some((e) => {
+    if (e.type !== "arrow" && e.type !== "line") return false;
+    const a = e as LinearElement;
+    if (!a.startBinding || nodeAt(a.endBinding?.elementId)?.id !== el.id) return false;
+    const from = nodeAt(a.startBinding.elementId);
+    return !!from && from.id !== el.id && (["app", "worker"].includes(roleOf(from) ?? "") || (k8sOf(from)?.role === "svc" && !!k8sOf(from)?.app));
+  });
+}
+
 /**
  * What stands inside a box that is Down (a worker node drawn as a rectangle
  * with its pods and services in it) is down with it: element id → box id.
@@ -193,6 +213,8 @@ export interface SimNode {
   ms: number;
   cap: number;
   up: boolean;
+  /** A Deployment of background workers: its pods, which do the work. */
+  pods?: string[];
   /** Down because the box it stands in is: that box. */
   inside?: string;
   /** Databases: known primary / replica (undefined = nothing in the drawing says). */
@@ -225,10 +247,17 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
   const texts = live.filter((e) => e.type === "text");
   const byId = new Map(live.map((e) => [e.id, e]));
   const boxed = insideDown(live);
+  // Pods of a worker Deployment take jobs, with the settings of its icon.
+  const crews = new Map<string, DrawElement>();
+  for (const e of live) {
+    const d = k8sOf(e);
+    if (d?.role === "svc" && d.app && runsJobs(e) && !crews.has(d.app)) crews.set(d.app, e);
+  }
   for (const el of live) {
-    const role = roleOf(el);
+    const crew = k8sOf(el)?.role === "pod" ? crews.get(k8sOf(el)!.app ?? "") : undefined;
+    const role = crew ? "worker" : roleOf(el);
     if (!role) continue;
-    const cfg = simCfgOf(el);
+    const cfg = crew ? { ...simCfgOf(el), ms: simCfgOf(crew).ms, cap: simCfgOf(crew).cap } : simCfgOf(el);
     const gid = el.groupIds[el.groupIds.length - 1];
     const label =
       (texts.find((t) => t.type === "text" && (t.containerId === el.id || (gid && t.groupIds.includes(gid)))) as { text?: string } | undefined)?.text?.trim() ||
@@ -298,6 +327,23 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
   for (const svc of live) {
     const d = k8sOf(svc);
     if (d?.role !== "svc" || !d.app || !nodes.has(svc.id)) continue;
+    if (runsJobs(svc)) {
+      // A worker Deployment: jobs go to its pods, which use what it is wired to.
+      const own = nodes.get(svc.id)!;
+      const crew = live.filter((e) => k8sOf(e)?.role === "pod" && k8sOf(e)!.app === d.app && nodes.has(e.id));
+      own.pods = crew.map((p) => p.id);
+      own.cap = Infinity;
+      own.up = own.up && crew.some((p) => nodes.get(p.id)!.up);
+      for (const e of adj.get(svc.id)!) {
+        const role = nodes.get(e.to)!.role;
+        if (!e.forward && !["db", "proxy", "store", "cache", "search", "ext", "ai"].includes(role)) continue;
+        for (const pod of crew) {
+          adj.get(pod.id)!.push({ to: e.to, arrow: "", forward: true });
+          if (role !== "pass") adj.get(e.to)!.push({ to: pod.id, arrow: "", forward: false });
+        }
+      }
+      continue;
+    }
     const backends = adj.get(svc.id)!.filter((e) => ["db", "proxy", "store", "cache", "queue", "search", "ws", "broker", "auth", "ext", "ai"].includes(nodes.get(e.to)?.role ?? ""));
     // … and what it reaches through a VPN or firewall. No way back is recorded:
     // the tunnel must not look like another road to the pods.
@@ -334,9 +380,9 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
   // none, whichever node the pods run on.
   const ofKind = (test: (e: DrawElement) => boolean) => live.filter((e) => nodes.has(e.id) && test(e)).map((e) => e.id);
   const ingresses = ofKind((e) => isoOf(e)?.kind === "ingress");
-  const svcs = ofKind((e) => k8sOf(e)?.role === "svc");
-  // A Service that pods call is not where traffic comes in.
-  const outer = svcs.filter((id) => !adj.get(id)!.some((e) => !e.forward && k8sOf(byId.get(e.to)!)?.role === "pod" && k8sOf(byId.get(e.to)!)!.app !== k8sOf(byId.get(id)!)!.app));
+  const svcs = ofKind((e) => k8sOf(e)?.role === "svc" && !runsJobs(e));
+  // A Service that pods or background workers call is not where traffic comes in.
+  const outer = svcs.filter((id) => !adj.get(id)!.some((e) => !e.forward && nodes.get(e.to)!.role === "worker") && !adj.get(id)!.some((e) => !e.forward && k8sOf(byId.get(e.to)!)?.role === "pod" && k8sOf(byId.get(e.to)!)!.app !== k8sOf(byId.get(id)!)!.app));
   const entry = ingresses.length ? ingresses : outer.length ? outer : svcs;
   for (const n of nodes.values()) {
     if (n.role !== "k8snode") continue;
@@ -799,6 +845,37 @@ export class LiveSim {
     const up = all.filter((x) => this.callable(x));
     return this.turn(`call:${id}`, up.length ? up : all);
   }
+  /**
+   * Call the servers and Services `from` leads on to: one of those every
+   * request needs (they take turns), then each that only some requests need.
+   */
+  private *callOn(from: string, all: string[], write: boolean): Generator<Act, Served | null, void> {
+    const some = all.filter((x) => this.node(x)!.share < 100);
+    const main = all.filter((x) => !some.includes(x));
+    const up = main.filter((x) => this.callable(x));
+    const next = this.turn(`call:${from}`, up.length ? up : main);
+    const got = next ? yield* this.call(from, next, write) : null;
+    if (got?.outcome === "fail") return got;
+    for (const x of some) {
+      if (this.rand() * 100 >= this.node(x)!.share) continue;
+      const bad = yield* this.call(from, x, write);
+      if (bad.outcome === "fail") return bad;
+    }
+    return got;
+  }
+  /** How busy a background worker is (a Deployment: its least busy running pod). */
+  private load(id: string): number {
+    const n = this.node(id);
+    if (n?.pods) return Math.min(...n.pods.filter((p) => this.up(p)).map((p) => this.load(p)));
+    const p = this.pools.get(id);
+    return ((p?.busy ?? 0) + (p?.queue.length ?? 0)) / (n?.cap || 1);
+  }
+  /** The running worker with the most room; they take turns when equal. */
+  private freest(key: string, ids: string[]): string | null {
+    const up = ids.filter((id) => this.up(id));
+    const least = Math.min(...up.map((id) => this.load(id)));
+    return this.turn(`job:${key}`, up.filter((id) => this.load(id) === least));
+  }
   private turn<T>(key: string, xs: T[]): T | null {
     if (!xs.length) return null;
     const i = this.rr.get(key) ?? 0;
@@ -1015,12 +1092,42 @@ export class LiveSim {
   }
   /** Background work at a worker or app server: its own time, then the services it is wired to. */
   private *labour(id: string, db?: SimNode): Generator<Act, void, void> {
+    const crew = this.node(id)?.pods;
+    if (crew) {
+      const pod = this.freest(id, crew);
+      if (!pod) return yield { k: "end", outcome: "fail", failedAt: id, error: `${this.L(id)} has no running pod: the job is not done.` };
+      yield { k: "hop", to: pod };
+      id = pod;
+    }
     yield { k: "acq" };
+    if (!this.up(id)) {
+      yield { k: "rel", node: id };
+      return yield { k: "end", outcome: "fail", failedAt: id, error: `${this.L(id)} went down while the job waited.` };
+    }
     yield { k: "work", ms: this.node(id)?.ms ?? 15 };
-    const ext = this.node(id)?.role === "worker" ? (this.near(id, "ext")[0] ?? this.near(id, "ai")[0]) : undefined;
-    const bad = (db ? yield* this.query(id, db, true) : null) ?? (ext ? yield* this.outsideCall(id, ext) : null);
+    const bad = this.node(id)?.role === "worker" ? yield* this.chores(id) : db ? yield* this.query(id, db, true) : null;
     yield { k: "rel", node: id };
     yield { k: "end", ...(bad ?? { outcome: "db" as const }) };
+  }
+
+  /** What a background worker does for a job: call the services it needs, then save the file and the result. */
+  private *chores(id: string): Generator<Act, Served | null, void> {
+    const servers = [...new Set(this.nbrs(id).filter((e) => e.forward && (this.node(e.to)!.role === "app" || this.calls.get(e.to)?.length)).map((e) => e.to))];
+    const got = yield* this.callOn(id, servers, false);
+    if (got?.outcome === "fail") return got;
+    const ext = this.near(id, "ext")[0] ?? this.near(id, "ai")[0];
+    const late = ext ? yield* this.outsideCall(id, ext) : null;
+    if (late) return late;
+    const stores = this.near(id, "store");
+    const store = stores.find((x) => x.up) ?? stores[0];
+    const lost = store ? yield* this.files(id, store, true) : null;
+    if (lost) return lost;
+    const db = this.jobDb(id);
+    return db ? yield* this.query(id, db, true) : null;
+  }
+  /** Where background work writes: through the DB proxy if there is one, else a primary. */
+  private jobDb(id: string): SimNode | undefined {
+    return this.near(id, "proxy")[0] ?? this.near(id, "db").sort((a, b) => Number(a.db === "replica") - Number(b.db === "replica"))[0];
   }
 
   /** A live update pushed to the clients: straight to connected ones, else back along the way they came in. */
@@ -1061,7 +1168,7 @@ export class LiveSim {
     if (!c) return yield { k: "end", outcome: "fail", failedAt: n.id, error: `${this.L(n.id)} has no server, worker or queue to start a job on.` };
     if (c.role === "queue" || c.role === "broker" || !c.up) return yield* this.consume(n.id, c.id);
     yield { k: "hop", to: c.id };
-    yield* this.labour(c.id, this.near(c.id, "proxy")[0] ?? this.near(c.id, "db").sort((a, b) => Number(a.db === "replica") - Number(b.db === "replica"))[0]);
+    yield* this.labour(c.id, this.jobDb(c.id));
   }
 
   /** Monitoring asks one node after the other how it is doing. */
@@ -1088,8 +1195,7 @@ export class LiveSim {
   private *handle(app: string, write: boolean): Generator<Act, Served, void> {
     const denied = yield* this.signIn(app);
     if (denied) return denied;
-    const next = this.nextCall(app);
-    const down = next ? yield* this.call(app, next, write) : null;
+    const down = yield* this.callOn(app, this.calls.get(app) ?? [], write);
     if (down?.outcome === "fail") return down;
     // Some reads are searches: the search engine answers those by itself.
     const engines = this.near(app, "search");
@@ -1145,10 +1251,10 @@ export class LiveSim {
   }
 
   private *emailJob(queue: string): Generator<Act, void, void> {
-    const w = this.near(queue, "worker").find((n) => n.up);
+    const w = this.freest(queue, this.near(queue, "worker").filter((n) => n.up).map((n) => n.id));
     if (!w) return yield { k: "end", outcome: "fail", failedAt: queue, error: `${this.L(queue)} has no running worker for the background job.` };
-    yield { k: "hop", to: w.id };
-    yield* this.labour(w.id);
+    yield { k: "hop", to: w };
+    yield* this.labour(w);
   }
 
   private *request(start: string, write: boolean): Generator<Act, void, void> {

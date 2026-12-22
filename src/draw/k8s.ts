@@ -11,10 +11,12 @@
 //
 // It also works without the template: a K8s Service icon told to manage pods
 // (customData.k8s role "svc") runs them in any box whose simulation role is
-// "K8s worker node", in the free space between what is drawn there.
+// "K8s worker node", in the free space between what is drawn there. A
+// background worker icon can do the same: it is then a Deployment without a
+// Service, and its pods take jobs from the queue instead of requests.
 
 import type { BinaryFiles, DrawElement, ImageElement, ItemStyle, LinearElement, TextElement } from "./types";
-import { isoFile, isoNode } from "./iso";
+import { isoFile, isoNode, isoOf } from "./iso";
 import { mutate, newImage, newLinear, newShape, newText } from "./scene";
 import { randomId } from "./util";
 import { boundsIntersect, commonBounds, elementBounds, type Bounds } from "./geometry";
@@ -50,6 +52,11 @@ const boxRole = (el: DrawElement) => (BOXES.includes(el.type) ? (el.customData?.
 export const isWorker = (el: DrawElement) => k8sOf(el)?.role === "node" || (!k8sOf(el) && boxRole(el) === "k8snode");
 /** A control plane: the template's nodes, or anything given that role by hand. */
 export const isControlPlane = (el: DrawElement) => k8sOf(el)?.role === "cp" || (!k8sOf(el) && (el.customData?.sim as { role?: string } | undefined)?.role === "cp");
+/** Background work (a worker icon, or the role given by hand): its pods take jobs, not requests. */
+export const runsJobs = (el: DrawElement) => {
+  const role = (el.customData?.sim as { role?: string } | undefined)?.role;
+  return role ? role === "worker" : isoOf(el)?.kind === "worker";
+};
 /** An app name as Kubernetes would take it. */
 export const appName = (s: string) =>
   s
@@ -153,18 +160,22 @@ function tag<T extends DrawElement>(el: T, k8s: K8sData, sim?: Record<string, un
 
 /**
  * The cluster template, laid out from (x, y): users → ingress → nginx
- * Service → php-fpm Service → MySQL, with 3 pods of each app spread over 3
- * worker nodes, and the control plane (3 nodes behind a VIP) on top.
+ * Service → php-fpm Service → Redis and MySQL; jobs go php-fpm → queue →
+ * worker Deployment → Gotenberg Service. The pods are spread over 3 worker
+ * nodes, with the control plane (3 nodes behind a VIP) on top.
  * `taken`: app names already used in the drawing; Services with the same app
  * would share their pods, so this cluster gets names of its own.
  */
 export function k8sCluster(x: number, y: number, style: ItemStyle, taken: ReadonlySet<string> = new Set(), now = Date.now()): { elements: DrawElement[]; files: BinaryFiles } {
   const files: BinaryFiles = {};
   const out: DrawElement[] = [];
+  const pill = new Map<DrawElement, DrawElement>();
   const node = (kind: Parameters<typeof isoNode>[0], label: string, cx: number, top: number) => {
     const r = isoNode(kind, label, cx, top, style);
     Object.assign(files, r.files);
     out.push(...r.elements);
+    // Arrows from above and below stop at the label, not across it.
+    pill.set(r.node, r.elements[1]);
     return r.node;
   };
   const base: ItemStyle = { ...style, roughness: 0, opacity: 100, strokeStyle: "solid", fillStyle: "solid", fontFamily: 6 };
@@ -174,12 +185,13 @@ export function k8sCluster(x: number, y: number, style: ItemStyle, taken: Readon
 
   let nth = 1;
   const named = (app: string) => (nth > 1 ? `${app}-${nth}` : app);
-  while (["nginx", "php-fpm"].some((a) => taken.has(named(a)))) nth++;
-  const [web, php] = [named("nginx"), named("php-fpm")];
+  const apps = ["nginx", "php-fpm", "worker", "gotenberg"];
+  while (apps.some((a) => taken.has(named(a)))) nth++;
+  const [web, php, jobs, pdf] = apps.map(named);
 
   // Control plane row.
   const cpY = y + 70;
-  const vip = tag(node("lb", "Control plane VIP", x + 730, cpY), { role: "vip" }, { role: "none" });
+  const vip = tag(node("lb", "Control plane VIP", x + 770, cpY), { role: "vip" }, { role: "none" });
   const cps = [0, 1, 2].map((i) => tag(node("k8s", `Control plane ${i + 1}`, x + 970 + i * 200, cpY), { role: "cp" }));
   out.push(tag(arrow(vip, cps[0], style, { strokeStyle: "dashed", elbowed: true }), { role: "vipLink" }));
 
@@ -187,20 +199,26 @@ export function k8sCluster(x: number, y: number, style: ItemStyle, taken: Readon
   const nY = cpY + 210;
   const nodes = [0, 1, 2].map((i) => {
     const r = newShape("rectangle", x + 730 + i * 300, nY, { ...base, strokeColor: "#326ce5", backgroundColor: "#e7f0ff", strokeWidth: 2, roundness: "round" });
-    const box = tag({ ...r, width: 260, height: NODE_TITLE + SLOT_H * 2 + 6 }, { role: "node" }) as DrawElement;
+    const box = tag({ ...r, width: 260, height: NODE_TITLE + SLOT_H * 3 + 6 }, { role: "node" }) as DrawElement;
     const gid = randomId();
     box.groupIds = [gid];
     const t = newText(0, 0, `Worker node ${i + 1}`, { ...base, fontSize: 15, strokeColor: "#1c3d8f", textAlign: "left" });
     out.push(box, { ...t, x: box.x + 12, y: box.y + 9, groupIds: [gid] });
     return box;
   });
-  // One of each app on every node, so any single node can go down.
-  for (const n of nodes)
-    [web, php].forEach((app, slot) => {
+  // No app has all its pods on one node, so any single node can go down.
+  const run = [
+    [web, php, jobs, pdf],
+    [web, php, jobs],
+    [web, php, pdf],
+  ];
+  nodes.forEach((n, i) =>
+    run[i].forEach((app, slot) => {
       const p = makePod(app, n, slot, "Running", now - CREATE_MS, style);
       Object.assign(files, p.files);
       out.push(...p.elements);
-    });
+    }),
+  );
 
   // Traffic path.
   const midY = nY + 70;
@@ -208,8 +226,24 @@ export function k8sCluster(x: number, y: number, style: ItemStyle, taken: Readon
   const ing = node("ingress", "Ingress", x + 190, midY);
   const front = tag(node("svc", `Service: ${web}`, x + 375, midY), { role: "svc", app: web, replicas: 3 });
   const back = tag(node("svc", `Service: ${php}`, x + 590, midY), { role: "svc", app: php, replicas: 3 });
-  const db = node("database", "MySQL", x + 1030, nY + NODE_TITLE + SLOT_H * 2 + 70);
-  out.push(arrow(user, ing, style), arrow(ing, front, style), arrow(front, back, style), arrow(back, db, style, { elbowed: true }));
+  // What php-fpm uses, and the background jobs under it.
+  const redis = node("cache", "Redis", x + 590, cpY + 20);
+  const db = node("database", "MySQL", x + 590, midY + 220);
+  const queue = node("queue", "Queue", x + 375, midY + 220);
+  const worker = tag(node("worker", `Deployment: ${jobs}`, x + 375, midY + 430), { role: "svc", app: jobs, replicas: 2 });
+  const got = tag(node("svc", `Service: ${pdf}`, x + 120, midY + 430), { role: "svc", app: pdf, replicas: 2 });
+  const under = (n: DrawElement) => pill.get(n)!;
+  out.push(
+    arrow(user, ing, style),
+    arrow(ing, front, style),
+    arrow(front, back, style),
+    arrow(back, under(redis), style),
+    arrow(under(back), db, style),
+    arrow(under(back), queue, style),
+    arrow(under(queue), worker, style),
+    arrow(worker, got, style),
+    arrow(worker, under(db), style, { elbowed: true }),
+  );
   return { elements: out, files };
 }
 
@@ -329,12 +363,15 @@ export function reconcile(els: readonly DrawElement[], now: number, style: ItemS
           status.unscheduled += missing;
           break;
         }
-        // Least loaded node, then its first free slot.
+        // The node with the fewest pods of this app (so replicas are spread), then
+        // the least loaded one; there, the first free slot.
+        const same = (n: DrawElement) =>
+          [...pods.filter((p) => !remove.has(p.id)), ...[...put.values()].filter((p) => !byId.has(p.id))].filter((p) => k8sOf(p)?.role === "pod" && k8sOf(p)!.app === d.app && k8sOf(p)!.node === n.id).length;
         const load = (n: DrawElement) =>
           pods.filter((p) => k8sOf(p)!.node === n.id && !remove.has(p.id)).length + [...put.values()].filter((p) => !byId.has(p.id) && k8sOf(p)?.role === "pod" && k8sOf(p)!.node === n.id).length;
         // Ties go to the node still holding pods a rollout will retire, so the swap stays even.
         const oldOn = (n: DrawElement) => old.filter((p) => k8sOf(p)!.node === n.id && !remove.has(p.id)).length;
-        const target = [...upNodes].sort((a, b) => load(a) - load(b) || oldOn(b) - oldOn(a) || a.x - b.x)[0];
+        const target = [...upNodes].sort((a, b) => same(a) - same(b) || load(a) - load(b) || oldOn(b) - oldOn(a) || a.x - b.x)[0];
         const used = new Set(
           [...pods.filter((p) => !remove.has(p.id)), ...[...put.values()].filter((p) => !byId.has(p.id))]
             .filter((p) => k8sOf(p)?.role === "pod" && k8sOf(p)!.node === target.id)

@@ -16,12 +16,12 @@ import { complete } from "../ai/termAi";
 import { ATTACH_ACCEPT, attachmentPayload, MAX_ATTACHMENTS, toAttachment, type AiAttachment } from "./aiAttach";
 import { AI_SYSTEM, describeSelection, graphToElements, parseGraph , AI_LAYOUTS, layoutDirective, type AiLayoutChoice } from "./ai";
 import { ISO_GROUPS, ISO_KINDS, isoFile, isoMatches, isoOf, type IsoKind } from "./iso";
-import { appName, isWorker, k8sOf, rolloutLeft } from "./k8s";
+import { appName, isWorker, k8sOf, rolloutLeft, runsJobs } from "./k8s";
 import { FilmPanel } from "./FilmPanel";
 import { SimPanel } from "./SimPanel";
 import { StepsBar, focusSets } from "./StepsPanel";
 import { FLOW_STYLES, fxOf, isDarkColor, THEMES, type FlowSpeed, type FlowStyle, type Fx, type Pattern, type Theme } from "./themes";
-import { FLAKY, roleOf, SHARE, simCfgOf, SIM_ROLES, TIMED, type DbRole, type SimRole } from "./sim";
+import { calledByOthers, FLAKY, roleOf, SHARE, simCfgOf, SIM_ROLES, TIMED, type DbRole, type SimRole } from "./sim";
 
 interface Props {
   drawing: DrawingRec;
@@ -1100,7 +1100,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
           {"kubernetes cluster k8s template".includes(isoQuery.trim().toLowerCase()) && (
           <button
             className="draw-iso-item draw-iso-template"
-            title="Kubernetes cluster: 3 control plane nodes behind a VIP, 3 worker nodes running nginx and php-fpm pods, a Service for each, Ingress and MySQL"
+            title="Kubernetes cluster: 3 control plane nodes behind a VIP, 3 worker nodes running nginx, php-fpm, worker and Gotenberg pods, with Ingress, Redis, MySQL and a queue"
             onClick={() => {
               engineRef.current?.insertK8sCluster();
               setIsoOpen(false);
@@ -1323,10 +1323,10 @@ export default function DrawPane({ drawing, onSave }: Props) {
               />
             </Section>
           )}
-          {simNode && SHARE[roleOf(simNode) ?? "client"] !== undefined && (
+          {simNode && (SHARE[roleOf(simNode) ?? "client"] !== undefined || (eng && calledByOthers(eng.els, simNode))) && (
             <Section label="Requests that use it">
               <Choice<number>
-                value={simCfgOf(simNode).share ?? SHARE[roleOf(simNode)!]!}
+                value={simCfgOf(simNode).share ?? SHARE[roleOf(simNode)!] ?? 100}
                 options={[10, 30, 50, 100].map((v) => [v, `${v}%`])}
                 onPick={(v) => engineRef.current?.setSimCfg([simNode.id], { share: v })}
               />
@@ -1375,11 +1375,12 @@ export default function DrawPane({ drawing, onSave }: Props) {
               />
             </Section>
           )}
-          {simNode && isoOf(simNode)?.kind === "svc" && (!k8sOf(simNode) || k8sOf(simNode)?.role === "svc") && (
+          {simNode && (k8sOf(simNode) ? k8sOf(simNode)!.role === "svc" : isoOf(simNode)?.kind === "svc" || (runsJobs(simNode) && eng?.els.some((e) => !e.isDeleted && isWorker(e)))) && (
             <Section label="Pods">
               <PodApp
                 key={`${simNode.id}:${k8sOf(simNode)?.app ?? ""}`}
                 app={k8sOf(simNode)?.app}
+                jobs={runsJobs(simNode)}
                 onSet={(app) => engineRef.current?.managePods(simNode.id, app)}
               />
               {k8sOf(simNode) && !eng?.els.some((e) => !e.isDeleted && isWorker(e)) && (
@@ -1808,8 +1809,8 @@ function ThemePreview({ t }: { t: Theme }) {
 }
 
 /** The app whose pods a K8s Service runs. */
-function PodApp({ app, onSet }: { app?: string; onSet: (app: string | null) => void }) {
-  const [name, setName] = useState(app ?? "web");
+function PodApp({ app, jobs, onSet }: { app?: string; jobs: boolean; onSet: (app: string | null) => void }) {
+  const [name, setName] = useState(app ?? (jobs ? "worker" : "web"));
   const save = () => name.trim() && onSet(name);
   return (
     <>
