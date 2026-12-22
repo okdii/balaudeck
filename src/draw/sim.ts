@@ -45,6 +45,10 @@ export interface SimNodeCfg {
   ms?: number;
   /** Concurrent slots (app workers, DB connections, background workers). */
   cap?: number;
+  /** App server: how many may wait for a free worker (unset = the simulation's setting). */
+  line?: number;
+  /** App server: what it does when it stays overloaded (unset = the simulation's setting). */
+  crash?: SimSettings["crash"];
   up?: boolean;
   /** Takes traffic only when the others beside it are down. */
   standby?: boolean;
@@ -59,6 +63,15 @@ export interface SimNodeCfg {
   /** Scheduler, monitoring, BI: runs every … ms. */
   every?: number;
 }
+/** Ready-made machine sizes: speed (ms per request), how much at once, how long a line. */
+export const SIZES: Partial<Record<SimRole, Record<"small" | "medium" | "large", Pick<SimNodeCfg, "ms" | "cap" | "line">>>> = {
+  app: { small: { ms: 22, cap: 4, line: 20 }, medium: { ms: 11, cap: 16, line: 100 }, large: { ms: 6, cap: 64, line: 500 } },
+  db: { small: { ms: 24, cap: 5 }, medium: { ms: 12, cap: 20 }, large: { ms: 6, cap: 100 } },
+};
+/** Roles that handle a limited number of things at once, and what those are called. */
+export const CAPACITY: Partial<Record<SimRole, string>> = { app: "Max connections", db: "Max connections", worker: "Jobs at once", ai: "Calls at once", ext: "Calls at once" };
+/** Slots of a node without a setting of its own. */
+export const defaultCap = (role: SimRole, s: SimSettings) => (role === "app" ? s.workers : role === "db" ? s.dbConns : role === "worker" ? 2 : role === "ai" ? 4 : Infinity);
 /** Roles that can wait on standby. */
 export const CAN_STANDBY: readonly SimRole[] = ["lb", "app", "cdn", "pass", "proxy"];
 /** Roles only some requests need, with the default share (percent). */
@@ -275,6 +288,10 @@ export interface SimNode {
   label: string;
   ms: number;
   cap: number;
+  line: number;
+  crash: SimSettings["crash"];
+  /** Has a capacity of its own instead of the simulation's. */
+  own: boolean;
   up: boolean;
   standby?: boolean;
   /** A Deployment of background workers: its pods, which do the work. */
@@ -313,20 +330,30 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
   const boxed = insideDown(live);
   // Pods of a worker Deployment take jobs, with the settings of its icon.
   const crews = new Map<string, DrawElement>();
+  // The other pods have the capacity set on their Service.
+  const services = new Map<string, DrawElement>();
   for (const e of live) {
     const d = k8sOf(e);
     if (d?.role === "svc" && d.app && runsJobs(e) && !crews.has(d.app)) crews.set(d.app, e);
+    if (d?.role === "svc" && d.app && !runsJobs(e) && !services.has(d.app)) services.set(d.app, e);
   }
   for (const el of live) {
     const crew = k8sOf(el)?.role === "pod" ? crews.get(k8sOf(el)!.app ?? "") : undefined;
     const role = crew ? "worker" : roleOf(el);
     if (!role) continue;
-    const cfg = crew ? { ...simCfgOf(el), ms: simCfgOf(crew).ms, cap: simCfgOf(crew).cap } : simCfgOf(el);
+    const svc = k8sOf(el)?.role === "pod" ? services.get(k8sOf(el)!.app ?? "") : undefined;
+    const top = svc && simCfgOf(svc);
+    const cfg: SimNodeCfg = crew
+      ? { ...simCfgOf(el), ms: simCfgOf(crew).ms, cap: simCfgOf(crew).cap }
+      : top
+        ? { ...simCfgOf(el), cap: top.cap, line: top.line, crash: top.crash }
+        : k8sOf(el)?.role === "svc" && !runsJobs(el)
+          ? { ...simCfgOf(el), cap: undefined }
+          : simCfgOf(el);
     const gid = el.groupIds[el.groupIds.length - 1];
     const label =
       (texts.find((t) => t.type === "text" && (t.containerId === el.id || (gid && t.groupIds.includes(gid)))) as { text?: string } | undefined)?.text?.trim() ||
       SIM_ROLES.find((r) => r.role === role)!.label;
-    const defCap = role === "app" ? s.workers : role === "db" ? s.dbConns : role === "worker" ? 2 : role === "ai" ? 4 : Infinity;
     const inside = boxed.get(el.id);
     const up = cfg.up !== false && !inside && podServing(el, (id) => byId.get(id));
     nodes.set(el.id, {
@@ -334,7 +361,10 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
       role,
       label,
       ms: cfg.ms ?? DEFAULT_MS[role],
-      cap: cfg.cap ?? defCap,
+      cap: cfg.cap ?? defaultCap(role, s),
+      line: cfg.line ?? s.line,
+      crash: cfg.crash ?? s.crash,
+      own: cfg.cap !== undefined || cfg.line !== undefined,
       up,
       ...(inside ? { inside } : {}),
       ...(cfg.standby ? { standby: true } : {}),
@@ -646,7 +676,7 @@ export class LiveSim {
   setGraph(drawn: SimGraph, s: SimSettings) {
     this.base = drawn;
     // Switched off by hand, removed, or crashes no longer wanted.
-    for (const id of this.crashed.keys()) if (!drawn.nodes.get(id)?.up || s.crash === "off") this.crashed.delete(id);
+    for (const id of this.crashed.keys()) if (!drawn.nodes.get(id)?.up || drawn.nodes.get(id)?.crash === "off") this.crashed.delete(id);
     const g = this.crashed.size ? { ...drawn, nodes: new Map([...drawn.nodes].map(([id, n]) => [id, this.crashed.has(id) ? { ...n, up: false } : n])) } : drawn;
     const fell = new Set([...g.nodes.values()].filter((n) => !n.up && this.g.nodes.get(n.id)?.up).map((n) => n.id));
     this.g = g;
@@ -696,7 +726,7 @@ export class LiveSim {
   private crash() {
     for (const id of this.failing) {
       if (!this.up(id)) continue;
-      this.crashed.set(id, this.s.crash === "stay" ? Infinity : this.now + RESTART);
+      this.crashed.set(id, this.node(id)?.crash === "stay" ? Infinity : this.now + RESTART);
       this.fullSince.delete(id);
       this.crashes++;
     }
@@ -744,7 +774,7 @@ export class LiveSim {
     for (const n of this.g.nodes.values()) {
       if (!Number.isFinite(n.cap)) continue;
       const p = this.pools.get(n.id);
-      out.push({ full: n.role === "app" && (p?.busy ?? 0) >= n.cap && (p?.queue.length ?? 0) >= this.s.line, node: n.id, cap: n.cap, busy: p?.busy ?? 0, queued: p?.queue.length ?? 0, peak: p?.peak ?? 0 });
+      out.push({ full: n.role === "app" && (p?.busy ?? 0) >= n.cap && (p?.queue.length ?? 0) >= n.line, node: n.id, cap: n.cap, busy: p?.busy ?? 0, queued: p?.queue.length ?? 0, peak: p?.peak ?? 0 });
     }
     return out;
   }
@@ -1158,13 +1188,14 @@ export class LiveSim {
   /** Handle a request at an app server: call on, then cache, database, files and queue. */
   private *serve(app: string, write: boolean): Generator<Act, Served, void> {
     const pl = this.pool(app);
-    if (pl.queue.length <= this.s.line / 2) this.fullSince.delete(app);
-    if (pl.busy >= this.cap(app) && pl.queue.length >= this.s.line) {
+    const { line, crash } = this.node(app)!;
+    if (pl.queue.length <= line / 2) this.fullSince.delete(app);
+    if (pl.busy >= this.cap(app) && pl.queue.length >= line) {
       const since = this.fullSince.get(app) ?? this.now;
       this.fullSince.set(app, since);
-      if (this.s.crash && this.s.crash !== "off" && this.now - since >= CRASH_AFTER) this.failing.add(app);
+      if (crash && crash !== "off" && this.now - since >= CRASH_AFTER) this.failing.add(app);
       yield { k: "work", ms: 1 };
-      return { outcome: "fail", failedAt: app, error: `${this.L(app)} is overloaded (503): all its workers are busy and its waiting line of ${this.s.line} is full.` };
+      return { outcome: "fail", failedAt: app, error: `${this.L(app)} is overloaded (503): all its workers are busy and its waiting line of ${line} is full.` };
     }
     yield { k: "acq" };
     if (this.late) return this.gaveUp(app, "worker");

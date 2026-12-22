@@ -22,7 +22,7 @@ import { FilmPanel } from "./FilmPanel";
 import { SimDock } from "./WalkPanel";
 import { StepsBar, focusSets } from "./StepsPanel";
 import { FLOW_STYLES, fxOf, isDarkColor, THEMES, type FlowSpeed, type FlowStyle, type Fx, type Pattern, type Theme } from "./themes";
-import { CAN_STANDBY, calledByOthers, FLAKY, roleOf, SHARE, simCfgOf, SIM_ROLES, TIMED, type DbRole, type SimRole } from "./sim";
+import { CAN_STANDBY, CAPACITY, calledByOthers, defaultCap, restoreSim, SIZES, FLAKY, roleOf, SHARE, simCfgOf, SIM_ROLES, TIMED, type DbRole, type SimNodeCfg, type SimRole } from "./sim";
 
 interface Props {
   drawing: DrawingRec;
@@ -1342,6 +1342,9 @@ export default function DrawPane({ drawing, onSave }: Props) {
               </div>
             </Section>
           )}
+          {simNode && k8sOf(simNode)?.role !== "pod" && (CAPACITY[roleOf(simNode) ?? "client"] || k8sOf(simNode)?.role === "svc") && (
+            <Capacity el={simNode} eng={engineRef.current!} />
+          )}
           {simNode && roleOf(simNode) === "proxy" && (
             <Section label="Reads sent to replicas">
               <Choice<number>
@@ -1882,6 +1885,63 @@ function PodApp({ app, jobs, onSet }: { app?: string; jobs: boolean; onSet: (app
       </div>
       {!app && <p className="draw-hint">Runs pods of this app in the worker node boxes, and moves them when a node goes down.</p>}
     </>
+  );
+}
+
+/** How much one server (or each pod of a Service) can take; empty boxes follow the simulation panel. */
+function Capacity({ el, eng }: { el: DrawElement; eng: DrawEngine }) {
+  const perPod = k8sOf(el)?.role === "svc";
+  const own = roleOf(el)!;
+  const role: SimRole = perPod && own !== "worker" ? "app" : own;
+  const cfg = simCfgOf(el);
+  const s = restoreSim(eng.extra.sim);
+  const set = (patch: SimNodeCfg) => eng.setSimCfg([el.id], { ...patch });
+  const sizes = perPod ? undefined : SIZES[role];
+  const names = ["small", "medium", "large"] as const;
+  const none = cfg.ms === undefined && cfg.cap === undefined && cfg.line === undefined && cfg.crash === undefined;
+  const size = none ? "auto" : (names.find((k) => sizes && cfg.ms === sizes[k].ms && cfg.cap === sizes[k].cap && cfg.line === sizes[k].line) ?? "custom");
+  const box = (key: "cap" | "line", label: string, auto: number, min: number, max: number) => (
+    <label className="draw-cap">
+      <span>{label}</span>
+      <input
+        type="number"
+        min={min}
+        max={max}
+        value={cfg[key] ?? ""}
+        placeholder={Number.isFinite(auto) ? `auto ${auto}` : "no limit"}
+        onKeyDown={(e) => e.stopPropagation()}
+        onChange={(e) => set({ [key]: e.target.value === "" ? undefined : Math.max(min, Math.min(max, Math.round(Number(e.target.value)))) })}
+      />
+    </label>
+  );
+  return (
+    <Section label={perPod ? "Capacity of each pod" : "Capacity"}>
+      {sizes && (
+        <Choice<string>
+          value={size}
+          options={[
+            ["auto", "Auto"],
+            ["small", "Small"],
+            ["medium", "Medium"],
+            ["large", "Large"],
+          ]}
+          onPick={(v) => set(v === "auto" ? { ms: undefined, cap: undefined, line: undefined, crash: undefined } : { ...sizes[v as "small"] })}
+        />
+      )}
+      {box("cap", CAPACITY[role] ?? "At once", defaultCap(role, s), 1, 5000)}
+      {role === "app" && box("line", "Waiting line", s.line, 0, 5000)}
+      {role === "app" && (
+        <label className="draw-cap wide">
+          <span>If overloaded</span>
+          <select value={cfg.crash ?? ""} onChange={(e) => set({ crash: (e.target.value || undefined) as SimNodeCfg["crash"] })}>
+            <option value="">Auto</option>
+            <option value="off">Never crashes</option>
+            <option value="restart">Crashes, restarts</option>
+            <option value="stay">Crashes, stays down</option>
+          </select>
+        </label>
+      )}
+    </Section>
   );
 }
 

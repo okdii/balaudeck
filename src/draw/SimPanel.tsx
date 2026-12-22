@@ -264,7 +264,7 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
       )}
 
       <div className="draw-sim-row spread">
-        <label>Workers / server</label>
+        <label>Connections / server</label>
         <div className="draw-seg">
           {[4, 8, 16].map((v) => (
             <button key={v} className={s.workers === v ? "on" : ""} onClick={() => update({ workers: v })}>
@@ -318,6 +318,11 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
         <div key={n.id} className="draw-sim-row spread">
           <label>
             {maskText(n.label)}
+            {n.own && Number.isFinite(n.cap) && (
+              <small className="draw-sim-in">
+                Own: {n.cap} at once{n.role === "app" ? `, line ${n.line}` : ""}
+              </small>
+            )}
             {n.inside && <small className="draw-sim-in">Its box is down</small>}
             {cur?.crashed.has(n.id) && <small className="draw-sim-in">{cur.crashed.get(n.id) === Infinity ? "Crashed: press Up to start it" : "Crashed, restarting"}</small>}
           </label>

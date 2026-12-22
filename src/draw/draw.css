@@ -1243,3 +1243,32 @@
 .draw-sim-crashes {
   color: #ff6b6b;
 }
+.draw-cap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+.draw-cap span {
+  flex: 1;
+}
+.draw-cap input,
+.draw-cap select {
+  width: 86px;
+  height: 28px;
+  box-sizing: border-box;
+  padding: 0 6px;
+  border: 1px solid var(--d-border);
+  border-radius: 6px;
+  background: var(--d-bg);
+  color: inherit;
+  font: inherit;
+}
+.draw-cap.wide {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.draw-cap.wide span,
+.draw-cap.wide select {
+  flex: 1 1 100%;
+}
