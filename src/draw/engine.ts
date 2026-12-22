@@ -206,6 +206,11 @@ export class DrawEngine {
     this.invalidate();
   }
 
+  /** What setFocus leaves dimmed. */
+  get dimmedIds(): ReadonlySet<string> | null {
+    return this.dimmed;
+  }
+
   /** Per-frame painter on the animation layer (simulation playback). Return false to stop. */
   private anim: ((ctx: CanvasRenderingContext2D, now: number) => boolean) | null = null;
 
@@ -548,6 +553,8 @@ export class DrawEngine {
     v.stepFlow = new Set();
     v.flowLoop = flowLoop;
     v.setAnim = setAnim;
+    v.dimmed = null;
+    v.invalidate = () => {};
     return v;
   }
 

@@ -14,9 +14,11 @@ interface Props {
   /** Changes when the scene changes. */
   version: unknown;
   onClose: () => void;
+  /** Which mode is shown. */
+  onMode?: (m: "requests" | "steps") => void;
 }
 
-export function SimDock({ eng, version, onClose }: Props) {
+export function SimDock({ eng, version, onClose, onMode }: Props) {
   const [picked, setPicked] = useState<"requests" | "steps" | null>(null);
   const walks = useMemo(() => buildWalks(eng.els), [eng, version]);
   const traffic = useMemo(() => {
@@ -24,6 +26,7 @@ export function SimDock({ eng, version, onClose }: Props) {
     return !new LiveSim(buildGraph(eng.els, s), s, 1).problems.length;
   }, [eng, version]);
   const mode = !walks.length ? "requests" : (picked ?? (traffic ? "requests" : "steps"));
+  useEffect(() => onMode?.(mode), [mode]);
   const tabs = walks.length > 0 && (
     <div className="draw-seg draw-walk-tabs">
       <button className={mode === "requests" ? "on" : ""} onClick={() => setPicked("requests")}>

@@ -205,7 +205,7 @@ export function branchStates(w: Walk, i: number): BranchState[] {
 
 /** Share of a step spent moving; the rest is time to read. */
 const MOVE = 0.6;
-const STEP_MS = 1500;
+export const STEP_MS = 1500;
 
 export class WalkPlayer {
   /** Position in steps: 2.3 = 30% into the third step. */
@@ -253,6 +253,13 @@ export class WalkPlayer {
     this.focus(true);
     this.eng.setAnim(this.paint);
     this.onChange();
+  }
+  /** Show an exact moment, in steps (2.3 = 30% into the third), without playing; for exports. */
+  seek(pos: number) {
+    this.playing = false;
+    this.pos = Math.max(0, Math.min(this.walk.steps.length, pos));
+    this.focus();
+    this.eng.setAnim(this.paint);
   }
   stop() {
     this.playing = false;

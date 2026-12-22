@@ -144,6 +144,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
   }, [isoOpen]);
   const [themeOpen, setThemeOpen] = useState(false);
   const [filmOpen, setFilmOpen] = useState(false);
+  const [simMode, setSimMode] = useState<"requests" | "steps">("requests");
   const [simOpen, setSimOpen] = useState(false);
   const [stepsOpen, setStepsOpen] = useState(() => !!initialDoc.balaudeck?.steps?.length);
   const [stepIdx, setStepIdx] = useState<number | null>(null);
@@ -1166,7 +1167,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
         />
       )}
 
-      {simOpen && eng && !zen && <SimDock eng={eng} version={eng.els} onClose={() => setSimOpen(false)} />}
+      {simOpen && eng && !zen && <SimDock eng={eng} version={eng.els} onMode={setSimMode} onClose={() => setSimOpen(false)} />}
 
       {aiOpen && (
         <div
@@ -1765,7 +1766,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
       )}
 
       {filmOpen && eng && (
-        <FilmPanel eng={eng} name={drawing.name} elements={exportTarget()} selection={selected.length > 0} preferSim={simOpen} onClose={() => setFilmOpen(false)} />
+        <FilmPanel eng={eng} name={drawing.name} elements={exportTarget()} selection={selected.length > 0} prefer={!simOpen ? null : simMode === "steps" ? "steps" : "sim"} onClose={() => setFilmOpen(false)} />
       )}
 
       {licenses && (
