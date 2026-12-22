@@ -16,7 +16,7 @@ import { complete } from "../ai/termAi";
 import { ATTACH_ACCEPT, attachmentPayload, MAX_ATTACHMENTS, toAttachment, type AiAttachment } from "./aiAttach";
 import { AI_SYSTEM, describeSelection, graphToElements, parseGraph , AI_LAYOUTS, layoutDirective, type AiLayoutChoice } from "./ai";
 import { ISO_GROUPS, ISO_KINDS, isoFile, isoMatches, isoOf, type IsoKind } from "./iso";
-import { appName, isWorker, k8sOf, rolloutLeft, runsJobs } from "./k8s";
+import { appName, isVip, isWorker, k8sOf, rolloutLeft, runsJobs } from "./k8s";
 import { FilmPanel } from "./FilmPanel";
 import { SimPanel } from "./SimPanel";
 import { StepsBar, focusSets } from "./StepsPanel";
@@ -29,7 +29,10 @@ interface Props {
   onSave: (scene: SceneDoc) => Promise<number | undefined>;
 }
 
-const elsNowK8s = (els: readonly DrawElement[] | undefined) => els?.some((e) => !e.isDeleted && k8sOf(e));
+const elsNowK8s = (els: readonly DrawElement[] | undefined) => els?.some((e) => !e.isDeleted && (k8sOf(e) || isVip(e)));
+/** Does the drawing have anything of Kubernetes in it? */
+const k8sDrawn = (els: readonly DrawElement[] | undefined) =>
+  els?.some((e) => !e.isDeleted && (k8sOf(e) || isWorker(e) || ["svc", "ingress", "pod", "k8s", "k8snode"].includes(isoOf(e)?.kind ?? "")));
 
 const TOOLS: { tool: Tool; icon: string; label: string; key: string; num?: string }[] = [
   { tool: "hand", icon: "hand", label: "Hand (pan)", key: "h" },
@@ -1375,7 +1378,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
               />
             </Section>
           )}
-          {simNode && (k8sOf(simNode) ? k8sOf(simNode)!.role === "svc" : isoOf(simNode)?.kind === "svc" || (runsJobs(simNode) && eng?.els.some((e) => !e.isDeleted && isWorker(e)))) && (
+          {simNode && (k8sOf(simNode) ? k8sOf(simNode)!.role === "svc" : isoOf(simNode)?.kind === "svc" || (runsJobs(simNode) && k8sDrawn(eng?.els))) && (
             <Section label="Pods">
               <PodApp
                 key={`${simNode.id}:${k8sOf(simNode)?.app ?? ""}`}

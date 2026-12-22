@@ -52,6 +52,8 @@ const boxRole = (el: DrawElement) => (BOXES.includes(el.type) ? (el.customData?.
 export const isWorker = (el: DrawElement) => k8sOf(el)?.role === "node" || (!k8sOf(el) && boxRole(el) === "k8snode");
 /** A control plane: the template's nodes, or anything given that role by hand. */
 export const isControlPlane = (el: DrawElement) => k8sOf(el)?.role === "cp" || (!k8sOf(el) && (el.customData?.sim as { role?: string } | undefined)?.role === "cp");
+/** A control plane VIP: the template's, or an icon given that role by hand. */
+export const isVip = (el: DrawElement) => k8sOf(el)?.role === "vip" || (el.customData?.sim as { role?: string } | undefined)?.role === "vip";
 /** Background work (a worker icon, or the role given by hand): its pods take jobs, not requests. */
 export const runsJobs = (el: DrawElement) => {
   const role = (el.customData?.sim as { role?: string } | undefined)?.role;
@@ -264,8 +266,8 @@ export interface K8sChange {
   /** Element ids to delete. */
   remove: Set<string>;
   files: BinaryFiles;
-  /** VIP arrow → control plane element it should point at. */
-  vip?: { arrow: string; target: string };
+  /** VIP arrows → the control plane element each should point at. */
+  vips: { arrow: string; target: string }[];
 }
 
 export function k8sStatus(els: readonly DrawElement[]): K8sStatus | null {
@@ -274,7 +276,7 @@ export function k8sStatus(els: readonly DrawElement[]): K8sStatus | null {
     cpTotal = 0;
   for (const e of els) {
     if (e.isDeleted) continue;
-    if (k8sOf(e)) any = true;
+    if (k8sOf(e) || isVip(e)) any = true;
     if (isControlPlane(e)) {
       cpTotal++;
       if (isUp(e)) cpUp++;
@@ -411,15 +413,29 @@ export function reconcile(els: readonly DrawElement[], now: number, style: ItemS
   }
 
   // VIP follows the first live control plane node.
-  let vip: K8sChange["vip"];
-  const cps = live.filter((e) => k8sOf(e)?.role === "cp").sort((a, b) => a.x - b.x || a.y - b.y);
-  const holder = cps.find(isUp);
-  const link = live.find((e) => k8sOf(e)?.role === "vipLink") as LinearElement | undefined;
-  if (link && holder && link.endBinding?.elementId !== holder.id) vip = { arrow: link.id, target: holder.id };
+  // that belongs to it (each control plane belongs to its nearest VIP, so two
+  // clusters in one drawing keep to their own). A VIP drawn with an arrow to
+  // every control plane node is left as it is.
+  const vips: K8sChange["vips"] = [];
+  const cps = live.filter(isControlPlane).sort((a, b) => a.x - b.x || a.y - b.y);
+  const heads = live.filter(isVip);
+  if (heads.length && cps.length) {
+    const ownerOf = (id: string | undefined, from: DrawElement[]) => {
+      const e = id ? byId.get(id) : undefined;
+      return e && (from.find((x) => x.id === e.id) ?? from.find((x) => x.groupIds.length > 0 && e.groupIds.includes(x.groupIds[x.groupIds.length - 1])));
+    };
+    const gap = (a: DrawElement, b: DrawElement) => Math.hypot(a.x + a.width / 2 - b.x - b.width / 2, a.y + a.height / 2 - b.y - b.height / 2);
+    const nearest = (c: DrawElement) => heads.reduce((m, v) => (gap(v, c) < gap(m, c) ? v : m));
+    const links = live.filter((e): e is LinearElement => e.type === "arrow" || e.type === "line");
+    for (const v of heads) {
+      const mine = links.filter((l) => ownerOf(l.startBinding?.elementId, heads) === v && ownerOf(l.endBinding?.elementId, cps));
+      const holder = cps.find((c) => isUp(c) && nearest(c) === v);
+      if (mine.length === 1 && holder && ownerOf(mine[0].endBinding?.elementId, cps) !== holder) vips.push({ arrow: mine[0].id, target: holder.id });
+    }
+  }
 
   for (const id of remove) put.delete(id);
-  if (!put.size && !remove.size && !vip) return { put: [], remove, files, status };
-  return { put: [...put.values()], remove, files, vip, status };
+  return { put: [...put.values()], remove, files, vips, status };
 }
 
 /** Service: pods still waiting to be replaced by a rollout restart. */

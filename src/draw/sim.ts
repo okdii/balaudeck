@@ -10,7 +10,7 @@ import { isoOf, type IsoKind } from "./iso";
 import { k8sOf, podServing, runsJobs } from "./k8s";
 import { elementBounds } from "./geometry";
 
-export type SimRole = "client" | "dns" | "cdn" | "lb" | "app" | "cache" | "db" | "proxy" | "store" | "queue" | "worker" | "pass" | "k8snode" | "cp" | "search" | "ws" | "broker" | "cron" | "auth" | "ext" | "ai" | "monitor" | "bi";
+export type SimRole = "client" | "dns" | "cdn" | "lb" | "app" | "cache" | "db" | "proxy" | "store" | "queue" | "worker" | "pass" | "k8snode" | "cp" | "vip" | "search" | "ws" | "broker" | "cron" | "auth" | "ext" | "ai" | "monitor" | "bi";
 
 export const SIM_ROLES: { role: SimRole; label: string }[] = [
   { role: "client", label: "Client" },
@@ -36,6 +36,7 @@ export const SIM_ROLES: { role: SimRole; label: string }[] = [
   { role: "bi", label: "BI / analytics" },
   { role: "k8snode", label: "K8s worker node" },
   { role: "cp", label: "K8s control plane" },
+  { role: "vip", label: "K8s control plane VIP" },
 ];
 
 export interface SimNodeCfg {
@@ -146,7 +147,7 @@ const KIND_ROLE: Record<IsoKind, SimRole | null> = {
   cicd: null,
 };
 
-const DEFAULT_MS: Record<SimRole, number> = { client: 0, dns: 8, cdn: 2, lb: 1, pass: 1, app: 11, cache: 1, proxy: 1, db: 12, store: 6, queue: 1, worker: 15, k8snode: 0, cp: 0, search: 5, ws: 1, broker: 1, cron: 1, auth: 4, ext: 40, ai: 150, monitor: 0, bi: 60 };
+const DEFAULT_MS: Record<SimRole, number> = { client: 0, dns: 8, cdn: 2, lb: 1, pass: 1, app: 11, cache: 1, proxy: 1, db: 12, store: 6, queue: 1, worker: 15, k8snode: 0, cp: 0, vip: 0, search: 5, ws: 1, broker: 1, cron: 1, auth: 4, ext: 40, ai: 150, monitor: 0, bi: 60 };
 
 export const simCfgOf = (el: DrawElement): SimNodeCfg => (el.customData?.sim as SimNodeCfg | undefined) ?? {};
 

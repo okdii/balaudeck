@@ -2296,7 +2296,7 @@ export class DrawEngine {
   applyK8s(now = Date.now()): boolean {
     const r = reconcile(this.els, now, this.hooks.getStyle());
     this.k8s = r?.status ?? null;
-    if (!r || (!r.put.length && !r.remove.size && !r.vip)) return false;
+    if (!r || (!r.put.length && !r.remove.size && !r.vips.length)) return false;
     if (Object.keys(r.files).length) this.files = { ...this.files, ...r.files };
     if (r.put.length || r.remove.size) {
       const put = new Map(r.put.map((e) => [e.id, e]));
@@ -2305,9 +2305,9 @@ export class DrawEngine {
       this.els = [...kept, ...r.put.filter((e) => !known.has(e.id))];
       for (const id of r.remove) this.selected.delete(id);
     }
-    if (r.vip) {
-      const t = this.get(r.vip.target);
-      if (t) this.bindEnd(r.vip.arrow, "end", t.id, elementCenter(t));
+    for (const v of r.vips) {
+      const t = this.get(v.target);
+      if (t) this.bindEnd(v.arrow, "end", t.id, elementCenter(t));
     }
     this.changed(true);
     return true;
