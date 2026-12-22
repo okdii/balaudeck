@@ -2330,6 +2330,8 @@ export class DrawEngine {
     this.els = next;
     this.pushHistory(before);
     this.changed(true);
+    // Pods take over the new colour of their Service.
+    if (this.els.some((e) => sel.has(e.id) && k8sOf(e)?.role === "svc")) this.applyK8s();
   }
 
   clearCanvas() {

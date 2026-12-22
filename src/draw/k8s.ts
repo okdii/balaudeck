@@ -16,7 +16,7 @@
 // Service, and its pods take jobs from the queue instead of requests.
 
 import type { BinaryFiles, DrawElement, ImageElement, ItemStyle, LinearElement, TextElement } from "./types";
-import { isoFile, isoNode, isoOf } from "./iso";
+import { isoFile, isoInfo, isoNode, isoOf, recolorIso } from "./iso";
 import { mutate, newImage, newLinear, newShape, newText } from "./scene";
 import { randomId } from "./util";
 import { boundsIntersect, commonBounds, elementBounds, type Bounds } from "./geometry";
@@ -67,7 +67,9 @@ export const appName = (s: string) =>
     .replace(/^-+|-+$/g, "")
     .slice(0, 24) || "app";
 
-export const POD_COLOR = "#326ce5";
+const POD_COLOR = "#326ce5";
+/** Pods take the colour of the Service or worker icon that runs them. */
+const podColor = (owner: DrawElement) => isoOf(owner)?.color ?? POD_COLOR;
 const POD_W = 50;
 const CREATE_MS = 1600;
 const NODE_TITLE = 34;
@@ -87,8 +89,8 @@ const podName = (app: string) =>
   `${app}-${Array.from({ length: 5 }, () => "bcdfghjklmnpqrstvwxz2456789"[Math.floor(Math.random() * 27)]).join("")}`;
 
 /** A pod picture with its name under it, grouped. */
-export function makePod(app: string, node: DrawElement, slot: number, phase: PodPhase, now: number, style: ItemStyle): { elements: DrawElement[]; files: BinaryFiles } {
-  const { w, h, ...file } = isoFile("pod", POD_COLOR);
+export function makePod(app: string, node: DrawElement, slot: number, phase: PodPhase, now: number, style: ItemStyle, color = POD_COLOR): { elements: DrawElement[]; files: BinaryFiles } {
+  const { w, h, ...file } = isoFile("pod", color);
   const ph = (h / w) * POD_W;
   const [x, y] = slotPos(node, slot);
   const gid = randomId();
@@ -96,7 +98,7 @@ export function makePod(app: string, node: DrawElement, slot: number, phase: Pod
   const img: ImageElement = {
     ...newImage(x, y, POD_W, ph, file.id, base),
     groupIds: [gid],
-    customData: { iso: { kind: "pod", color: POD_COLOR }, k8s: { role: "pod", app, node: node.id, slot, phase, since: now } satisfies K8sData },
+    customData: { iso: { kind: "pod", color }, k8s: { role: "pod", app, node: node.id, slot, phase, since: now } satisfies K8sData },
   };
   const t = newText(0, 0, podName(app), { ...base, fontFamily: 6, fontSize: 11, strokeColor: "#1e1e1e", textAlign: "center" });
   const label: TextElement = { ...t, x: x + POD_W / 2 - t.width / 2, y: y + ph + 2, groupIds: [gid] };
@@ -216,7 +218,7 @@ export function k8sCluster(x: number, y: number, style: ItemStyle, taken: Readon
   ];
   nodes.forEach((n, i) =>
     run[i].forEach((app, slot) => {
-      const p = makePod(app, n, slot, "Running", now - CREATE_MS, style);
+      const p = makePod(app, n, slot, "Running", now - CREATE_MS, style, isoInfo(app === jobs ? "worker" : "svc").color);
       Object.assign(files, p.files);
       out.push(...p.elements);
     }),
@@ -381,7 +383,7 @@ export function reconcile(els: readonly DrawElement[], now: number, style: ItemS
         );
         let slot = 0;
         while (used.has(slot)) slot++;
-        const made = makePod(d.app, target, slot, "Creating", now, style);
+        const made = makePod(d.app, target, slot, "Creating", now, style, podColor(s));
         if (!k8sOf(target)) made.elements = placeInGap(made.elements, target, [...live.filter((e) => !remove.has(e.id)), ...[...put.values()].filter((e) => !byId.has(e.id))]);
         Object.assign(files, made.files);
         for (const m of made.elements) put.set(m.id, m);
@@ -432,6 +434,19 @@ export function reconcile(els: readonly DrawElement[], now: number, style: ItemS
       const holder = cps.find((c) => isUp(c) && nearest(c) === v);
       if (mine.length === 1 && holder && ownerOf(mine[0].endBinding?.elementId, cps) !== holder) vips.push({ arrow: mine[0].id, target: holder.id });
     }
+  }
+
+  // Pods keep the colour of what runs them, also when that is changed later.
+  const colors = new Map<string, string>();
+  for (const s of svcs) if (k8sOf(s)!.app && !colors.has(k8sOf(s)!.app!)) colors.set(k8sOf(s)!.app!, podColor(s));
+  for (const p of pods) {
+    const want = colors.get(k8sOf(p)!.app ?? "");
+    const cur = put.get(p.id) ?? p;
+    if (!want || remove.has(p.id) || cur.type !== "image" || !isoOf(cur) || isoOf(cur)!.color === want) continue;
+    const r = recolorIso(cur, want);
+    if (!r) continue;
+    files[r.file.id] = r.file;
+    put.set(p.id, mutate(cur, { fileId: r.el.fileId, customData: r.el.customData }));
   }
 
   for (const id of remove) put.delete(id);

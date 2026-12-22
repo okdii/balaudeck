@@ -1275,7 +1275,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
             onDoubleClick={resetPanelSize}
           />
           <div className="draw-panel-body">
-          {selIso.length > 0 && (
+          {selIso.length > 0 && !selMain.every((e) => k8sOf(e)?.role === "pod" || !isoOf(e)) && (
             <Section label="Icon colour">
               <Colors colors={ISO_COLORS} value={selIso[0].color} onPick={(c) => engineRef.current?.setIsoColor(c)} />
             </Section>
