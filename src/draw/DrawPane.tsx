@@ -22,7 +22,7 @@ import { FilmPanel } from "./FilmPanel";
 import { SimDock } from "./WalkPanel";
 import { StepsBar, focusSets } from "./StepsPanel";
 import { FLOW_STYLES, fxOf, isDarkColor, THEMES, type FlowSpeed, type FlowStyle, type Fx, type Pattern, type Theme } from "./themes";
-import { CAN_STANDBY, CAPACITY, calledByOthers, defaultCap, restoreSim, SIZES, FLAKY, roleOf, SHARE, simCfgOf, SIM_ROLES, TIMED, type DbRole, type SimNodeCfg, type SimRole } from "./sim";
+import { backends, CAN_STANDBY, CAPACITY, calledByOthers, defaultCap, restoreSim, SIZES, FLAKY, roleOf, SHARE, simCfgOf, SIM_ROLES, TIMED, type DbRole, type SimNodeCfg, type SimRole } from "./sim";
 
 interface Props {
   drawing: DrawingRec;
@@ -1345,6 +1345,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
           {simNode && k8sOf(simNode)?.role !== "pod" && (CAPACITY[roleOf(simNode) ?? "client"] || k8sOf(simNode)?.role === "svc") && (
             <Capacity el={simNode} eng={engineRef.current!} />
           )}
+          {simNode && roleOf(simNode) === "lb" && !k8sOf(simNode) && <Balancer el={simNode} eng={engineRef.current!} />}
           {simNode && roleOf(simNode) === "proxy" && (
             <Section label="Reads sent to replicas">
               <Choice<number>
@@ -1884,6 +1885,48 @@ function PodApp({ app, jobs, onSet }: { app?: string; jobs: boolean; onSet: (app
         )}
       </div>
       {!app && <p className="draw-hint">Runs pods of this app in the worker node boxes, and moves them when a node goes down.</p>}
+    </>
+  );
+}
+
+/** How a load balancer shares requests out, and the weight of each server behind it. */
+function Balancer({ el, eng }: { el: DrawElement; eng: DrawEngine }) {
+  const least = simCfgOf(el).balance === "least";
+  const to = backends(eng.els, el);
+  const total = to.reduce((n, x) => n + x.weight, 0);
+  return (
+    <>
+      <Section label="Sends requests to">
+        <Choice<"turn" | "least">
+          value={least ? "least" : "turn"}
+          options={[
+            ["turn", "Each in turn"],
+            ["least", "Least connections"],
+          ]}
+          onPick={(v) => eng.setSimCfg([el.id], { balance: v === "least" ? "least" : undefined })}
+        />
+      </Section>
+      {to.length > 1 && (
+        <Section label="Weight">
+          {to.map((x) => (
+            <label key={x.id} className="draw-cap" title="Its share against the others. 0: only when no other server is left.">
+              <span>
+                {x.label}
+                {!least && total > 0 && <small> {Math.round((x.weight / total) * 100)}%</small>}
+              </span>
+              <input
+                type="number"
+                min={0}
+                max={256}
+                value={simCfgOf(eng.get(x.id)!).weight ?? ""}
+                placeholder="1"
+                onKeyDown={(e) => e.stopPropagation()}
+                onChange={(e) => eng.setSimCfg([x.id], { weight: e.target.value === "" ? undefined : Math.max(0, Math.min(256, Math.round(Number(e.target.value)))) })}
+              />
+            </label>
+          ))}
+        </Section>
+      )}
     </>
   );
 }

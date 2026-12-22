@@ -52,6 +52,10 @@ export interface SimNodeCfg {
   up?: boolean;
   /** Takes traffic only when the others beside it are down. */
   standby?: boolean;
+  /** Load balancer: how it chooses a server (unset = in turn). */
+  balance?: "least";
+  /** Behind a load balancer: its share against the others (default 1; 0 = only when nothing else is left). */
+  weight?: number;
   /** Database: primary (takes writes) or replica (reads only); unset = worked out from the drawing. */
   db?: DbRole;
   /** DB proxy: percent of reads sent to replicas (default 100; 0 = no split). */
@@ -72,6 +76,13 @@ export const SIZES: Partial<Record<SimRole, Record<"small" | "medium" | "large",
 export const CAPACITY: Partial<Record<SimRole, string>> = { app: "Max connections", db: "Max connections", worker: "Jobs at once", ai: "Calls at once", ext: "Calls at once" };
 /** Slots of a node without a setting of its own. */
 export const defaultCap = (role: SimRole, s: SimSettings) => (role === "app" ? s.workers : role === "db" ? s.dbConns : role === "worker" ? 2 : role === "ai" ? 4 : Infinity);
+/** Where a load balancer sends traffic on to, with their weights (nothing for a Kubernetes Service: its pods are all alike). */
+export function backends(els: readonly DrawElement[], el: DrawElement): SimNode[] {
+  if (roleOf(el) !== "lb" || k8sOf(el)) return [];
+  const g = buildGraph(els, DEFAULT_SIM);
+  const ids = new Set((g.adj.get(el.id) ?? []).filter((e) => e.forward && isFront(g.nodes.get(e.to)) && g.nodes.get(e.to)!.role !== "client").map((e) => e.to));
+  return [...ids].map((id) => g.nodes.get(id)!);
+}
 /** Roles that can wait on standby. */
 export const CAN_STANDBY: readonly SimRole[] = ["lb", "app", "cdn", "pass", "proxy"];
 /** Roles only some requests need, with the default share (percent). */
@@ -108,8 +119,9 @@ export interface SimSettings {
 }
 
 export const DEFAULT_SIM: SimSettings = { count: 30, spread: 300, cacheHit: 80, edgeHit: 0, writes: 10, workers: 16, dbConns: 10, line: 100, timeout: 1000, crash: "restart", rate: 50 };
-/** A server whose line has been full for this long crashes; and how long a restart takes (ms). */
+/** A server that keeps turning requests away for this long crashes (a break of CALM ends it); and how long a restart takes (ms). */
 const CRASH_AFTER = 300;
+const CALM = 100;
 const RESTART = 400;
 
 export function restoreSim(raw: unknown): SimSettings {
@@ -294,6 +306,8 @@ export interface SimNode {
   own: boolean;
   up: boolean;
   standby?: boolean;
+  balance?: "least";
+  weight: number;
   /** A Deployment of background workers: its pods, which do the work. */
   pods?: string[];
   /** Down because the box it stands in is: that box. */
@@ -368,6 +382,8 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
       up,
       ...(inside ? { inside } : {}),
       ...(cfg.standby ? { standby: true } : {}),
+      ...(cfg.balance ? { balance: cfg.balance } : {}),
+      weight: cfg.weight ?? 1,
       share: cfg.share ?? SHARE[role] ?? 100,
       fail: cfg.fail ?? FLAKY[role] ?? 0,
       every: Math.max(20, cfg.every ?? TIMED[role] ?? 200),
@@ -576,6 +592,8 @@ interface Proc {
   late?: boolean;
   /** Nodes where it occupies a worker or connection. */
   held?: string[];
+  /** Connections load balancers keep open for it (see LiveSim.conns). */
+  open?: string[];
 }
 /** A connection to another node, directly or through VPNs and firewalls (`via`). */
 interface Link {
@@ -636,8 +654,13 @@ export class LiveSim {
   private base!: SimGraph;
   /** Servers about to crash (once the current step is over). */
   private failing = new Set<string>();
-  /** When a server's waiting line filled up. */
-  private fullSince = new Map<string, number>();
+  /** Servers turning requests away: since when, and the last time. */
+  private fullSince = new Map<string, { since: number; last: number }>();
+  /** Per load balancer and server ("lb>server"): connections open now, and requests sent so far. */
+  conns = new Map<string, { lb: string; to: string; open: number; sent: number }>();
+  /** Smooth weighted turns: how much each server is owed. */
+  private owed = new Map<string, number>();
+  private running: Proc | null = null;
   /** The running process's wait just timed out (see Proc.late). */
   private late = false;
   private g: SimGraph;
@@ -978,9 +1001,43 @@ export class LiveSim {
     const open = this.active(lb && onward.length ? onward : pool);
     const best = Math.min(...open.map((id) => d.get(id)!));
     const ties = lb ? open : open.filter((id) => d.get(id) === best);
-    const i = this.rr.get(cur) ?? 0;
-    this.rr.set(cur, i + 1);
-    return ties[i % ties.length];
+    return lb ? this.balance(cur, cur, ties) : this.turn(cur, ties);
+  }
+
+  /** The server a load balancer sends the next request to. */
+  private balance(lb: string, key: string, ids: string[]): string | null {
+    const on = ids.filter((id) => this.node(id)!.weight > 0);
+    const xs = on.length ? on : ids;
+    const w = (id: string) => (on.length ? this.node(id)!.weight : 1);
+    const name = (id: string) => `${lb}>${id}`;
+    let to: string | null;
+    if (this.node(lb)?.balance === "least") {
+      const load = (id: string) => (this.conns.get(name(id))?.open ?? 0) / w(id);
+      const least = Math.min(...xs.map(load));
+      to = this.turn(key, xs.filter((id) => load(id) === least));
+    } else if (xs.every((id) => w(id) === w(xs[0]))) to = this.turn(key, xs);
+    else {
+      // Smooth weighted round robin, as nginx does it: 3 to 1 gives A A B A.
+      let total = 0;
+      to = xs[0];
+      for (const id of xs) {
+        total += w(id);
+        this.owed.set(name(id), (this.owed.get(name(id)) ?? 0) + w(id));
+        if (this.owed.get(name(id))! > this.owed.get(name(to))!) to = id;
+      }
+      this.owed.set(name(to), this.owed.get(name(to))! - total);
+    }
+    if (to === null) return null;
+    const c = this.conns.get(name(to)) ?? { lb, to, open: 0, sent: 0 };
+    c.open++;
+    c.sent++;
+    this.conns.set(name(to), c);
+    (this.running!.open ??= []).push(name(to));
+    return to;
+  }
+  /** The answer is back: the balancers' connections close, down to the first `keep`. */
+  private hangUp(p: Proc, keep = 0) {
+    while ((p.open?.length ?? 0) > keep) this.conns.get(p.open!.pop()!)!.open--;
   }
 
   /**
@@ -1021,7 +1078,8 @@ export class LiveSim {
   private nextCall(id: string): string | null {
     const all = this.calls.get(id) ?? [];
     const up = this.active(all.filter((x) => this.callable(x)));
-    return this.turn(`call:${id}`, up.length ? up : all);
+    const xs = up.length ? up : all;
+    return this.node(id)?.role === "lb" && xs.length ? this.balance(id, `call:${id}`, xs) : this.turn(`call:${id}`, xs);
   }
   /**
    * Call the servers and Services `from` leads on to: one of those every
@@ -1155,6 +1213,13 @@ export class LiveSim {
 
   /** Call another app server (through balancers on the way) and come back. */
   private *call(from: string, first: string, write: boolean): Generator<Act, Served, void> {
+    const me = this.running!;
+    const open = me.open?.length ?? 0;
+    const r = yield* this.callThrough(from, first, write);
+    this.hangUp(me, open);
+    return r;
+  }
+  private *callThrough(from: string, first: string, write: boolean): Generator<Act, Served, void> {
     const path = [from];
     let nx: string | null = first;
     for (;;) {
@@ -1189,10 +1254,10 @@ export class LiveSim {
   private *serve(app: string, write: boolean): Generator<Act, Served, void> {
     const pl = this.pool(app);
     const { line, crash } = this.node(app)!;
-    if (pl.queue.length <= line / 2) this.fullSince.delete(app);
     if (pl.busy >= this.cap(app) && pl.queue.length >= line) {
-      const since = this.fullSince.get(app) ?? this.now;
-      this.fullSince.set(app, since);
+      const was = this.fullSince.get(app);
+      const since = was && this.now - was.last <= CALM ? was.since : this.now;
+      this.fullSince.set(app, { since, last: this.now });
       if (crash && crash !== "off" && this.now - since >= CRASH_AFTER) this.failing.add(app);
       yield { k: "work", ms: 1 };
       return { outcome: "fail", failedAt: app, error: `${this.L(app)} is overloaded (503): all its workers are busy and its waiting line of ${line} is full.` };
@@ -1562,6 +1627,7 @@ export class LiveSim {
 
   private finish(p: Proc, t: number) {
     p.tr.end = t;
+    this.hangUp(p);
     if (!p.tr.outcome) p.tr.outcome = "db";
     if (p.tr.job) return;
     if (p.tr.outcome === "fail") this.failed++;
@@ -1577,6 +1643,7 @@ export class LiveSim {
     for (let guard = 0; guard < 10000; guard++) {
       this.stuck = p.stuck ?? null;
       this.late = !!p.late;
+      this.running = p;
       p.late = false;
       const r = p.gen.next();
       if (r.done) {

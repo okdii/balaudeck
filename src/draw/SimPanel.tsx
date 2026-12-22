@@ -368,6 +368,24 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
             </>
           )}
 
+          {[...cur.conns.values()].some((c) => graph.nodes.has(c.lb) && !k8sOf(eng.get(c.lb)!)) && (
+            <>
+              <div className="draw-sim-label">Sent by load balancers</div>
+              {[...cur.conns.entries()]
+                .filter(([, c]) => graph.nodes.has(c.lb) && graph.nodes.has(c.to) && !k8sOf(eng.get(c.lb)!))
+                .map(([k, c]) => (
+                  <div key={k} className="draw-sim-busy">
+                    <span>
+                      {maskText(graph.nodes.get(c.lb)!.label)} → {maskText(graph.nodes.get(c.to)!.label)}
+                    </span>
+                    <b>
+                      {c.sent} · {c.open} open
+                    </b>
+                  </div>
+                ))}
+            </>
+          )}
+
           {cur.rw.size > 0 && (
             <>
               <div className="draw-sim-label">Reads and writes per database</div>

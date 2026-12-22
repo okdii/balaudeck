@@ -1272,3 +1272,10 @@
 .draw-cap.wide select {
   flex: 1 1 100%;
 }
+.draw-cap span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.draw-cap small {
+  color: var(--d-muted);
+}
