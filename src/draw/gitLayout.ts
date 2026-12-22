@@ -124,7 +124,10 @@ function curvePoints(a: Point, b: Point, bendAtEnd: boolean): Point[] {
     [x0 + bend * 0.7, h * 0.94],
     [x0 + bend, h],
   ];
-  const pts: Point[] = bendAtEnd ? [[0, 0], ...s] : [...s, [w, h]];
+  // A long straight part right after the bend would pull the curve into a kink:
+  // a point close to the bend keeps it round.
+  const near: Point[] = w - bend > 40 ? [bendAtEnd ? [x0 - 20, 0] : [bend + 20, h]] : [];
+  const pts: Point[] = bendAtEnd ? [[0, 0], ...near, ...s] : [...s, ...near, [w, h]];
   // Drop zero-length segments (bend as wide as the whole gap).
   return pts.filter((p, i) => i === 0 || Math.hypot(p[0] - pts[i - 1][0], p[1] - pts[i - 1][1]) > 0.5);
 }

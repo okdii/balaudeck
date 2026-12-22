@@ -6,7 +6,8 @@ import type { BinaryFiles, DrawElement, ImageElement, ItemStyle, LinearElement, 
 import { isoFile, isoInfo, isoNode, type IsoKind } from "./iso";
 import type { SimNodeCfg } from "./sim";
 import { flowData } from "./themes";
-import { elementBounds } from "./geometry";
+import { commonBounds, elementBounds } from "./geometry";
+import { gitToElements, type GitCommit, type GitGraph } from "./gitLayout";
 import { layoutBoundText, newLinear, newShape, newText } from "./scene";
 
 /** Side of an icon an arrow leaves from or arrives at. */
@@ -43,6 +44,8 @@ export interface Template {
   nodes: Record<string, TNode>;
   edges: TEdge[];
   zones?: TZone[];
+  /** Branches and commits instead of icons. */
+  git?: GitGraph;
 }
 
 const COL = 250,
@@ -56,6 +59,7 @@ function e(path: string, more: Partial<TEdge> = {}): TEdge {
 }
 /** One arrow from each of `from` to each of `to`. */
 const all = (from: string[], to: string[], more: Partial<TEdge> = {}) => from.flatMap((a) => to.map((b) => e(`${a}>${b}`, more)));
+const c = (id: string, branch: string, more: Partial<GitCommit> = {}): GitCommit => ({ id, branch, kind: "commit", merge: [], ...more });
 const DASH = { dashed: true };
 const FLOW = { flow: true };
 
@@ -218,6 +222,102 @@ export const TEMPLATES: Template[] = [
     zones: [
       { label: "Continuous integration", color: BLUE, nodes: ["ci", "test", "scan", "reg"] },
       { label: "Live", color: GREEN, nodes: ["p1", "p2"] },
+    ],
+  },
+  {
+    id: "git-workflow",
+    name: "Git workflow",
+    hint: "main, develop, feature and release branches, step by step",
+    find: "git flow gitflow branch branching strategy merge pull request feature release tag dev",
+    nodes: {},
+    edges: [],
+    git: {
+      branches: [
+        { id: "main", label: "main", note: "What runs in production", color: "blue" },
+        { id: "release", label: "release/1.1", note: "Getting ready to ship", color: "yellow" },
+        { id: "develop", label: "develop", note: "Finished work comes together", color: "green" },
+        { id: "f1", label: "feature/login", note: "One branch per task", color: "purple" },
+        { id: "f2", label: "feature/report", note: "One branch per task", color: "orange" },
+      ],
+      commits: [
+        c("m1", "main", { kind: "release", tag: "v1.0" }),
+        c("d1", "develop", { from: "m1" }),
+        c("a1", "f1", { from: "d1" }),
+        c("b1", "f2", { from: "d1" }),
+        c("a2", "f1"),
+        c("d2", "develop", { merge: ["a2"], tag: "PR" }),
+        c("b2", "f2"),
+        c("b3", "f2"),
+        c("d3", "develop", { merge: ["b3"], tag: "PR" }),
+        c("r1", "release", { from: "d3", tag: "1.1-rc1" }),
+        c("r2", "release", { label: "Last fixes" }),
+        c("m2", "main", { kind: "release", merge: ["r2"], tag: "v1.1" }),
+        c("d4", "develop", { merge: ["r2"], label: "Fixes come back" }),
+      ],
+      notes: [
+        { commit: "a1", text: "Start every task from the newest develop" },
+        { commit: "b3", text: "Open a pull request: review and tests must pass before it is merged" },
+        { commit: "d4", text: "Merge the release back, so develop has its fixes too" },
+      ],
+    },
+  },
+  {
+    id: "hotfix-branches",
+    name: "Hotfix branches",
+    hint: "Urgent fix from main, then merged to main and develop",
+    find: "git flow gitflow hotfix branch urgent patch tag production bug",
+    nodes: {},
+    edges: [],
+    git: {
+      branches: [
+        { id: "main", label: "main", note: "What runs in production", color: "blue" },
+        { id: "hotfix", label: "hotfix/1.0.1", note: "Only the urgent fix", color: "red" },
+        { id: "develop", label: "develop", note: "Next version, not ready yet", color: "green" },
+      ],
+      commits: [
+        c("m1", "main", { kind: "release", tag: "v1.0" }),
+        c("d1", "develop", { from: "m1" }),
+        c("d2", "develop", { label: "New work" }),
+        c("h1", "hotfix", { kind: "hotfix", from: "m1", label: "Fix" }),
+        c("h2", "hotfix", { kind: "hotfix", label: "Test" }),
+        c("m2", "main", { kind: "release", merge: ["h2"], tag: "v1.0.1" }),
+        c("d3", "develop", { merge: ["h2"], label: "Same fix" }),
+        c("d4", "develop", { label: "New work" }),
+        c("m3", "main", { kind: "release", merge: ["d4"], tag: "v1.1" }),
+      ],
+      notes: [
+        { commit: "h1", text: "Branch from main, not develop: unfinished work must not go live" },
+        { commit: "d3", text: "Merge into develop too, or the bug returns in the next version" },
+      ],
+    },
+  },
+  {
+    id: "hotfix",
+    name: "Hotfix flow",
+    hint: "From a production alert to a tested fix that is live",
+    find: "git urgent patch incident on-call rollback production bug emergency devops dev",
+    nodes: {
+      alert: n("alert", "Production alert", 0, 0),
+      call: n("team", "On-call engineer", 1, 0, { sim: { role: "none" } }),
+      tick: n("issues", "Incident ticket", 2, 0),
+      br: n("git", "Branch from main", 3, 0),
+      fix: n("bug", "Fix the bug", 4, 0),
+      test: n("tests", "Run tests", 5, 0),
+      pr: n("review", "Quick review", 5, 1),
+      merge: n("git", "Merge + tag v1.0.1", 4, 1),
+      ci: n("cicd", "Build", 3, 1),
+      rel: n("release", "Deploy", 2, 1),
+      prod: n("server", "Production", 1, 1),
+      mon: n("monitoring", "Check it is fixed", 0, 1),
+      dev: n("git", "Merge to develop", 4, 2, { color: "#40c057" }),
+      back: n("artifact", "Rollback if it fails", 2, 2),
+      doc: n("docs", "Post-mortem", 0, 2),
+    },
+    edges: [
+      ...["alert>call", "call>tick", "tick>br", "br>fix", "fix>test", "test>pr", "pr>merge", "merge>ci", "ci>rel", "rel>prod", "prod>mon"].map((p) => e(p, FLOW)),
+      e("merge>dev", DASH),
+      e("rel>back", DASH),
+      e("mon>doc", DASH),
     ],
   },
   {
@@ -411,6 +511,11 @@ const FIXED: Record<Side, [number, number]> = { l: [0, 0.5], r: [1, 0.5], t: [0.
 
 /** The template's elements, its top-left corner at (x, y). */
 export function buildTemplate(t: Template, x: number, y: number, style: ItemStyle): { elements: DrawElement[]; files: BinaryFiles } {
+  if (t.git) {
+    const els = gitToElements(t.git, { ...style, roughness: 0, fontFamily: 6, fontSize: 20, strokeWidth: 2 }, t.name);
+    const b = commonBounds(els)!;
+    return { elements: els.map((o) => ({ ...o, x: o.x + x - b[0], y: o.y + y - b[1] })), files: {} };
+  }
   const files: BinaryFiles = {};
   const base: ItemStyle = { ...style, roughness: 0, opacity: 100, strokeStyle: "solid", fillStyle: "solid", fontFamily: 6 };
   const icons: DrawElement[] = [];
@@ -492,11 +597,41 @@ export function buildTemplate(t: Template, x: number, y: number, style: ItemStyl
   return { elements: [...zones, ...arrows, ...icons, { ...title, x, y }], files };
 }
 
+const LANES: Record<string, string> = { blue: "#74c0fc", yellow: "#ffd43b", green: "#69db7c", purple: "#b197fc", orange: "#ffa94d", red: "#ff8787" };
+function gitThumb(g: GitGraph): string {
+  const lane = new Map(g.branches.map((b, i) => [b.id, i]));
+  const at = new Map(g.commits.map((k, i) => [k.id, [24 + i * 44, 24 + lane.get(k.branch)! * 44]]));
+  const link = (from: string, to: string, late: boolean) => {
+    const [ax, ay] = at.get(from)!,
+      [bx, by] = at.get(to)!;
+    const x0 = late ? bx - 40 : ax,
+      x1 = late ? bx : ax + 40;
+    return `<path d="M ${ax} ${ay} H ${x0} C ${x0 + 20} ${ay} ${x1 - 20} ${by} ${x1} ${by} H ${bx}"/>`;
+  };
+  const last = new Map<string, string>();
+  let lines = "",
+    dots = "";
+  for (const k of g.commits) {
+    const prev = k.from ?? last.get(k.branch);
+    if (prev) lines += link(prev, k.id, false);
+    for (const m of k.merge) lines += link(m, k.id, true);
+    last.set(k.branch, k.id);
+    const [cx, cy] = at.get(k.id)!;
+    dots += `<circle cx="${cx}" cy="${cy}" r="11" fill="${LANES[g.branches[lane.get(k.branch)!].color ?? ""] ?? "#ced4da"}"/>`;
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${g.commits.length * 44 + 4} ${g.branches.length * 44 + 4}"><g fill="none" stroke="#868e96" stroke-width="3">${lines}</g><g stroke="#495057" stroke-width="2">${dots}</g></svg>`;
+}
+
 const thumbs = new Map<string, string>();
 /** A small picture of the template for the picker. */
 export function templateThumb(t: Template): string {
   const old = thumbs.get(t.id);
   if (old) return old;
+  if (t.git) {
+    const src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(gitThumb(t.git))}`;
+    thumbs.set(t.id, src);
+    return src;
+  }
   const all = Object.values(t.nodes);
   const w = Math.max(...all.map((d) => d.col)) * 100 + 90,
     top = Math.min(...all.map((d) => d.row)),
