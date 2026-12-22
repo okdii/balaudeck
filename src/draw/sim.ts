@@ -84,11 +84,13 @@ export interface SimSettings {
   writes: number;
   workers: number;
   dbConns: number;
+  /** Requests that may wait at one server for a free worker; the next ones are turned away. */
+  line: number;
   /** Loop mode: requests per (simulated) second. */
   rate: number;
 }
 
-export const DEFAULT_SIM: SimSettings = { count: 30, spread: 300, cacheHit: 80, edgeHit: 0, writes: 10, workers: 16, dbConns: 10, rate: 50 };
+export const DEFAULT_SIM: SimSettings = { count: 30, spread: 300, cacheHit: 80, edgeHit: 0, writes: 10, workers: 16, dbConns: 10, line: 100, rate: 50 };
 
 export function restoreSim(raw: unknown): SimSettings {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
@@ -104,6 +106,7 @@ export function restoreSim(raw: unknown): SimSettings {
     writes: n("writes", 0, 100),
     workers: Math.round(n("workers", 1, 256)),
     dbConns: Math.round(n("dbConns", 1, 256)),
+    line: Math.round(n("line", 0, 5000)),
     rate: Math.round(n("rate", 1, 1000)),
   };
 }
@@ -485,6 +488,8 @@ export interface ReqTrace {
 }
 
 export interface PoolState {
+  /** The waiting line is full: new requests are turned away. */
+  full: boolean;
   node: string;
   cap: number;
   busy: number;
@@ -510,6 +515,8 @@ type Act =
   | { k: "acq" }
   | { k: "rel"; node: string }
   | { k: "job"; gen: () => Generator<Act, void, void> }
+  /** The result is known; the answer is still on its way back. */
+  | { k: "mark"; outcome: Outcome }
   | { k: "end"; outcome: Outcome; failedAt?: string; error?: string; via?: string };
 
 /** What came of handling a request at an app server. */
@@ -682,7 +689,7 @@ export class LiveSim {
     for (const n of this.g.nodes.values()) {
       if (!Number.isFinite(n.cap)) continue;
       const p = this.pools.get(n.id);
-      out.push({ node: n.id, cap: n.cap, busy: p?.busy ?? 0, queued: p?.queue.length ?? 0, peak: p?.peak ?? 0 });
+      out.push({ full: n.role === "app" && (p?.busy ?? 0) >= n.cap && (p?.queue.length ?? 0) >= this.s.line, node: n.id, cap: n.cap, busy: p?.busy ?? 0, queued: p?.queue.length ?? 0, peak: p?.peak ?? 0 });
     }
     return out;
   }
@@ -1068,6 +1075,11 @@ export class LiveSim {
 
   /** Handle a request at an app server: call on, then cache, database, files and queue. */
   private *serve(app: string, write: boolean): Generator<Act, Served, void> {
+    const pl = this.pool(app);
+    if (pl.busy >= this.cap(app) && pl.queue.length >= this.s.line) {
+      yield { k: "work", ms: 1 };
+      return { outcome: "fail", failedAt: app, error: `${this.L(app)} is overloaded (503): all its workers are busy and its waiting line of ${this.s.line} is full.` };
+    }
     yield { k: "acq" };
     // Went down while this request waited for a worker.
     if (!this.up(app)) {
@@ -1325,6 +1337,13 @@ export class LiveSim {
     yield* this.labour(w);
   }
 
+  /** The answer travels back to the client. */
+  private *reply(path: string[], r: Served): Generator<Act, void, void> {
+    yield { k: "mark", outcome: r.outcome };
+    yield* this.back(path);
+    yield { k: "end", ...r };
+  }
+
   private *request(start: string, write: boolean): Generator<Act, void, void> {
     const path = [start];
     const seen = new Set(path);
@@ -1340,18 +1359,11 @@ export class LiveSim {
       }
       const denied = yield* this.signIn(cur);
       if (denied) {
-        yield* this.back(path);
-        return yield { k: "end", ...denied };
+        return yield* this.reply(path, denied);
       }
       const nx = this.pick(cur, seen);
       if (!nx) {
-        yield* this.back(path);
-        return yield {
-          k: "end",
-          outcome: "fail",
-          failedAt: cur,
-          error: `No route from ${this.L(cur)} to an app server: no arrow from it leads to one.`,
-        };
+        return yield* this.reply(path, { outcome: "fail", failedAt: cur, error: `No route from ${this.L(cur)} to an app server: no arrow from it leads to one.` });
       }
       yield { k: "hop", to: nx };
       path.push(nx);
@@ -1360,26 +1372,21 @@ export class LiveSim {
       const n = this.node(cur);
       if (!n || !n.up) {
         yield { k: "work", ms: 1 };
-        yield* this.back(path);
         const prev = path[path.length - 2];
-        return yield {
-          k: "end",
+        return yield* this.reply(path, {
           outcome: "fail",
           failedAt: cur,
           error: `${this.L(cur)} is down or not ready; ${this.L(prev)} sent the request there${
             this.node(prev)?.role === "lb" ? " because no healthy server was left" : ""
           }.`,
-        };
+        });
       }
       if (n.role !== "app" && n.ms) yield { k: "work", ms: n.ms };
       if (n.role === "cdn" && this.rand() * 100 < this.s.edgeHit) {
-        yield* this.back(path);
-        return yield { k: "end", outcome: "edge" };
+        return yield* this.reply(path, { outcome: "edge" });
       }
     }
-    const r = yield* this.serve(cur, write);
-    yield* this.back(path);
-    yield { k: "end", ...r };
+    yield* this.reply(path, yield* this.serve(cur, write));
   }
 
   private pool(id: string) {
@@ -1503,6 +1510,9 @@ export class LiveSim {
           this.push(t, { gen: a.gen(), tr, at: p.at });
           break;
         }
+        case "mark":
+          p.tr.outcome = a.outcome;
+          break;
         case "end":
           p.tr.outcome = a.outcome;
           if (a.failedAt) p.tr.failedAt = a.failedAt;

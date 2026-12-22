@@ -257,6 +257,16 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
           ))}
         </div>
       </div>
+      <div className="draw-sim-row spread" title="Requests that may wait at a server for a free worker. When the line is full, the next ones fail with a 503.">
+        <label>Waiting line / server</label>
+        <div className="draw-seg">
+          {[20, 100, 500].map((v) => (
+            <button key={v} className={s.line === v ? "on" : ""} onClick={() => update({ line: v })}>
+              {v}
+            </button>
+          ))}
+        </div>
+      </div>
       <div className="draw-sim-row spread">
         <label>DB connections</label>
         <div className="draw-seg">

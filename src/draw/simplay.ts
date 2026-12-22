@@ -35,6 +35,9 @@ export function along(pts: Point[], k: number): Point {
   return pts[pts.length - 1];
 }
 
+/** Waiting envelopes drawn at one node; the badge has the full number. */
+const PILE = 18;
+
 export class SimPlayer {
   /** Wall-clock ms per simulated ms. */
   private slowBy = 40;
@@ -154,7 +157,9 @@ export class SimPlayer {
     };
     // Envelopes sitting at the same node fan out a little.
     const atNode = new Map<string, number>();
-    for (const r of [...sim.reqs, ...sim.jobs]) {
+    // Failed ones last, on top: they matter most and there may be few.
+    const all = [...sim.reqs, ...sim.jobs];
+    for (const r of [...all.filter((x) => x.outcome !== "fail"), ...all.filter((x) => x.outcome === "fail")]) {
       const w = this.where(r, t);
       if (!w) continue;
       let [x, y] = eng.toScreen(w.p[0], w.p[1]);
@@ -162,6 +167,7 @@ export class SimPlayer {
         const k = `${Math.round(x)}|${Math.round(y)}`;
         const n = atNode.get(k) ?? 0;
         atNode.set(k, n + 1);
+        if (n >= PILE) continue;
         x += ((n % 6) - 2.5) * W * 0.55;
         y -= Math.floor(n / 6) * H * 0.9 + H * 0.6;
       }
@@ -190,7 +196,7 @@ export class SimPlayer {
       if (!el) continue;
       const b = elementBounds(el);
       const [x, y] = eng.toScreen((b[0] + b[2]) / 2, b[1]);
-      const txt = `${u.busy}/${u.cap}${u.queued ? ` +${u.queued}` : ""}`;
+      const txt = `${u.busy}/${u.cap}${u.queued ? ` +${u.queued}` : ""}${u.full ? " full" : ""}`;
       ctx.font = "600 11px system-ui, sans-serif";
       const tw = ctx.measureText(txt).width + 12;
       const full = u.busy >= u.cap;
