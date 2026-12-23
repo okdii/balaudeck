@@ -117,11 +117,23 @@ function plan(list: WalkNode[], edges: WalkEdge[], box: (id: string) => number[]
     const order = [...nodes.keys()].sort((a, b) => Math.sign(into(a).length) - Math.sign(into(b).length) || middle(a) - middle(b));
     for (const id of order) if (!state.has(id)) visit(id);
     const ahead = edges.filter((e) => !back.has(e.id));
+    // Where one way out leads back (a failed test, then a fix) the other ways
+    // wait for it: the loop is shown first, then what follows a pass.
+    const holds = ahead.map((e) => ({ from: e.from, to: e.to }));
+    const reach = (id: string) => {
+      const all = new Set([id]);
+      for (const x of all) for (const e of holds) if (e.from === x) all.add(e.to);
+      return all;
+    };
+    for (const loop of edges.filter((e) => back.has(e.id))) {
+      const inside = [...reach(loop.to)].filter((x) => reach(x).has(loop.from));
+      for (const e of ahead) if (inside.includes(e.from) && !reach(e.to).has(loop.from)) holds.push({ from: loop.from, to: e.to });
+    }
     const level = new Map<string, number>();
     const depth = (id: string): number => {
       const old = level.get(id);
       if (old !== undefined) return old;
-      const d = Math.max(-1, ...ahead.filter((e) => e.to === id).map((e) => depth(e.from))) + 1;
+      const d = Math.max(-1, ...holds.filter((e) => e.to === id).map((e) => depth(e.from))) + 1;
       level.set(id, d);
       return d;
     };
