@@ -351,7 +351,7 @@ export const TEMPLATES: Template[] = [
   {
     id: "git-servers",
     name: "Dev → staging → production",
-    hint: "Each branch has its own server; work moves up after it is tested",
+    hint: "Everything on develop moves up together after it is tested",
     find: "git workflow environments environment promote develop staging main branch dev server prod production uat qa deploy release",
     nodes: {
       dev: n("team", "Developers", 0, 0, { sim: { role: "none" } }),
@@ -377,6 +377,37 @@ export const TEMPLATES: Template[] = [
       { label: "Dev", color: GREEN, nodes: ["bd", "sd", "td"] },
       { label: "Staging", color: ORANGE, nodes: ["bs", "ss", "ts"] },
       { label: "Production", color: BLUE, nodes: ["bm", "sp", "mon"] },
+    ],
+  },
+  {
+    id: "partial-release",
+    name: "Release only what is ready",
+    hint: "One feature goes to production, the other stays on dev",
+    find: "git workflow partial selective release feature branch environment develop staging main dev server prod production cherry pick not ready in progress promote",
+    nodes: {
+      main: n("git", "Branch from main", 0, 1.15, { color: "#339af0" }),
+      login: n("git", "feature/login", 1, 0, { color: "#40c057" }),
+      report: n("git", "feature/report", 1, 2.3, { color: "#f59f00" }),
+      bd: n("git", "Merge both to develop", 1, 1.15, { color: "#7950f2" }),
+      sd: n("server", "Dev server", 2, 1.15),
+      td: n("tests", "Test on dev", 3, 1.15),
+      ready: n("review", "Login: ready", 3, 0),
+      wait: n("bug", "Report: not ready yet", 3, 2.3),
+      bs: n("git", "Merge login to staging", 4, 0, { color: "#f59f00" }),
+      ss: n("server", "Staging server", 4, 1.15),
+      ts: n("review", "QA + approval", 5, 1.15),
+      bm: n("git", "Merge login to main", 6, 0, { color: "#339af0" }),
+      sp: n("server", "Production server", 6, 1.15),
+    },
+    edges: [
+      ...["main>report", "main>login", "login>bd", "report>bd", "bd>sd", "sd>td", "td>ready", "login>ready", "ready>bs", "bs>ss", "ss>ts", "ts>bm", "bm>sp"].map((p) => e(p, FLOW)),
+      e("td>wait", DASH),
+      e("wait>report", { ...DASH, label: "Keep working" }),
+    ],
+    zones: [
+      { label: "Dev: both", color: GREEN, nodes: ["bd", "sd", "td"] },
+      { label: "Staging: login only", color: ORANGE, nodes: ["bs", "ss", "ts"] },
+      { label: "Production: login only", color: BLUE, nodes: ["bm", "sp"] },
     ],
   },
   {
