@@ -328,6 +328,8 @@ class Iso {
   y0 = Infinity;
   x1 = -Infinity;
   y1 = -Infinity;
+  /** Everything drawn, as points: what the outline is made from. */
+  marks: UV[] = [];
   private gid = 0;
   constructor(private ns = "i") {}
 
@@ -336,6 +338,10 @@ class Iso {
     this.y0 = Math.min(this.y0, y);
     this.x1 = Math.max(this.x1, x);
     this.y1 = Math.max(this.y1, y);
+    this.marks.push([x, y]);
+  }
+  private growRing(x: number, y: number, rx: number, ry: number) {
+    for (let i = 0; i < 16; i++) this.grow(x + rx * Math.cos((i * Math.PI) / 8), y + ry * Math.sin((i * Math.PI) / 8));
   }
   pt(x: number, y: number, z: number): UV {
     const p: UV = [(x - y) * C, (x + y) * S - z];
@@ -387,8 +393,8 @@ class Iso {
     const [bx, by] = this.pt(cx, cy, z);
     const rx = r * Math.SQRT2 * C,
       ry = r * Math.SQRT2 * S;
-    this.grow(tx - rx, ty - ry);
-    this.grow(bx + rx, by + ry);
+    this.growRing(tx, ty, rx, ry);
+    this.growRing(bx, by, rx, ry);
     const g = `${this.ns}${this.gid++}`;
     this.defs.push(
       `<linearGradient id="${g}" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="${mix(body, "#ffffff", 0.18)}"/><stop offset="0.55" stop-color="${body}"/><stop offset="1" stop-color="${mix(body, "#000000", 0.28)}"/></linearGradient>`,
@@ -408,8 +414,7 @@ class Iso {
   }
   sphere(cx: number, cy: number, z: number, r: number, c: string) {
     const [x, y] = this.pt(cx, cy, z);
-    this.grow(x - r, y - r);
-    this.grow(x + r, y + r);
+    this.growRing(x, y, r, r);
     const g = `${this.ns}${this.gid++}`;
     this.defs.push(
       `<radialGradient id="${g}" cx="0.35" cy="0.3" r="0.8"><stop offset="0" stop-color="${mix(c, "#ffffff", 0.45)}"/><stop offset="0.6" stop-color="${c}"/><stop offset="1" stop-color="${mix(c, "#000000", 0.3)}"/></radialGradient>`,
@@ -1644,6 +1649,31 @@ export function isoFile(kind: IsoKind, color: string): BinaryFile & { w: number;
   const { svg, w, h } = isoSvg(kind, color);
   const id = `iso-${kind}-${color.replace("#", "").toLowerCase()}`;
   return { id, dataURL: `data:image/svg+xml;base64,${btoa(svg)}`, mimeType: "image/svg+xml", created: Date.now(), w: w * SCALE, h: h * SCALE };
+}
+
+const outlines = new Map<IsoKind, UV[]>();
+/** Outline round the picture (convex), each point as a share of its box. */
+export function isoOutline(kind: IsoKind): UV[] {
+  const old = outlines.get(kind);
+  if (old) return old;
+  const s = new Iso();
+  DRAW[kind]?.(s, isoInfo(kind).color);
+  const pts = s.marks.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const half = (list: UV[]) => {
+    const out: UV[] = [];
+    for (const p of list) {
+      for (; out.length > 1; out.pop()) {
+        const [a, b] = out.slice(-2);
+        if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0) break;
+      }
+      out.push(p);
+    }
+    return out.slice(0, -1);
+  };
+  const { w, h } = s.svg(1);
+  const hull = [...half(pts), ...half([...pts].reverse())].map(([x, y]): UV => [(x - s.x0 + 3) / w, (y - s.y0 + 3) / h]);
+  outlines.set(kind, hull);
+  return hull;
 }
 
 /** Same picture in another colour (keeps the element's box). */

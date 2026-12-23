@@ -70,8 +70,8 @@ type Gesture =
     }
   | { kind: "rotate"; before: DrawElement[]; originals: Map<string, DrawElement>; center: Point; startAngle: number; single: DrawElement | null }
   | { kind: "create"; id: string; start: Point; before: DrawElement[] }
-  | { kind: "linear"; id: string; before: DrawElement[]; start: Point; dragged: boolean; startTarget: string | null }
-  | { kind: "point"; id: string; index: number; before: DrawElement[] }
+  | { kind: "linear"; id: string; before: DrawElement[]; start: Point; dragged: boolean; startTarget: string | null; at?: Point }
+  | { kind: "point"; id: string; index: number; before: DrawElement[]; at?: Point }
   | { kind: "segment"; id: string; index: number; horizontal: boolean; start: Point; base: [number, number][]; before: DrawElement[]; moved: boolean }
   | { kind: "freedraw"; id: string; before: DrawElement[] }
   | { kind: "erase"; last: Point; hit: Set<string> }
@@ -795,6 +795,14 @@ export class DrawEngine {
     });
   }
 
+  /** While a line is being drawn: shape it as if its ends were already glued. */
+  private previewGlue(id: string, startId: string | null, start: Point, endId: string | null, end: Point) {
+    const el = this.get(id) as LinearElement;
+    const bind = (t: string | null, p: Point) => (t && this.get(t) ? newBinding(this.get(t)!, p, this.vp.zoom) : null);
+    const r = glueLinear({ ...el, startBinding: bind(startId, start), endBinding: bind(endId, end) } as LinearElement, (x) => this.get(x), this.els);
+    if (r) this.replace(new Map([[id, { ...r, startBinding: null, endBinding: null }]]));
+  }
+
   /** Re-route an elbow line after its ends changed. */
   private routeElbow(id: string) {
     const el = this.get(id) as LinearElement | undefined;
@@ -1189,9 +1197,12 @@ export class DrawEngine {
         let [x, y] = this.snap(p);
         if (e.shiftKey) [x, y] = this.snapLine(g.start, [x, y]);
         if (Math.hypot(x - g.start[0], y - g.start[1]) > 4 / this.vp.zoom) g.dragged = true;
-        this.replace(new Map([[el.id, { ...el, points: [[0, 0], [x - el.x, y - el.y]] }]]));
-        this.routeElbow(el.id);
+        this.replace(new Map([[el.id, { ...el, x: g.start[0], y: g.start[1], points: [[0, 0], [x - g.start[0], y - g.start[1]]] }]]));
         this.bindHint = g.dragged ? this.bindTarget(el.id, p) : null;
+        g.at = p;
+        // Shown as it will be once dropped.
+        if (g.dragged) this.previewGlue(el.id, g.startTarget === this.bindHint ? null : g.startTarget, g.start, g.startTarget === this.bindHint ? null : this.bindHint, p);
+        else this.routeElbow(el.id);
         return this.invalidate();
       }
       case "segment": {
@@ -1235,6 +1246,14 @@ export class DrawEngine {
           if (g.index) g.index = (this.get(el.id) as LinearElement).points.length - 1;
         }
         this.bindHint = isEnd ? this.bindTarget(el.id, p) : null;
+        g.at = p;
+        if (this.bindHint) {
+          const cur = this.get(el.id) as LinearElement;
+          const key = g.index === 0 ? "startBinding" : "endBinding";
+          const r = glueLinear({ ...cur, [key]: newBinding(this.get(this.bindHint)!, p, this.vp.zoom) } as LinearElement, (x) => this.get(x), this.els);
+          if (r) this.replace(new Map([[el.id, { ...r, [key]: cur[key] } as LinearElement]]));
+          if (g.index) g.index = (this.get(el.id) as LinearElement).points.length - 1;
+        }
         return this.changed(false);
       }
       case "freedraw": {
@@ -1356,7 +1375,7 @@ export class DrawEngine {
           return this.invalidate();
         }
         this.replace(new Map([[el.id, normalizePoints(mutate(el, {}))]]));
-        this.glueNew(el.id, g.startTarget, g.start);
+        this.glueNew(el.id, g.startTarget, g.start, g.at);
         this.selected = new Set([el.id]);
         this.pushHistory(g.before);
         this.hooks.onToolDone();
@@ -1380,7 +1399,9 @@ export class DrawEngine {
           const last = el.points.length - 1;
           if (g.index === 0 || g.index === last) {
             const n = this.get(g.id) as LinearElement;
-            const p = this.endPointScene(n, g.index === 0 ? 0 : n.points.length - 1);
+            // Over a shape the end already sits where it glues: go by the pointer.
+            const over = g.at && this.bindTarget(g.id, g.at);
+            const p = over ? g.at! : this.endPointScene(n, g.index === 0 ? 0 : n.points.length - 1);
             this.bindEnd(g.id, g.index === 0 ? "start" : "end", this.bindTarget(g.id, p), p);
           }
         }
@@ -1443,10 +1464,10 @@ export class DrawEngine {
   }
 
   /** Glue both ends of a just-drawn line/arrow to the shapes they were drawn on. */
-  private glueNew(id: string, startTarget: string | null, start: Point) {
+  private glueNew(id: string, startTarget: string | null, start: Point, at?: Point) {
     const el = this.get(id) as LinearElement | undefined;
     if (!el) return;
-    const endP = this.endPointScene(el, el.points.length - 1);
+    const endP = at && this.bindTarget(id, at) ? at : this.endPointScene(el, el.points.length - 1);
     const endTarget = this.bindTarget(id, endP);
     // Start and end on the same shape (a line drawn inside it): leave it free.
     if (startTarget && startTarget === endTarget) return;
