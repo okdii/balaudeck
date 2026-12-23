@@ -995,6 +995,9 @@ export default function DrawPane({ drawing, onSave }: Props) {
             <button onClick={() => run(() => engineRef.current?.setGrid(!engineRef.current.app.gridModeEnabled))}>
               {eng?.app.gridModeEnabled ? "✓ " : ""}Snap to grid <kbd>⌘'</kbd>
             </button>
+            <button title="Show lines and snap when objects line up. Hold ⌘ or Ctrl to move freely." onClick={() => run(() => engineRef.current?.setGuides(!engineRef.current.guidesOn))}>
+              {eng?.guidesOn !== false ? "✓ " : ""}Alignment guides
+            </button>
             <button onClick={() => (setMenu(false), setThemeOpen(true))}>Theme…</button>
             {!viewMode && <button onClick={() => (setMenu(false), setIsoTab("templates"), setIsoOpen(true))}>Templates…</button>}
             <button

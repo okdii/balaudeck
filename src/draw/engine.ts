@@ -47,6 +47,7 @@ import { themeElements, isDarkColor, mix, type FlowSpeed, type FlowStyle, type F
 import { fitLabel, isoInfo, isoNode, overflowingLabels, recolorIso, type IsoKind } from "./iso";
 import { downSets } from "./sim";
 import { bindTargetAt, glueArrowsOf, glueLinear, newBinding } from "./binding";
+import { guideLines, guideSnap, guideTargets, movingBox, type Guide } from "./guides";
 import { simplify } from "./route";
 import { bowPoint } from "./binding";
 import { buildTemplate, type Template } from "./templates";
@@ -54,11 +55,13 @@ import { appName, k8sCluster, k8sOf, reconcile, runsJobs, type K8sStatus } from 
 import { measureText } from "./fonts";
 import { clamp, randomId, randomInteger, rotatePoint, snapAngle, type Point } from "./util";
 
+const GUIDES_KEY = "balaudeck.draw.guides";
+
 export type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw" | "rotate";
 
 type Gesture =
   | { kind: "pan"; sx: number; sy: number; scrollX: number; scrollY: number }
-  | { kind: "move"; start: Point; before: DrawElement[]; originals: Map<string, DrawElement>; moved: boolean }
+  | { kind: "move"; start: Point; before: DrawElement[]; originals: Map<string, DrawElement>; moved: boolean; box?: Bounds | null; targets?: Bounds[] }
   | { kind: "marquee"; start: Point; cur: Point; additive: Set<string> }
   | {
       kind: "resize";
@@ -114,6 +117,9 @@ export class DrawEngine {
   private multi: { id: string; before: DrawElement[]; startTarget: string | null; start: Point } | null = null;
   /** Shape an endpoint being dragged would glue to (highlighted). */
   private bindHint: string | null = null;
+  /** Lines through what the moved objects line up with. */
+  private guides: Guide[] = [];
+  guidesOn = localStorage.getItem(GUIDES_KEY) !== "0";
   private undoStack: HistoryEntry[] = [];
   private redoStack: HistoryEntry[] = [];
   private gesture: Gesture | null = null;
@@ -709,6 +715,20 @@ export class DrawEngine {
         }
       }
     }
+    if (this.guides.length) {
+      ctx.strokeStyle = "#e64980";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      for (const l of this.guides) {
+        const [x0, y0] = l.axis === "x" ? this.toScreen(l.at, l.from) : this.toScreen(l.from, l.at);
+        const [x1, y1] = l.axis === "x" ? this.toScreen(l.at, l.to) : this.toScreen(l.to, l.at);
+        const over = 12;
+        if (l.axis === "x") ctx.moveTo(Math.round(x0) + 0.5, y0 - over), ctx.lineTo(Math.round(x1) + 0.5, y1 + over);
+        else ctx.moveTo(x0 - over, Math.round(y0) + 0.5), ctx.lineTo(x1 + over, Math.round(y1) + 0.5);
+      }
+      ctx.stroke();
+    }
     if (this.bindHint) {
       const t = this.get(this.bindHint);
       if (t) {
@@ -1153,7 +1173,24 @@ export class DrawEngine {
         let dx = p[0] - g.start[0];
         let dy = p[1] - g.start[1];
         if (e.shiftKey) Math.abs(dx) > Math.abs(dy) ? (dy = 0) : (dx = 0);
-        if (this.app.gridModeEnabled && this.app.gridSize) {
+        const onGrid = this.app.gridModeEnabled && !!this.app.gridSize;
+        if (g.box === undefined) g.box = movingBox([...g.originals.values()]);
+        // Cmd or Ctrl: move freely.
+        const lineUp = this.guidesOn && g.box && !(e.metaKey || e.ctrlKey) && Math.hypot(dx, dy) * this.vp.zoom > 3;
+        const at = (): Bounds => [g.box![0] + dx, g.box![1] + dy, g.box![2] + dx, g.box![3] + dy];
+        if (lineUp) {
+          const { scrollX, scrollY, zoom } = this.vp;
+          const [x0, y0, x1, y1] = [-scrollX, -scrollY, this.width / zoom - scrollX, this.height / zoom - scrollY];
+          g.targets = guideTargets(g.before, new Set(g.originals.keys()), [x0, y0, x1, y1]);
+          if (!onGrid) {
+            const tol = 6 / this.vp.zoom;
+            const sx = e.shiftKey && !dx ? 0 : guideSnap(at(), g.targets, 0, tol),
+              sy = e.shiftKey && !dy ? 0 : guideSnap(at(), g.targets, 1, tol);
+            dx += sx;
+            dy += sy;
+          }
+        }
+        if (onGrid && this.app.gridSize) {
           const first = [...g.originals.values()][0];
           if (first) {
             const gs = this.app.gridSize;
@@ -1161,6 +1198,7 @@ export class DrawEngine {
             dy = Math.round((first.y + dy) / gs) * gs - first.y;
           }
         }
+        this.guides = lineUp ? guideLines(at(), g.targets!) : [];
         if (Math.abs(dx) + Math.abs(dy) > 0) g.moved = true;
         const upd = new Map<string, DrawElement>();
         for (const [id, o] of g.originals) upd.set(id, { ...o, x: o.x + dx, y: o.y + dy });
@@ -1311,6 +1349,7 @@ export class DrawEngine {
     }
     this.gesture = null;
     this.bindHint = null;
+    this.guides = [];
     switch (g.kind) {
       case "pan":
         this.hooks.onCursor(this.hooks.getTool() === "hand" ? "grab" : "");
@@ -1455,6 +1494,7 @@ export class DrawEngine {
     const g = this.gesture;
     this.gesture = null;
     this.bindHint = null;
+    this.guides = [];
     if (!g) return;
     if (g.kind === "create" || g.kind === "linear" || g.kind === "freedraw" || g.kind === "move" || g.kind === "resize" || g.kind === "rotate" || g.kind === "point" || g.kind === "segment") {
       this.els = g.before;
@@ -2191,6 +2231,12 @@ export class DrawEngine {
     if (on) this.app = { ...this.app, gridSize: this.app.gridSize ?? 20, gridModeEnabled: true };
     else this.app = { ...this.app, gridModeEnabled: false, ...(this.app.gridType ? {} : { gridSize: null }) };
     this.changed(true);
+  }
+
+  setGuides(on: boolean) {
+    this.guidesOn = on;
+    localStorage.setItem(GUIDES_KEY, on ? "1" : "0");
+    this.changed(false);
   }
 
   /** Canvas pattern shown behind the drawing. */
