@@ -1,0 +1,22 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "fileAssociations": [
+      {
+        "ext": [
+          "balaudeck"
+        ],
+        "name": "BalauDeck Drawing or Backup",
+        "role": "Editor",
+        "rank": "Owner",
+        "mimeType": "application/x-balaudeck",
+        "exportedType": {
+          "identifier": "com.okdii.balaudeck.file",
+          "conformsTo": [
+            "public.data"
+          ]
+        }
+      }
+    ]
+  }
+}

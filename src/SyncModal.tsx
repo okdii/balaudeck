@@ -29,13 +29,16 @@ export function SyncModal({
   onClose,
   onImported,
   onExternalImport,
+  file,
 }: {
   onClose: () => void;
   onImported: () => void;
   /** Open the "Import from DBeaver / Navicat / TablePlus" dialog. */
   onExternalImport?: () => void;
+  /** A backup opened from Finder: start on Import with it loaded. */
+  file?: string;
 }) {
-  const [mode, setMode] = useState<Mode>("export");
+  const [mode, setMode] = useState<Mode>(file ? "import" : "export");
   // Google Drive sync runs on every platform (desktop loopback OAuth, mobile
   // deep-link OAuth). The tab body surfaces the not-configured / not-connected
   // states, so we can show it unconditionally.
@@ -49,7 +52,7 @@ export function SyncModal({
 
   // Import
   const [imPass, setImPass] = useState("");
-  const [imText, setImText] = useState("");
+  const [imText, setImText] = useState(file ?? "");
   const [summary, setSummary] = useState<ImportSummary | null>(null);
 
   // Google Drive

@@ -6,9 +6,10 @@
 import type { BinaryFiles, DrawElement, ImageElement, ItemStyle, LinearElement, StoryStep, TextElement } from "./types";
 import type { Graph, GraphNode } from "./ai";
 import { flowData } from "./themes";
-import { edgePoint, layout } from "./layout";
+import { glueLinear, isBindable } from "./binding";
+import { layout } from "./layout";
 import { isoNode, type IsoKind } from "./iso";
-import { commonBounds } from "./geometry";
+import { commonBounds, elementBounds } from "./geometry";
 import { layoutBoundText, newLinear, newText } from "./scene";
 import { randomId } from "./util";
 
@@ -97,6 +98,30 @@ function guessKind(n: GraphNode): IsoKind {
   return rules.find(([re]) => re.test(t))?.[1] ?? (n.shape === "database" ? "database" : "server");
 }
 
+/** Does the straight line a→b run over an icon or label other than those of its two ends? */
+function crosses(arrow: LinearElement, ends: ImageElement[], parts: readonly DrawElement[]): boolean {
+  const own = new Set(ends.map((e) => e.groupIds[0]));
+  const [dx, dy] = arrow.points[arrow.points.length - 1];
+  return parts.some((o) => {
+    if (!isBindable(o) || own.has(o.groupIds[0])) return false;
+    const [x0, y0, x1, y1] = elementBounds(o);
+    let t0 = 0,
+      t1 = 1;
+    for (const [p, d, lo, hi] of [
+      [arrow.x, dx, x0 - 4, x1 + 4],
+      [arrow.y, dy, y0 - 4, y1 + 4],
+    ]) {
+      if (Math.abs(d) < 1e-9) {
+        if (p <= lo || p >= hi) return false;
+        continue;
+      }
+      t0 = Math.max(t0, Math.min((lo - p) / d, (hi - p) / d));
+      t1 = Math.min(t1, Math.max((lo - p) / d, (hi - p) / d));
+    }
+    return t1 > t0;
+  });
+}
+
 export function isoToElements(g: Graph, style: ItemStyle): { elements: DrawElement[]; files: BinaryFiles; steps?: StoryStep[] } {
   const files: BinaryFiles = {};
   const built = new Map<string, { els: DrawElement[]; node: ImageElement; b: [number, number, number, number] }>();
@@ -129,8 +154,8 @@ export function isoToElements(g: Graph, style: ItemStyle): { elements: DrawEleme
   for (const e of g.edges) {
     const a = nodes.get(e.from)!,
       b = nodes.get(e.to)!;
-    const [sx, sy] = edgePoint(a, b.x + b.width / 2, b.y + b.height / 2, 8);
-    const [ex, ey] = edgePoint(b, a.x + a.width / 2, a.y + a.height / 2, 8);
+    const [sx, sy] = [a.x + a.width / 2, a.y + a.height / 2];
+    const [ex, ey] = [b.x + b.width / 2, b.y + b.height / 2];
     let arrow: LinearElement = {
       ...newLinear("arrow", sx, sy, { ...style, roughness: 0, strokeWidth: 2, strokeStyle: e.dashed ? "dashed" : "solid", roundness: "sharp", arrowType: "sharp" }),
       points: [
@@ -145,6 +170,11 @@ export function isoToElements(g: Graph, style: ItemStyle): { elements: DrawEleme
       endArrowhead: "arrow",
       ...flowData(e),
     };
+    const get = (id: string) => (id === a.id ? a : id === b.id ? b : undefined);
+    const centre = arrow;
+    arrow = glueLinear(arrow, get, parts) ?? arrow;
+    // Something in the way: go round it with right angles.
+    if (crosses(arrow, [a, b], parts)) arrow = glueLinear({ ...centre, elbowed: true }, get, parts) ?? arrow;
     a.boundElements = [...(a.boundElements ?? []), { id: arrow.id, type: "arrow" }];
     b.boundElements = [...(b.boundElements ?? []), { id: arrow.id, type: "arrow" }];
     const ids = [arrow.id];

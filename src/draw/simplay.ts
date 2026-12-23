@@ -191,15 +191,15 @@ export class SimPlayer {
     ctx.globalAlpha = 1;
     // Busy badges.
     for (const u of sim.poolStates()) {
-      if (!u.busy && !u.queued) continue;
+      if (!u.busy && !u.queued && !u.mem?.used) continue;
       const el = eng.get(u.node);
       if (!el) continue;
       const b = elementBounds(el);
       const [x, y] = eng.toScreen((b[0] + b[2]) / 2, b[1]);
-      const txt = `${u.busy}/${u.cap}${u.queued ? ` +${u.queued}` : ""}${u.full ? " full" : ""}`;
+      const txt = `${u.busy}/${u.cap}${u.queued ? ` +${u.queued}` : ""}${u.full ? " full" : ""}${u.mem ? ` · ${Math.round(u.mem.used)}/${u.mem.of} MB` : ""}`;
       ctx.font = "600 11px system-ui, sans-serif";
       const tw = ctx.measureText(txt).width + 12;
-      const full = u.busy >= u.cap;
+      const full = u.busy >= u.cap || (!!u.mem && u.mem.used > u.mem.of * 0.85);
       ctx.fillStyle = col(full ? "#ff6b6b" : "#232136");
       ctx.beginPath();
       if (ctx.roundRect) ctx.roundRect(x - tw / 2, y - 22, tw, 18, 9);
@@ -233,7 +233,7 @@ export class SimPlayer {
       ctx.strokeStyle = col("#e03131");
       ctx.lineWidth = Math.max(3, 6 * z);
       ctx.stroke();
-      const txt = back === Infinity ? "CRASHED" : "CRASHED · restarting";
+      const txt = `${sim.oom.has(id) ? "OUT OF MEMORY" : "CRASHED"}${back === Infinity ? "" : " · restarting"}`;
       ctx.font = "700 11px system-ui, sans-serif";
       const tw = ctx.measureText(txt).width + 14;
       ctx.fillStyle = col("#e03131");

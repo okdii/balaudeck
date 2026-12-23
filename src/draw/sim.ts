@@ -45,10 +45,16 @@ export interface SimNodeCfg {
   ms?: number;
   /** Concurrent slots (app workers, DB connections, background workers). */
   cap?: number;
-  /** App server: how many may wait for a free worker (unset = the simulation's setting). */
+  /** App server, database: how many may wait for a free worker or connection (unset = the simulation's setting). */
   line?: number;
-  /** App server: what it does when it stays overloaded (unset = the simulation's setting). */
+  /** What it does when it stays overloaded or runs out of memory (unset = the simulation's setting). */
   crash?: SimSettings["crash"];
+  /** Memory for its requests (MB); unset = not looked at. */
+  mem?: number;
+  /** Memory each request takes while it is worked on (MB; unset = MEM_EACH). */
+  each?: number;
+  /** Memory leak: what each finished request leaves behind until a restart (MB). */
+  leak?: number;
   up?: boolean;
   /** Takes traffic only when the others beside it are down. */
   standby?: boolean;
@@ -74,6 +80,11 @@ export const SIZES: Partial<Record<SimRole, Record<"small" | "medium" | "large",
 };
 /** Roles that handle a limited number of things at once, and what those are called. */
 export const CAPACITY: Partial<Record<SimRole, string>> = { app: "Max connections", db: "Max connections", worker: "Jobs at once", ai: "Calls at once", ext: "Calls at once" };
+/** Roles that can wait in a line of limited length, and crash when it stays full. */
+export const HAS_LINE: readonly SimRole[] = ["app", "db"];
+/** Roles that can run out of memory. */
+export const HAS_MEMORY: readonly SimRole[] = ["app", "db", "worker"];
+export const MEM_EACH = 32;
 /** Slots of a node without a setting of its own. */
 export const defaultCap = (role: SimRole, s: SimSettings) => (role === "app" ? s.workers : role === "db" ? s.dbConns : role === "worker" ? 2 : role === "ai" ? 4 : Infinity);
 /** Where a load balancer sends traffic on to, with their weights (nothing for a Kubernetes Service: its pods are all alike). */
@@ -108,21 +119,22 @@ export interface SimSettings {
   writes: number;
   workers: number;
   dbConns: number;
-  /** Requests that may wait at one server for a free worker; the next ones are turned away. */
+  /** Requests that may wait at one server or database for a free worker or connection; the next ones are turned away. */
   line: number;
   /** Longest a request waits in line before it is given up on (ms); 0 = for ever. */
   timeout: number;
-  /** What an app server does when it stays overloaded: turn requests away only, or crash as well. */
+  /** What a server or database does when it stays overloaded or runs out of memory: carry on, or crash. */
   crash: "off" | "restart" | "stay";
   /** Loop mode: requests per (simulated) second. */
   rate: number;
 }
 
 export const DEFAULT_SIM: SimSettings = { count: 30, spread: 300, cacheHit: 80, edgeHit: 0, writes: 10, workers: 16, dbConns: 10, line: 100, timeout: 1000, crash: "restart", rate: 50 };
-/** A server that keeps turning requests away for this long crashes (a break of CALM ends it); and how long a restart takes (ms). */
+/** A server that keeps turning requests away for this long crashes (a break of CALM ends it); and how long a restart takes (ms). A database first recovers its data. */
 const CRASH_AFTER = 300;
 const CALM = 100;
 const RESTART = 400;
+const DB_RESTART = 800;
 
 export function restoreSim(raw: unknown): SimSettings {
   const r = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
@@ -302,6 +314,10 @@ export interface SimNode {
   cap: number;
   line: number;
   crash: SimSettings["crash"];
+  /** Memory (MB): in all (Infinity = not looked at), per request, and left behind per request. */
+  mem: number;
+  each: number;
+  leak: number;
   /** Has a capacity of its own instead of the simulation's. */
   own: boolean;
   up: boolean;
@@ -335,6 +351,11 @@ export interface SimGraph {
   adj: Map<string, SimEdge[]>;
 }
 
+const memOf = (el: DrawElement): Pick<SimNodeCfg, "mem" | "each" | "leak"> => {
+  const { mem, each, leak } = simCfgOf(el);
+  return { mem, each, leak };
+};
+
 export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGraph {
   const live = els.filter((e) => !e.isDeleted);
   const nodes = new Map<string, SimNode>();
@@ -358,12 +379,13 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
     const svc = k8sOf(el)?.role === "pod" ? services.get(k8sOf(el)!.app ?? "") : undefined;
     const top = svc && simCfgOf(svc);
     const cfg: SimNodeCfg = crew
-      ? { ...simCfgOf(el), ms: simCfgOf(crew).ms, cap: simCfgOf(crew).cap }
+      ? { ...simCfgOf(el), ms: simCfgOf(crew).ms, cap: simCfgOf(crew).cap, crash: simCfgOf(crew).crash, ...memOf(crew) }
       : top
-        ? { ...simCfgOf(el), cap: top.cap, line: top.line, crash: top.crash }
+        ? { ...simCfgOf(el), cap: top.cap, line: top.line, crash: top.crash, ...memOf(svc) }
         : k8sOf(el)?.role === "svc" && !runsJobs(el)
           ? { ...simCfgOf(el), cap: undefined }
           : simCfgOf(el);
+    const limited = HAS_MEMORY.includes(role) && !!cfg.mem;
     const gid = el.groupIds[el.groupIds.length - 1];
     const label =
       (texts.find((t) => t.type === "text" && (t.containerId === el.id || (gid && t.groupIds.includes(gid)))) as { text?: string } | undefined)?.text?.trim() ||
@@ -378,6 +400,9 @@ export function buildGraph(els: readonly DrawElement[], s: SimSettings): SimGrap
       cap: cfg.cap ?? defaultCap(role, s),
       line: cfg.line ?? s.line,
       crash: cfg.crash ?? s.crash,
+      mem: limited ? cfg.mem! : Infinity,
+      each: cfg.each ?? MEM_EACH,
+      leak: limited ? (cfg.leak ?? 0) : 0,
       own: cfg.cap !== undefined || cfg.line !== undefined,
       up,
       ...(inside ? { inside } : {}),
@@ -550,6 +575,8 @@ export interface PoolState {
   busy: number;
   queued: number;
   peak: number;
+  /** Memory in use and in all (MB), where it is limited. */
+  mem?: { used: number; of: number };
 }
 
 // Tiny seeded PRNG.
@@ -605,6 +632,8 @@ interface Pool {
   busy: number;
   queue: Proc[];
   peak: number;
+  /** Memory lost to a leak since the last start (MB). */
+  leaked: number;
 }
 
 const FRONT: SimRole[] = ["client", "cdn", "lb", "pass", "app"];
@@ -646,14 +675,17 @@ export class LiveSim {
   outside = new Map<string, { calls: number; retries: number; failed: number }>();
   now = 0;
   problems: string[] = [];
-  /** Servers that crashed under load → when they are back (Infinity: not by themselves). */
+  /** Servers and databases that crashed → when they are back (Infinity: not by themselves). */
   crashed = new Map<string, number>();
   crashes = 0;
+  /** Which of the crashed ones ran out of memory, and how many did so far. */
+  oom = new Set<string>();
+  ooms = 0;
 
   /** The drawing as it is; `g` also has the crashed servers down. */
   private base!: SimGraph;
   /** Servers about to crash (once the current step is over). */
-  private failing = new Set<string>();
+  private failing = new Map<string, "load" | "memory">();
   /** Servers turning requests away: since when, and the last time. */
   private fullSince = new Map<string, { since: number; last: number }>();
   /** Per load balancer and server ("lb>server"): connections open now, and requests sent so far. */
@@ -700,10 +732,13 @@ export class LiveSim {
     this.base = drawn;
     // Switched off by hand, removed, or crashes no longer wanted.
     for (const id of this.crashed.keys()) if (!drawn.nodes.get(id)?.up || drawn.nodes.get(id)?.crash === "off") this.crashed.delete(id);
+    for (const id of this.oom) if (!this.crashed.has(id)) this.oom.delete(id);
     const g = this.crashed.size ? { ...drawn, nodes: new Map([...drawn.nodes].map(([id, n]) => [id, this.crashed.has(id) ? { ...n, up: false } : n])) } : drawn;
     const fell = new Set([...g.nodes.values()].filter((n) => !n.up && this.g.nodes.get(n.id)?.up).map((n) => n.id));
     this.g = g;
     this.s = s;
+    // A stopped server gives its memory back.
+    for (const id of fell) this.pool(id).leaked = 0;
     this.linked.clear();
     this.problems = graphProblems(drawn);
     const apps = [...g.nodes.values()].filter((n) => n.role === "app");
@@ -747,15 +782,43 @@ export class LiveSim {
     this.setGraph(this.base, this.s);
   }
   private crash() {
-    for (const id of this.failing) {
-      if (!this.up(id)) continue;
-      this.crashed.set(id, this.node(id)?.crash === "stay" ? Infinity : this.now + RESTART);
+    for (const [id, why] of this.failing) {
+      const n = this.node(id);
+      if (!n?.up) continue;
+      this.crashed.set(id, n.crash === "stay" ? Infinity : this.now + (n.role === "db" ? DB_RESTART : RESTART));
+      if (why === "memory") (this.oom.add(id), this.ooms++);
       this.fullSince.delete(id);
       this.crashes++;
     }
     this.failing.clear();
     this.setGraph(this.base, this.s);
   }
+  /** It turned a request away, or let one wait too long: kept up for long enough, that brings it down. */
+  private strain(id: string) {
+    const was = this.fullSince.get(id);
+    const since = was && this.now - was.last <= CALM ? was.since : this.now;
+    this.fullSince.set(id, { since, last: this.now });
+    if (this.node(id)?.crash !== "off" && this.now - since >= CRASH_AFTER && !this.failing.has(id)) this.failing.set(id, "load");
+  }
+  /** Memory in use: the requests being worked on, and what leaked. */
+  private memUsed(n: SimNode, p: Pool) {
+    return p.busy * n.each + p.leaked;
+  }
+  /** One more request took a slot: is there memory for it? */
+  private fill(id: string, p: Pool) {
+    p.busy++;
+    p.peak = Math.max(p.peak, p.busy);
+    const n = this.node(id);
+    if (n?.up && n.crash !== "off" && this.memUsed(n, p) > n.mem) this.failing.set(id, "memory");
+  }
+  /** What happened to a node that is not up, in words. */
+  private fate(id: string, otherwise: string) {
+    return this.oom.has(id) ? "ran out of memory" : this.crashed.has(id) ? "crashed" : otherwise;
+  }
+  private down(id: string, otherwise: string) {
+    return this.oom.has(id) ? "ran out of memory and is down" : this.crashed.has(id) ? "has crashed" : otherwise;
+  }
+
   /** The waiting request that runs out of time first. */
   private nextLate(): { t: number; p: Proc; pool: Pool } | null {
     if (!this.s.timeout) return null;
@@ -797,7 +860,7 @@ export class LiveSim {
     for (const n of this.g.nodes.values()) {
       if (!Number.isFinite(n.cap)) continue;
       const p = this.pools.get(n.id);
-      out.push({ full: n.role === "app" && (p?.busy ?? 0) >= n.cap && (p?.queue.length ?? 0) >= n.line, node: n.id, cap: n.cap, busy: p?.busy ?? 0, queued: p?.queue.length ?? 0, peak: p?.peak ?? 0 });
+      out.push({ full: HAS_LINE.includes(n.role) && (p?.busy ?? 0) >= n.cap && (p?.queue.length ?? 0) >= n.line, node: n.id, cap: n.cap, busy: p?.busy ?? 0, queued: p?.queue.length ?? 0, peak: p?.peak ?? 0, ...(Number.isFinite(n.mem) ? { mem: { used: p ? this.memUsed(n, p) : 0, of: n.mem } } : {}) });
     }
     return out;
   }
@@ -1181,14 +1244,31 @@ export class LiveSim {
       return { ...cut, via: this.L(app) };
     }
     if (!this.up(db.id)) {
+      // Told now: it may be back by the time the answer is.
+      const bad = fail(db.id, `${this.dbName(db.id)} ${this.down(db.id, "is down")}: ${what} from ${this.L(app)} fail.`);
       yield { k: "work", ms: 1 };
       yield* this.back(path);
-      return fail(db.id, `${this.dbName(db.id)} is down: ${what} from ${this.L(app)} fail.`);
+      return bad;
+    }
+    const pl = this.pool(db.id);
+    const { line } = this.node(db.id)!;
+    if (pl.busy >= this.cap(db.id) && pl.queue.length >= line) {
+      this.strain(db.id);
+      yield { k: "work", ms: 1 };
+      yield* this.back(path);
+      return fail(db.id, `${this.dbName(db.id)} has too many connections: all ${this.cap(db.id)} are busy and its waiting line of ${line} is full.`);
     }
     yield { k: "acq" };
     if (this.late) {
+      this.strain(db.id);
       yield* this.back(path);
       return { ...this.gaveUp(db.id, "connection"), via: this.L(app) };
+    }
+    // Went down while this query waited for a connection.
+    if (!this.up(db.id)) {
+      yield { k: "rel", node: db.id };
+      yield* this.back(path);
+      return fail(db.id, `${this.dbName(db.id)} ${this.fate(db.id, "went down")} while ${what} from ${this.L(app)} waited for a connection.`);
     }
     yield { k: "work", ms: ms ?? this.node(db.id)?.ms ?? 12 };
     yield { k: "rel", node: db.id };
@@ -1232,9 +1312,10 @@ export class LiveSim {
       path.push(nx);
       const n = this.node(nx);
       if (!n || !n.up) {
+        const why = this.down(nx, "is down or not ready");
         yield { k: "work", ms: 1 };
         yield* this.back(path);
-        return { outcome: "fail", failedAt: nx, error: `${this.L(nx)} ${this.crashed.has(nx) ? "has crashed" : "is down or not ready"}; ${this.L(prev)} calls it.`, via: this.L(from) };
+        return { outcome: "fail", failedAt: nx, error: `${this.L(nx)} ${why}; ${this.L(prev)} calls it.`, via: this.L(from) };
       }
       if (n.role === "app") break;
       if (n.ms) yield { k: "work", ms: n.ms };
@@ -1253,12 +1334,9 @@ export class LiveSim {
   /** Handle a request at an app server: call on, then cache, database, files and queue. */
   private *serve(app: string, write: boolean): Generator<Act, Served, void> {
     const pl = this.pool(app);
-    const { line, crash } = this.node(app)!;
+    const { line } = this.node(app)!;
     if (pl.busy >= this.cap(app) && pl.queue.length >= line) {
-      const was = this.fullSince.get(app);
-      const since = was && this.now - was.last <= CALM ? was.since : this.now;
-      this.fullSince.set(app, { since, last: this.now });
-      if (crash && crash !== "off" && this.now - since >= CRASH_AFTER) this.failing.add(app);
+      this.strain(app);
       yield { k: "work", ms: 1 };
       return { outcome: "fail", failedAt: app, error: `${this.L(app)} is overloaded (503): all its workers are busy and its waiting line of ${line} is full.` };
     }
@@ -1267,7 +1345,7 @@ export class LiveSim {
     // Went down while this request waited for a worker.
     if (!this.up(app)) {
       yield { k: "rel", node: app };
-      return { outcome: "fail", failedAt: app, error: `${this.L(app)} ${this.crashed.has(app) ? "crashed" : "went down"} while the request waited for a free worker.` };
+      return { outcome: "fail", failedAt: app, error: `${this.L(app)} ${this.fate(app, "went down")} while the request waited for a free worker.` };
     }
     yield { k: "work", ms: this.node(app)?.ms ?? 11 };
     const r = yield* this.handle(app, write);
@@ -1559,12 +1637,13 @@ export class LiveSim {
       cur = nx;
       const n = this.node(cur);
       if (!n || !n.up) {
+        const why = this.down(cur, "is down or not ready");
         yield { k: "work", ms: 1 };
         const prev = path[path.length - 2];
         return yield* this.reply(path, {
           outcome: "fail",
           failedAt: cur,
-          error: `${this.L(cur)} ${this.crashed.has(cur) ? "has crashed" : "is down or not ready"}; ${this.L(prev)} sent the request there${
+          error: `${this.L(cur)} ${why}; ${this.L(prev)} sent the request there${
             this.node(prev)?.role === "lb" ? " because no healthy server was left" : ""
           }.`,
         });
@@ -1579,7 +1658,7 @@ export class LiveSim {
 
   private pool(id: string) {
     let p = this.pools.get(id);
-    if (!p) this.pools.set(id, (p = { busy: 0, queue: [], peak: 0 }));
+    if (!p) this.pools.set(id, (p = { busy: 0, queue: [], peak: 0, leaked: 0 }));
     return p;
   }
   private cap(id: string) {
@@ -1589,8 +1668,7 @@ export class LiveSim {
   private drain(id: string, p: Pool, t: number) {
     while (p.queue.length && p.busy < this.cap(id)) {
       const nx = p.queue.shift()!;
-      p.busy++;
-      p.peak = Math.max(p.peak, p.busy);
+      this.fill(id, p);
       (nx.held ??= []).push(id);
       const w = nx.tr.segs[nx.tr.segs.length - 1];
       if (w && w.k === "at" && w.wait) w.t1 = t;
@@ -1620,7 +1698,7 @@ export class LiveSim {
       for (const seg of p.tr.segs) seg.t1 = Math.min(seg.t1, Math.max(seg.t0, this.now));
       p.tr.outcome = "fail";
       p.tr.failedAt = at;
-      p.tr.error = `${this.L(at)} ${this.crashed.has(at) ? "crashed" : "went down"} while working on the request.`;
+      p.tr.error = `${this.L(at)} ${this.fate(at, "went down")} while working on the request.`;
       this.finish(p, this.now);
     }
   }
@@ -1679,8 +1757,7 @@ export class LiveSim {
         case "acq": {
           const pl = this.pool(p.at);
           if (pl.busy < this.cap(p.at)) {
-            pl.busy++;
-            pl.peak = Math.max(pl.peak, pl.busy);
+            this.fill(p.at, pl);
             (p.held ??= []).push(p.at);
             break;
           }
@@ -1693,6 +1770,7 @@ export class LiveSim {
           pl.busy = Math.max(0, pl.busy - 1);
           const slot = p.held?.lastIndexOf(a.node) ?? -1;
           if (slot >= 0) p.held!.splice(slot, 1);
+          if (this.up(a.node)) pl.leaked += this.node(a.node)!.leak;
           this.drain(a.node, pl, t);
           break;
         }

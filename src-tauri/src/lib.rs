@@ -15,6 +15,7 @@ mod local;
 mod netclient;
 mod localfs;
 mod mongo;
+mod openfile;
 mod rediskv;
 mod preconnect;
 mod spa;
@@ -95,6 +96,7 @@ pub fn run() {
         .manage(vnc::VncState::default())
         .manage(local::LocalState::default())
         .manage(gdrive::GdriveState::default())
+        .manage(openfile::OpenedState::default())
         .setup(|app| {
             crashlog::install(app.handle());
             staging::sweep_stale();
@@ -220,6 +222,7 @@ pub fn run() {
             s3::s3_copy_prefix,
             profiles::profiles_load,
             profiles::read_text_file,
+            openfile::opened_files_take,
             profiles::secret_exists,
             profiles::ssh_profile_save,
             profiles::ssh_profile_delete,
@@ -344,6 +347,12 @@ pub fn run() {
             gdrive::gdrive_auto_push,
             gdrive::gdrive_auto_pull,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = &_event {
+                openfile::opened(_app, urls.iter().filter_map(|u| u.to_file_path().ok()));
+            }
+        });
 }

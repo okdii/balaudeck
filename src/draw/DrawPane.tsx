@@ -22,7 +22,7 @@ import { FilmPanel } from "./FilmPanel";
 import { SimDock } from "./WalkPanel";
 import { StepsBar, focusSets } from "./StepsPanel";
 import { FLOW_STYLES, fxOf, isDarkColor, THEMES, type FlowSpeed, type FlowStyle, type Fx, type Pattern, type Theme } from "./themes";
-import { backends, CAN_STANDBY, CAPACITY, calledByOthers, defaultCap, restoreSim, SIZES, FLAKY, roleOf, SHARE, simCfgOf, SIM_ROLES, TIMED, type DbRole, type SimNodeCfg, type SimRole } from "./sim";
+import { backends, CAN_STANDBY, CAPACITY, calledByOthers, defaultCap, restoreSim, SIZES, FLAKY, HAS_LINE, HAS_MEMORY, MEM_EACH, roleOf, SHARE, simCfgOf, SIM_ROLES, TIMED, type DbRole, type SimNodeCfg, type SimRole } from "./sim";
 
 interface Props {
   drawing: DrawingRec;
@@ -1932,6 +1932,14 @@ function Balancer({ el, eng }: { el: DrawElement; eng: DrawEngine }) {
   );
 }
 
+/** Will it run out of memory, and when? */
+function memoryHint(mem: number, each: number, leak: number, cap: number): string {
+  const most = cap * each;
+  if (most > mem) return `Runs out of memory with ${Math.floor(mem / each) + 1} requests at once: ${cap} × ${each} MB is more than ${mem} MB.`;
+  if (leak > 0) return `Runs out of memory after about ${Math.floor((mem - most) / leak) + 1} requests when busy, then a restart gives it all back.`;
+  return `Enough: ${cap} requests at once take ${most} MB.`;
+}
+
 /** How much one server (or each pod of a Service) can take; empty boxes follow the simulation panel. */
 function Capacity({ el, eng }: { el: DrawElement; eng: DrawEngine }) {
   const perPod = k8sOf(el)?.role === "svc";
@@ -1942,19 +1950,20 @@ function Capacity({ el, eng }: { el: DrawElement; eng: DrawEngine }) {
   const set = (patch: SimNodeCfg) => eng.setSimCfg([el.id], { ...patch });
   const sizes = perPod ? undefined : SIZES[role];
   const names = ["small", "medium", "large"] as const;
-  const none = cfg.ms === undefined && cfg.cap === undefined && cfg.line === undefined && cfg.crash === undefined;
+  const none = cfg.ms === undefined && cfg.cap === undefined && cfg.line === undefined && cfg.crash === undefined && cfg.mem === undefined;
   const size = none ? "auto" : (names.find((k) => sizes && cfg.ms === sizes[k].ms && cfg.cap === sizes[k].cap && cfg.line === sizes[k].line) ?? "custom");
-  const box = (key: "cap" | "line", label: string, auto: number, min: number, max: number) => (
+  const box = (key: "cap" | "line" | "mem" | "each" | "leak", label: string, auto: number, min: number, max: number, step = 1) => (
     <label className="draw-cap">
       <span>{label}</span>
       <input
         type="number"
         min={min}
         max={max}
+        step={step}
         value={cfg[key] ?? ""}
         placeholder={Number.isFinite(auto) ? `auto ${auto}` : "no limit"}
         onKeyDown={(e) => e.stopPropagation()}
-        onChange={(e) => set({ [key]: e.target.value === "" ? undefined : Math.max(min, Math.min(max, Math.round(Number(e.target.value)))) })}
+        onChange={(e) => set({ [key]: e.target.value === "" ? undefined : Math.max(min, Math.min(max, Math.round(Number(e.target.value) / step) / Math.round(1 / step))) })}
       />
     </label>
   );
@@ -1969,14 +1978,22 @@ function Capacity({ el, eng }: { el: DrawElement; eng: DrawEngine }) {
             ["medium", "Medium"],
             ["large", "Large"],
           ]}
-          onPick={(v) => set(v === "auto" ? { ms: undefined, cap: undefined, line: undefined, crash: undefined } : { ...sizes[v as "small"] })}
+          onPick={(v) => set(v === "auto" ? { ms: undefined, cap: undefined, line: undefined, crash: undefined, mem: undefined, each: undefined, leak: undefined } : { ...sizes[v as "small"] })}
         />
       )}
       {box("cap", CAPACITY[role] ?? "At once", defaultCap(role, s), 1, 5000)}
-      {role === "app" && box("line", "Waiting line", s.line, 0, 5000)}
-      {role === "app" && (
+      {HAS_LINE.includes(role) && box("line", "Waiting line", s.line, 0, 5000)}
+      {HAS_MEMORY.includes(role) && box("mem", "Memory (MB)", Infinity, 1, 1048576)}
+      {HAS_MEMORY.includes(role) && !!cfg.mem && (
+        <>
+          {box("each", "MB per request", MEM_EACH, 0, 65536)}
+          {box("leak", "Leaks per request (MB)", 0, 0, 1024, 0.1)}
+          <small className="draw-hint">{memoryHint(cfg.mem, cfg.each ?? MEM_EACH, cfg.leak ?? 0, cfg.cap ?? defaultCap(role, s))}</small>
+        </>
+      )}
+      {HAS_MEMORY.includes(role) && (
         <label className="draw-cap wide">
-          <span>If overloaded</span>
+          <span>{role === "worker" ? "If out of memory" : "If overloaded"}</span>
           <select value={cfg.crash ?? ""} onChange={(e) => set({ crash: (e.target.value || undefined) as SimNodeCfg["crash"] })}>
             <option value="">Auto</option>
             <option value="off">Never crashes</option>

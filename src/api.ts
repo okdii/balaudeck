@@ -678,6 +678,8 @@ export const api = {
   apiCollectionDelete: (id: string) => invoke<void>("api_collection_delete", { id }),
   drawingSave: (drawing: import("./types").DrawingRec) =>
     invoke<import("./types").DrawingRec>("drawing_save", { drawing }),
+  /** Files opened from Finder since the last call. */
+  openedFilesTake: () => invoke<{ path: string; name: string; text: string | null; error: string | null }[]>("opened_files_take"),
   drawingDelete: (id: string) => invoke<void>("drawing_delete", { id }),
   /** `secrets`: new values for secret vars (key → value, "" clears); omitted keys keep theirs. */
   apiEnvSave: (env: import("./types").ApiEnv, secrets: Record<string, string>) =>

@@ -262,6 +262,34 @@ export const TEMPLATES: Template[] = [
     },
   },
   {
+    id: "github-flow",
+    name: "GitHub flow",
+    hint: "Only main and short branches: pull request, merge, deploy",
+    find: "git github flow simple trunk branch pull request pr merge deploy continuous small team",
+    nodes: {},
+    edges: [],
+    git: {
+      branches: [
+        { id: "main", label: "main", note: "Always ready to deploy", color: "blue" },
+        { id: "f1", label: "feature/login", note: "One short branch per change", color: "purple" },
+        { id: "f2", label: "fix/typo", note: "Fixes work the same way", color: "orange" },
+      ],
+      commits: [
+        c("m1", "main", { kind: "release", tag: "Live" }),
+        c("a1", "f1", { from: "m1" }),
+        c("a2", "f1"),
+        c("m2", "main", { kind: "release", merge: ["a2"], tag: "PR → Live" }),
+        c("b1", "f2", { from: "m2" }),
+        c("m3", "main", { kind: "release", merge: ["b1"], tag: "PR → Live" }),
+      ],
+      notes: [
+        { commit: "a1", text: "Branch from main" },
+        { commit: "a2", text: "Pull request: review, tests" },
+        { commit: "m2", text: "Merge and deploy" },
+      ],
+    },
+  },
+  {
     id: "hotfix-branches",
     name: "Hotfix branches",
     hint: "Urgent fix from main, then merged to main and develop",

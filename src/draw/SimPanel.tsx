@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { DrawEngine } from "./engine";
 import { DIcon } from "./icons";
 import { SimPlayer, OUTCOME_COLOR, requestColor, RW_COLOR } from "./simplay";
-import { buildGraph, LiveSim, percentile, restoreSim, summarize, type SimSettings } from "./sim";
+import { buildGraph, HAS_LINE, LiveSim, percentile, restoreSim, summarize, type SimSettings } from "./sim";
 
 interface Props {
   eng: DrawEngine;
@@ -238,7 +238,8 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
         <p className="draw-sim-summary">
           {cur.crashes > 0 && (
             <b className="draw-sim-crashes">
-              {cur.crashes} server crash{cur.crashes === 1 ? "" : "es"}.{" "}
+              {cur.crashes} crash{cur.crashes === 1 ? "" : "es"}
+              {cur.ooms > 0 && (cur.ooms === cur.crashes ? " (out of memory)" : ` (${cur.ooms} out of memory)`)}.{" "}
             </b>
           )}
           {maskText(
@@ -273,7 +274,7 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
           ))}
         </div>
       </div>
-      <div className="draw-sim-row spread" title="Requests that may wait at a server for a free worker. When the line is full, the next ones fail with a 503.">
+      <div className="draw-sim-row spread" title="Requests that may wait at a server for a free worker, or at a database for a free connection. When the line is full, the next ones fail.">
         <label>Waiting line / server</label>
         <div className="draw-seg">
           {[20, 100, 500].map((v) => (
@@ -293,7 +294,7 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
           ))}
         </div>
       </div>
-      <div className="draw-sim-row spread" title="A server whose waiting line stays full crashes and loses the requests it had.">
+      <div className="draw-sim-row spread" title="A server or database that stays overloaded, or runs out of memory, crashes and loses the requests it had. Set memory on the server itself.">
         <label>Crash</label>
         <div className="draw-seg">
           {CRASH.map(([v, l]) => (
@@ -320,11 +321,11 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
             {maskText(n.label)}
             {n.own && Number.isFinite(n.cap) && (
               <small className="draw-sim-in">
-                Own: {n.cap} at once{n.role === "app" ? `, line ${n.line}` : ""}
+                Own: {n.cap} at once{HAS_LINE.includes(n.role) ? `, line ${n.line}` : ""}
               </small>
             )}
             {n.inside && <small className="draw-sim-in">Its box is down</small>}
-            {cur?.crashed.has(n.id) && <small className="draw-sim-in">{cur.crashed.get(n.id) === Infinity ? "Crashed: press Up to start it" : "Crashed, restarting"}</small>}
+            {cur?.crashed.has(n.id) && <small className="draw-sim-in">{cur.crashed.get(n.id) === Infinity ? `${cur.oom.has(n.id) ? "Out of memory" : "Crashed"}: press Up to start it` : `${cur.oom.has(n.id) ? "Out of memory" : "Crashed"}, restarting`}</small>}
           </label>
           <div className="draw-seg">
             <button className={n.up && !cur?.crashed.has(n.id) ? "on" : ""} disabled={!!n.inside} onClick={() => (cur?.crashed.has(n.id) ? cur.revive(n.id) : toggleNode(n.id, true))}>
@@ -416,6 +417,7 @@ export function SimPanel({ eng, version, tabs, onClose }: Props) {
                   </span>
                   <b>
                     {u.busy} / {u.cap}
+                    {u.mem ? ` · ${Math.round(u.mem.used)}/${u.mem.of} MB` : ""}
                     {u.queued ? ` (+${u.queued} waiting)` : ""}
                   </b>
                 </div>

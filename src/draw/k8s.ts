@@ -174,8 +174,8 @@ export function k8sCluster(x: number, y: number, style: ItemStyle, taken: Readon
   const files: BinaryFiles = {};
   const out: DrawElement[] = [];
   const pill = new Map<DrawElement, DrawElement>();
-  const node = (kind: Parameters<typeof isoNode>[0], label: string, cx: number, top: number) => {
-    const r = isoNode(kind, label, cx, top, style);
+  const node = (kind: Parameters<typeof isoNode>[0], label: string, cx: number, top: number, color?: string) => {
+    const r = isoNode(kind, label, cx, top, style, color);
     Object.assign(files, r.files);
     out.push(...r.elements);
     // Arrows from above and below stop at the label, not across it.
@@ -192,6 +192,8 @@ export function k8sCluster(x: number, y: number, style: ItemStyle, taken: Readon
   const apps = ["nginx", "php-fpm", "worker", "gotenberg"];
   while (apps.some((a) => taken.has(named(a)))) nth++;
   const [web, php, jobs, pdf] = apps.map(named);
+  // A colour for each app: its pods have it too, so it shows what runs where.
+  const color: Record<string, string> = { [web]: isoInfo("svc").color, [php]: "#9775fa", [jobs]: isoInfo("worker").color, [pdf]: "#20c997" };
 
   // Control plane row.
   const cpY = y + 70;
@@ -218,7 +220,7 @@ export function k8sCluster(x: number, y: number, style: ItemStyle, taken: Readon
   ];
   nodes.forEach((n, i) =>
     run[i].forEach((app, slot) => {
-      const p = makePod(app, n, slot, "Running", now - CREATE_MS, style, isoInfo(app === jobs ? "worker" : "svc").color);
+      const p = makePod(app, n, slot, "Running", now - CREATE_MS, style, color[app]);
       Object.assign(files, p.files);
       out.push(...p.elements);
     }),
@@ -228,14 +230,14 @@ export function k8sCluster(x: number, y: number, style: ItemStyle, taken: Readon
   const midY = nY + 70;
   const user = node("user", "Users", x + 30, midY);
   const ing = node("ingress", "Ingress", x + 190, midY);
-  const front = tag(node("svc", `Service: ${web}`, x + 375, midY), { role: "svc", app: web, replicas: 3 });
-  const back = tag(node("svc", `Service: ${php}`, x + 590, midY), { role: "svc", app: php, replicas: 3 });
+  const front = tag(node("svc", `Service: ${web}`, x + 375, midY, color[web]), { role: "svc", app: web, replicas: 3 });
+  const back = tag(node("svc", `Service: ${php}`, x + 590, midY, color[php]), { role: "svc", app: php, replicas: 3 });
   // What php-fpm uses, and the background jobs under it.
   const redis = node("cache", "Redis", x + 590, cpY + 20);
   const db = node("database", "MySQL", x + 590, midY + 220);
   const queue = node("queue", "Queue", x + 375, midY + 220);
   const worker = tag(node("worker", `Deployment: ${jobs}`, x + 375, midY + 430), { role: "svc", app: jobs, replicas: 2 });
-  const got = tag(node("svc", `Service: ${pdf}`, x + 120, midY + 430), { role: "svc", app: pdf, replicas: 2 });
+  const got = tag(node("svc", `Service: ${pdf}`, x + 120, midY + 430, color[pdf]), { role: "svc", app: pdf, replicas: 2 });
   const under = (n: DrawElement) => pill.get(n)!;
   out.push(
     arrow(user, ing, style),

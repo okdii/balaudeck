@@ -82,6 +82,43 @@ function anchorWorld(el: DrawElement, b: Binding): Point {
   return rotatePoint(el.x + fx * el.width, el.y + fy * el.height, cx, cy, el.angle);
 }
 
+/** The label under an isometric icon: arrows that leave or arrive below stop at it instead of crossing it. */
+export function labelOf(icon: DrawElement, scene: readonly DrawElement[]): DrawElement | null {
+  const gid = icon.groupIds[0];
+  if (icon.type !== "image" || !icon.customData?.iso || !gid || icon.angle) return null;
+  return scene.find((e) => e.type === "rectangle" && !e.isDeleted && e.groupIds[0] === gid && !e.angle && e.y >= icon.y + icon.height - 1) ?? null;
+}
+
+/** An end that runs over the icon's own label moves to the label's edge, on the way to `from`. */
+function clearLabel(p: Point, from: Point, label: DrawElement | null, gap: number): Point {
+  if (!label || insideShape(label, from)) return p;
+  // Last point, going from the end to `from`, that is on the label.
+  const [x0, y0, x1, y1] = [label.x, label.y, label.x + label.width, label.y + label.height];
+  let t0 = 0,
+    t1 = 1;
+  for (const [a, d, lo, hi] of [
+    [p[0], from[0] - p[0], x0, x1],
+    [p[1], from[1] - p[1], y0, y1],
+  ]) {
+    if (Math.abs(d) < 1e-9) {
+      if (a <= lo || a >= hi) return p;
+      continue;
+    }
+    const u = (lo - a) / d,
+      v = (hi - a) / d;
+    t0 = Math.max(t0, Math.min(u, v));
+    t1 = Math.min(t1, Math.max(u, v));
+  }
+  if (t1 <= t0) return p;
+  const len = Math.hypot(from[0] - p[0], from[1] - p[1]) || 1;
+  const t = Math.min(1, t1 + gap / len);
+  return [p[0] + (from[0] - p[0]) * t, p[1] + (from[1] - p[1]) * t];
+}
+
+/** The same for elbow lines, which leave straight down. */
+const belowLabel = (p: Point, icon: DrawElement, label: DrawElement | null, gap: number): Point =>
+  label && p[1] >= icon.y + icon.height && p[0] > label.x && p[0] < label.x + label.width ? [p[0], Math.max(p[1], label.y + label.height + gap)] : p;
+
 /** Where an endpoint glued to `target` sits, seen from the neighbouring point `from`. */
 function gluePoint(target: DrawElement, b: Binding, from: Point): Point {
   const a = anchorWorld(target, b);
@@ -227,6 +264,10 @@ export function glueLinear(el: LinearElement, get: (id: string) => DrawElement |
   const eOk = en && !en.isDeleted ? en : null;
   if (!sOk && !eOk && !el.elbowed) return null;
   let world = el.points.map((_, i) => worldPoint(el, i));
+  const startLabel = sOk && scene ? labelOf(sOk, scene) : null;
+  const sg = el.startBinding?.gap ?? GAP;
+  const eg = el.endBinding?.gap ?? GAP;
+  const endLabel = eOk && scene ? labelOf(eOk, scene) : null;
   if (el.elbowed) {
     let s = world[0],
       e = world[n - 1];
@@ -235,10 +276,12 @@ export function glueLinear(el: LinearElement, get: (id: string) => DrawElement |
     if (sOk) {
       const toward = manual ? world[1] : eOk ? elementCenter(eOk) : e;
       s = auto ? sideGlue(sOk, el.startBinding!, toward) : edgeGlue(sOk, el.startBinding!, toward);
+      s = belowLabel(s, sOk, startLabel, sg);
     }
     if (eOk) {
       const toward = manual ? world[n - 2] : sOk ? elementCenter(sOk) : s;
       e = auto ? sideGlue(eOk, el.endBinding!, toward) : edgeGlue(eOk, el.endBinding!, toward);
+      e = belowLabel(e, eOk, endLabel, eg);
     }
     let routed: Point[] | null = null;
     if (manual) routed = manualElbow(world, s, e);
@@ -262,9 +305,12 @@ export function glueLinear(el: LinearElement, get: (id: string) => DrawElement |
     const bow = n === 3 && !!el.customData?.bow;
     if (sOk) {
       const from = (n === 2 || bow) && eOk ? anchorWorld(eOk, el.endBinding!) : world[1];
-      world[0] = gluePoint(sOk, el.startBinding!, from);
+      world[0] = clearLabel(gluePoint(sOk, el.startBinding!, from), from, startLabel, sg);
     }
-    if (eOk) world[n - 1] = gluePoint(eOk, el.endBinding!, bow ? (sOk ? anchorWorld(sOk, el.startBinding!) : world[0]) : world[n - 2]);
+    if (eOk) {
+      const from = bow ? (sOk ? anchorWorld(sOk, el.startBinding!) : world[0]) : world[n - 2];
+      world[n - 1] = clearLabel(gluePoint(eOk, el.endBinding!, from), from, endLabel, eg);
+    }
     if (bow) world[1] = bowPoint(world[0], world[2]);
   }
   const [cx, cy] = elementCenter(el);

@@ -1,5 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { createHtmlPortalNode, InPortal, OutPortal, type HtmlPortalNode } from "react-reverse-portal";
+import { listen } from "@tauri-apps/api/event";
+import { message } from "@tauri-apps/plugin-dialog";
+import { openedBefore, rememberOpened } from "./openedFiles";
 import { SshPanel } from "./SshPanel";
 import { LocalPanel } from "./LocalPanel";
 import { SftpPanel } from "./SftpPanel";
@@ -463,6 +466,7 @@ function App() {
   const [maxPane, setMaxPane] = useState<string | null>(null);
   const [editor, setEditor] = useState<EditorState>(null);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [backupFile, setBackupFile] = useState<string>();
   const [aboutOpen, setAboutOpen] = useState(false);
   // A newer desktop release found by the launch auto-check (null = none / not
   // applicable). Surfaced as a topbar "Update" pill; install happens in About.
@@ -762,8 +766,15 @@ function App() {
   }, []);
 
   useEffect(() => {
+    let gone = false;
+    let unlisten: (() => void) | undefined;
     (async () => {
       await reload();
+      // Listen first, then look: nothing falls in between.
+      const un = await listen("files://opened", () => void takeOpenedFiles()).catch(() => undefined);
+      if (gone) un?.();
+      else unlisten = un;
+      await takeOpenedFiles();
       try {
         const pulled = await api.gdriveAutoPull();
         if (pulled) await reload();
@@ -773,6 +784,8 @@ function App() {
       autoPushArmed.current = true;
     })();
     return () => {
+      gone = true;
+      unlisten?.();
       if (autoPushTimer.current) window.clearTimeout(autoPushTimer.current);
     };
   }, []);
@@ -803,6 +816,42 @@ function App() {
     }
     openTab({ kind: "drawing", title: d.name || "Drawing", drawingId: d.id });
   }
+  /** Files double-clicked in Finder: drawings are added to the sidebar and opened, backups go to Import. */
+  async function takeOpenedFiles() {
+    const files = (await api.openedFilesTake().catch(() => [])) ?? [];
+    for (const f of files) {
+      if (f.text === null) {
+        void message(`${f.name}: ${f.error ?? "cannot be read"}`, { title: "Open file", kind: "error" });
+        continue;
+      }
+      let scene: { type?: unknown; elements?: unknown } | null = null;
+      try {
+        scene = JSON.parse(f.text);
+      } catch {
+        /* a backup is not JSON */
+      }
+      if (scene?.type !== "excalidraw" || !Array.isArray(scene.elements)) {
+        setBackupFile(f.text);
+        setSyncOpen(true);
+        continue;
+      }
+      try {
+        // The same file again, unchanged: go to the drawing it became.
+        const before = openedBefore(f.path, f.text);
+        const known = before && (await api.profilesLoad()).drawings?.find((d) => d.id === before);
+        const d = known || (await api.drawingSave({ id: "", name: f.name || "Drawing", folder_id: null, tags: [], scene, updated_at: Date.now() }));
+        if (!known) {
+          rememberOpened(f.path, f.text, d.id);
+          setStore((s) => ({ ...s, drawings: [...(s.drawings ?? []).filter((x) => x.id !== d.id), d] }));
+        }
+        openDrawingRef.current(d);
+      } catch (e) {
+        void message(`${f.name}: ${e}`, { title: "Open file", kind: "error" });
+      }
+    }
+  }
+  const openDrawingRef = useRef(openDrawing);
+  openDrawingRef.current = openDrawing;
   /** Autosave from a drawing pane. Patches the store in place (no full reload:
    *  a drawing saves often and the profile store can be large). */
   async function saveDrawingScene(id: string, scene: unknown): Promise<number | undefined> {
@@ -2427,7 +2476,12 @@ function App() {
 
       {syncOpen && (
         <SyncModal
-          onClose={() => setSyncOpen(false)}
+          key={backupFile ? "file" : "menu"}
+          file={backupFile}
+          onClose={() => {
+            setSyncOpen(false);
+            setBackupFile(undefined);
+          }}
           onImported={reload}
           onExternalImport={() => {
             setSyncOpen(false);
