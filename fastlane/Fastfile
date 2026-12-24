@@ -141,11 +141,12 @@ platform :ios do
 
   MAC_PKG = File.expand_path("../src-tauri/target/release/bundle/macos/BalauDeck.pkg", __dir__)
   MAC_VERSION = "0.11.0"
-  # CFBundleVersion of the MAS pkg (1–3 integers). Normally == MAC_VERSION; a
-  # second upload of the SAME version needs a new one: 0.9.0 build "0.9.0" was
-  # rejected, so 0.9.0 (with Mac in-app purchases) ships as build "9001".
+  # CFBundleVersion of the MAS pkg. Must be higher than every earlier upload,
+  # across versions: 0.9.0 shipped as build "9001", so a dotted "0.11.0" is
+  # refused as lower. Use the Android versionCode scheme (0.11.0 -> 11000);
+  # a second upload of the same version adds one (11001).
   # scripts/mas-build.sh reads it from here.
-  MAC_BUILD = "0.11.0"
+  MAC_BUILD = "11000"
 
   desc "Upload the signed MAS .pkg to App Store Connect"
   lane :masupload do
