@@ -176,10 +176,36 @@ pub async fn s3_create_bucket(params: DbConnectParams, bucket: String) -> Result
         .map_err(|e| format!("create bucket failed: {}", DisplayErrorContext(&e)))
 }
 
+/// Is deleting buckets blocked for this connection? On unless its profile
+/// turned "Protect buckets" off; ad-hoc connections have no such setting.
+fn is_protected(store: &crate::profiles::ProfileStore, profile_id: Option<&str>) -> bool {
+    let Some(id) = profile_id.filter(|i| !i.is_empty()) else { return false };
+    store.db.iter().find(|p| p.id == id).is_some_and(|p| p.protect_buckets != Some(false))
+}
+
+/// The real guard — the UI also hides the button, but must not be the only stop.
+fn check_unprotected(app: &AppHandle, params: &DbConnectParams, bucket: &str) -> Result<(), String> {
+    if is_protected(&crate::profiles::profile_store(app)?, params.profile_id.as_deref()) {
+        return Err(format!(
+            "bucket \"{bucket}\" is protected — turn off \"Protect buckets\" in the connection's settings first"
+        ));
+    }
+    Ok(())
+}
+
 /// Delete an (empty) bucket. A BucketNotEmpty error surfaces to the UI, which
 /// then offers the empty-and-delete flow via `s3_delete_prefix`.
 #[tauri::command]
-pub async fn s3_delete_bucket(params: DbConnectParams, bucket: String) -> Result<(), String> {
+pub async fn s3_delete_bucket(
+    app: AppHandle,
+    params: DbConnectParams,
+    bucket: String,
+) -> Result<(), String> {
+    check_unprotected(&app, &params, &bucket)?;
+    delete_bucket(params, bucket).await
+}
+
+async fn delete_bucket(params: DbConnectParams, bucket: String) -> Result<(), String> {
     let c = client(&params);
     c.delete_bucket()
         .bucket(&bucket)
@@ -866,6 +892,18 @@ pub async fn s3_delete_object(
 /// Returns how many objects were removed.
 #[tauri::command]
 pub async fn s3_delete_prefix(
+    app: AppHandle,
+    params: DbConnectParams,
+    bucket: String,
+    prefix: String,
+) -> Result<u64, String> {
+    if prefix.is_empty() {
+        check_unprotected(&app, &params, &bucket)?; // empties the whole bucket
+    }
+    delete_prefix(params, bucket, prefix).await
+}
+
+async fn delete_prefix(
     params: DbConnectParams,
     bucket: String,
     prefix: String,
@@ -1563,6 +1601,20 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn buckets_are_protected_unless_turned_off() {
+        let store = |v: Option<bool>| crate::profiles::ProfileStore {
+            db: vec![crate::profiles::DbProfile { id: "a".into(), protect_buckets: v, ..Default::default() }],
+            ..Default::default()
+        };
+        assert!(is_protected(&store(None), Some("a")));
+        assert!(is_protected(&store(Some(true)), Some("a")));
+        assert!(!is_protected(&store(Some(false)), Some("a")));
+        // Ad-hoc connections have no profile to set it on.
+        assert!(!is_protected(&store(None), None));
+        assert!(!is_protected(&store(None), Some("")));
+    }
+
     fn params() -> DbConnectParams {
         DbConnectParams {
             engine: "s3".into(),
@@ -1763,8 +1815,8 @@ mod tests {
     async fn s3_download_prefix_live() {
         let bucket = "balaudeck-dlprefix";
         let p = live_params();
-        s3_delete_prefix(p.clone(), bucket.into(), String::new()).await.ok();
-        s3_delete_bucket(p.clone(), bucket.into()).await.ok();
+        delete_prefix(p.clone(), bucket.into(), String::new()).await.ok();
+        delete_bucket(p.clone(), bucket.into()).await.ok();
         s3_create_bucket(p.clone(), bucket.into()).await.expect("create bucket");
         let c = client(&p);
         for (k, body) in [
@@ -1812,8 +1864,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(root.join("img/deep/x.bin")).unwrap(), "XX23456789");
         assert_eq!(std::fs::read_dir(root.join("img/deep")).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&tmp);
-        s3_delete_prefix(p.clone(), bucket.into(), String::new()).await.ok();
-        s3_delete_bucket(p, bucket.into()).await.ok();
+        delete_prefix(p.clone(), bucket.into(), String::new()).await.ok();
+        delete_bucket(p, bucket.into()).await.ok();
     }
 
     #[tokio::test]
@@ -1821,8 +1873,8 @@ mod tests {
     async fn s3_smoke() {
         let bucket = "balaudeck-smoke";
         // Clean slate from any previous run.
-        s3_delete_prefix(params(), bucket.into(), String::new()).await.ok();
-        s3_delete_bucket(params(), bucket.into()).await.ok();
+        delete_prefix(params(), bucket.into(), String::new()).await.ok();
+        delete_bucket(params(), bucket.into()).await.ok();
 
         s3_create_bucket(params(), bucket.into()).await.expect("create bucket");
         let buckets = s3_list_buckets(params()).await.expect("list buckets");
@@ -1947,11 +1999,11 @@ mod tests {
         assert!(nested.is_err());
 
         // Recursive delete reports the count, then the emptied bucket goes away.
-        let n = s3_delete_prefix(params(), bucket.into(), String::new())
+        let n = delete_prefix(params(), bucket.into(), String::new())
             .await
             .expect("delete prefix");
         println!("DELETED: {n}");
         assert_eq!(n, 2); // archive/hi.txt + the empty/ folder marker
-        s3_delete_bucket(params(), bucket.into()).await.expect("delete bucket");
+        delete_bucket(params(), bucket.into()).await.expect("delete bucket");
     }
 }

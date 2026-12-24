@@ -114,6 +114,8 @@ export function S3Panel({
   // True when ListBuckets was denied (bucket-scoped credentials) — the
   // sidebar then offers "Open…" to browse a bucket by its exact name.
   const [listDenied, setListDenied] = useState(false);
+  // "Protect buckets" of the saved profile (on by default).
+  const [protectedOn, setProtectedOn] = useState(!!prefill && prefill.protect_buckets !== false);
   const [bucket, setBucket] = useState<string | null>(null);
   const [prefix, setPrefix] = useState("");
   useEffect(() => {
@@ -206,6 +208,7 @@ export function S3Panel({
       setParams(p);
       setBuckets(list);
       setListDenied(denied);
+      void loadProtected(profile.id);
       setConnected(true);
       setAiLabel(label);
       onSession?.(label);
@@ -436,14 +439,36 @@ export function S3Panel({
     });
   }
 
-  function deleteBucket(name: string) {
+  /** Read "Protect buckets" afresh: it may have been changed while this pane
+   *  was open. The backend checks it too. */
+  async function loadProtected(profileId: string | null | undefined): Promise<boolean> {
+    if (!profileId) return false; // ad-hoc connection
+    const on = await api
+      .profilesLoad()
+      .then((s) => s.db.find((p) => p.id === profileId)?.protect_buckets !== false)
+      .catch(() => true);
+    setProtectedOn(on);
+    return on;
+  }
+
+  async function deleteBucket(name: string) {
     if (!params || transfer) return;
+    if (await loadProtected(params.profile_id)) {
+      setAsk({
+        title: "Bucket is protected",
+        label: `"${name}" can't be deleted. To allow it, edit this connection and turn off "Protect buckets".`,
+        run: () => {},
+      });
+      return;
+    }
     setAsk({
       title: "Delete bucket",
-      label: `Permanently delete bucket "${name}"? This cannot be undone.`,
+      label: `This permanently deletes bucket "${name}" and cannot be undone. Type its name to confirm.`,
+      initial: "",
       confirmText: "Delete",
       danger: true,
-      run: () => {
+      run: (typed) => {
+        if (typed.trim() !== name) return "Bucket name did not match — nothing deleted.";
         void (async () => {
           setBusy(true);
           setError("");
@@ -991,14 +1016,14 @@ export function S3Panel({
             <button
               className="icon"
               style={{ marginLeft: "auto" }}
-              title="Delete bucket"
+              title={protectedOn ? "Protected from deletion" : "Delete bucket"}
               disabled={busy || !!transfer}
               onClick={(ev) => {
                 ev.stopPropagation();
-                deleteBucket(b.name);
+                void deleteBucket(b.name);
               }}
             >
-              <Icon name="trash" size={12} />
+              <Icon name={protectedOn ? "lock" : "trash"} size={12} />
             </button>
           </div>
         ))}

@@ -155,6 +155,8 @@ export interface DbProfile {
   region?: string | null;
   /** S3 only: path-style addressing — keep on for MinIO/RustFS/IP endpoints. */
   path_style?: boolean | null;
+  /** S3 only: refuse to delete or empty whole buckets; null/undefined = on. */
+  protect_buckets?: boolean | null;
   /** S3 only: connect over HTTPS instead of plain HTTP. */
   tls?: boolean | null;
   /** Postgres: libpq sslmode; null/undefined = "prefer". */

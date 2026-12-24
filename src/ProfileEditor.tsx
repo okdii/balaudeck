@@ -120,6 +120,7 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
   const [region, setRegion] = useState(init?.region ?? "us-east-1");
   const [tls, setTls] = useState(init?.tls ?? false);
   const [pathStyle, setPathStyle] = useState(init?.path_style ?? true);
+  const [protectBuckets, setProtectBuckets] = useState(init?.protect_buckets ?? true);
   // Whether a secret key is already stored — the field shows masked dots for it
   // (the real value is never loaded). `secretEditing` flips true once the user
   // starts replacing it, so save knows to keep vs overwrite.
@@ -430,6 +431,7 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
             file: eng.fileBased ? file || null : null,
             region: isS3 ? region.trim() || "us-east-1" : null,
             path_style: isS3 ? pathStyle : null,
+            protect_buckets: isS3 ? protectBuckets : null,
             tls: isS3 ? tls : null,
             ssl_mode: tlsEngine && sslMode !== "prefer" ? sslMode : null,
             ssl_ca: tlsEngine && sslMode.startsWith("verify") && sslCa.trim() ? sslCa.trim() : null,
@@ -743,6 +745,17 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
                     autoCorrect="off"
                     spellCheck={false}
                   />
+                </label>
+                <label className="check-row">
+                  <input
+                    type="checkbox"
+                    checked={protectBuckets}
+                    onChange={(e) => setProtectBuckets(e.target.checked)}
+                  />
+                  <span>
+                    Protect buckets{" "}
+                    <small>— buckets can't be deleted or emptied while this is on</small>
+                  </span>
                 </label>
               </>
             )}
