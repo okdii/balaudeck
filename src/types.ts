@@ -150,7 +150,8 @@ export interface DbProfile {
   database: string | null;
   /** SQLite file path (engine === "sqlite"). */
   file?: string | null;
-  /** S3 only: signing region (default "us-east-1"). */
+  /** S3 only: signing region (default "us-east-1"). (Its default bucket, opened
+   *  on connect, is `database`.) */
   region?: string | null;
   /** S3 only: path-style addressing — keep on for MinIO/RustFS/IP endpoints. */
   path_style?: boolean | null;

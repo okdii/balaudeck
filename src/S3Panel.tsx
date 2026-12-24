@@ -209,12 +209,29 @@ export function S3Panel({
       setConnected(true);
       setAiLabel(label);
       onSession?.(label);
+      const def = profile.database?.trim();
+      if (def) await openDefault(p, def);
     } catch (e) {
       if (tunnelId) await api.tunnelStop(tunnelId).catch(() => {});
       setError(String(e));
       setConnected(false);
     } finally {
       setBusy(false);
+    }
+  }
+
+  /** Go straight to the profile's default bucket. If it can't be opened, the
+   *  bucket list stays up with the reason. */
+  async function openDefault(p: DbConnParams, name: string) {
+    setBucket(name);
+    setPrefix("");
+    const ok = await list(name, "", null, p);
+    if (viewRef.current.bucket !== name) return; // disconnected or moved on
+    if (ok) {
+      // Not listed (no ListBuckets permission, or another account's bucket).
+      setBuckets((cur) => (cur.some((b) => b.name === name) ? cur : [...cur, { name, created: null }]));
+    } else if (viewRef.current.prefix === "") {
+      setBucket(null);
     }
   }
 
@@ -291,9 +308,10 @@ export function S3Panel({
   const viewRef = useRef({ bucket, prefix });
   viewRef.current = { bucket, prefix };
 
-  /** List one page of `pfx` in bucket `b`; a token appends the next page. */
-  async function list(b: string, pfx: string, token: string | null) {
-    if (!params) return;
+  /** List one page of `pfx` in bucket `b`; a token appends the next page.
+   *  `p`: a connection too new to be in state yet. False only when it failed. */
+  async function list(b: string, pfx: string, token: string | null, p = params): Promise<boolean> {
+    if (!p) return true;
     // Replace-mode starts a new generation; an append joins the current one,
     // so any refresh that starts later invalidates an in-flight append.
     const gen = token === null ? ++listGen.current : listGen.current;
@@ -307,15 +325,18 @@ export function S3Panel({
     setError("");
     setStatus("");
     try {
-      const res = await api.s3ListObjects(params, b, pfx, token);
-      if (gen !== listGen.current) return; // stale — a newer list() superseded it
+      const res = await api.s3ListObjects(p, b, pfx, token);
+      if (gen !== listGen.current) return true; // stale — a newer list() superseded it
       setEntries((cur) => (token ? [...cur, ...res.entries] : res.entries));
       setNextToken(res.next_token);
     } catch (e) {
-      if (gen === listGen.current) setError(String(e));
+      if (gen !== listGen.current) return true;
+      setError(String(e));
+      return false;
     } finally {
       if (gen === listGen.current) setBusy(false);
     }
+    return true;
   }
 
   function openBucket(name: string) {

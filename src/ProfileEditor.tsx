@@ -99,7 +99,9 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
   const tags = cleanTags(tagsText);
 
   // DB-specific
-  const [database, setDatabase] = useState(init?.database ?? "");
+  const [database, setDatabase] = useState(init?.engine === "s3" ? "" : (init?.database ?? ""));
+  // S3 keeps its default bucket in the profile's `database` slot.
+  const [bucket, setBucket] = useState(init?.engine === "s3" ? (init.database ?? "") : "");
   const [file, setFile] = useState(init?.file ?? "");
   const [viaSsh, setViaSsh] = useState(init?.via_ssh_profile_id ?? "");
   const [password, setPassword] = useState("");
@@ -424,7 +426,7 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
             host,
             port: p,
             user,
-            database: isS3 ? null : database || null,
+            database: (isS3 ? bucket.trim() : database) || null,
             file: eng.fileBased ? file || null : null,
             region: isS3 ? region.trim() || "us-east-1" : null,
             path_style: isS3 ? pathStyle : null,
@@ -462,8 +464,19 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
         const v = /redis_version:([^\r\n]+)/.exec(info)?.[1];
         detail = v ? `Redis ${v}` : "server answered";
       } else if (isS3) {
-        const b = await api.s3ListBuckets(params);
-        detail = `${b.length} bucket${b.length === 1 ? "" : "s"} visible`;
+        const def = bucket.trim();
+        try {
+          const b = await api.s3ListBuckets(params);
+          detail = `${b.length} bucket${b.length === 1 ? "" : "s"} visible`;
+        } catch (e) {
+          // Keys limited to one bucket can't list them all; its own listing below tells.
+          if (!def || !/access ?denied/i.test(String(e))) throw e;
+          detail = "listing all buckets is not permitted";
+        }
+        if (def) {
+          await api.s3ListObjects(params, def, "", null);
+          detail += `, "${def}" opens`;
+        }
       } else {
         const dbs = await api.dbListDatabases(params);
         detail = eng.fileBased ? "file opened" : `${dbs.length} database${dbs.length === 1 ? "" : "s"} visible`;
@@ -718,6 +731,18 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
                     Path-style addressing{" "}
                     <small>— keep on for MinIO, RustFS and IP endpoints</small>
                   </span>
+                </label>
+                <label>
+                  Default bucket (optional)
+                  <input
+                    className="pv-endpoint"
+                    value={bucket}
+                    onChange={(e) => setBucket(e.target.value)}
+                    placeholder="opens when you connect"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                  />
                 </label>
               </>
             )}
