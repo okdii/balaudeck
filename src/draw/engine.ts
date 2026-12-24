@@ -44,10 +44,10 @@ import {
 } from "./scene";
 import { renderStatic } from "./render";
 import { themeElements, isDarkColor, mix, type FlowSpeed, type FlowStyle, type Fx, type Pattern, type Theme } from "./themes";
-import { fitLabel, isoInfo, isoNode, overflowingLabels, recolorIso, type IsoKind } from "./iso";
+import { isoOf, fitLabel, isoInfo, isoNode, overflowingLabels, recolorIso, type IsoKind } from "./iso";
 import { downSets } from "./sim";
 import { bindTargetAt, glueArrowsOf, glueLinear, newBinding } from "./binding";
-import { guideLines, guideSnap, guideTargets, movingBox, type Guide } from "./guides";
+import { edgeSnap, guideLines, guideSnap, guideTargets, movingBox, type Guide } from "./guides";
 import { simplify } from "./route";
 import { bowPoint } from "./binding";
 import { buildTemplate, type Template } from "./templates";
@@ -724,7 +724,19 @@ export class DrawEngine {
         const [x0, y0] = l.axis === "x" ? this.toScreen(l.at, l.from) : this.toScreen(l.from, l.at);
         const [x1, y1] = l.axis === "x" ? this.toScreen(l.at, l.to) : this.toScreen(l.to, l.at);
         const over = 12;
-        if (l.axis === "x") ctx.moveTo(Math.round(x0) + 0.5, y0 - over), ctx.lineTo(Math.round(x1) + 0.5, y1 + over);
+        if (l.gap) {
+          // A measure: a line with a small bar at each end.
+          const t = 5;
+          if (l.axis === "x") {
+            const x = Math.round(x0) + 0.5;
+            ctx.moveTo(x, y0), ctx.lineTo(x, y1);
+            for (const y of [y0 + 1, y1 - 1]) ctx.moveTo(x - t, y), ctx.lineTo(x + t, y);
+          } else {
+            const y = Math.round(y0) + 0.5;
+            ctx.moveTo(x0, y), ctx.lineTo(x1, y);
+            for (const x of [x0 + 1, x1 - 1]) ctx.moveTo(x, y - t), ctx.lineTo(x, y + t);
+          }
+        } else if (l.axis === "x") ctx.moveTo(Math.round(x0) + 0.5, y0 - over), ctx.lineTo(Math.round(x1) + 0.5, y1 + over);
         else ctx.moveTo(x0 - over, Math.round(y0) + 0.5), ctx.lineTo(x1 + over, Math.round(y1) + 0.5);
       }
       ctx.stroke();
@@ -1179,9 +1191,7 @@ export class DrawEngine {
         const lineUp = this.guidesOn && g.box && !(e.metaKey || e.ctrlKey) && Math.hypot(dx, dy) * this.vp.zoom > 3;
         const at = (): Bounds => [g.box![0] + dx, g.box![1] + dy, g.box![2] + dx, g.box![3] + dy];
         if (lineUp) {
-          const { scrollX, scrollY, zoom } = this.vp;
-          const [x0, y0, x1, y1] = [-scrollX, -scrollY, this.width / zoom - scrollX, this.height / zoom - scrollY];
-          g.targets = guideTargets(g.before, new Set(g.originals.keys()), [x0, y0, x1, y1]);
+          g.targets = guideTargets(g.before, new Set(g.originals.keys()), this.viewBox());
           if (!onGrid) {
             const tol = 6 / this.vp.zoom;
             const sx = e.shiftKey && !dx ? 0 : guideSnap(at(), g.targets, 0, tol),
@@ -1305,7 +1315,7 @@ export class DrawEngine {
         return this.invalidate();
       }
       case "resize":
-        this.resizeTo(g, p, e.shiftKey, e.altKey);
+        this.resizeTo(g, p, e.shiftKey, e.altKey, e.metaKey || e.ctrlKey);
         return this.changed(false);
       case "rotate": {
         let a = Math.atan2(p[1] - g.center[1], p[0] - g.center[0]);
@@ -1561,6 +1571,51 @@ export class DrawEngine {
     if (!hit) this.createTextAt(p);
   }
 
+  /**
+   * A right click: selects what is under the pointer (locked things too, so they
+   * can be unlocked) unless it already is, or nothing on empty canvas.
+   */
+  pickAt(clientX: number, clientY: number): Point {
+    this.resetPointers();
+    const p = this.toScene(clientX, clientY);
+    this.lastScene = p;
+    const hit = this.hitTest(p[0], p[1]) ?? this.hitTest(p[0], p[1], true);
+    if (!hit) this.clearSelection();
+    else if (!this.selected.has(hit.id)) {
+      this.selected = this.expandGroups([hit.id]);
+      this.changed(false);
+    }
+    return p;
+  }
+
+  /** The selection as things that move as one: groups (an icon with its label), or single objects. */
+  units(): DrawElement[][] {
+    const units = new Map<string, DrawElement[]>();
+    for (const e of this.selectedElements()) {
+      if (e.type === "text" && e.containerId) continue;
+      const k = e.groupIds[e.groupIds.length - 1] ?? e.id;
+      units.set(k, [...(units.get(k) ?? []), e]);
+    }
+    return [...units.values()];
+  }
+
+  /** What "Edit text" works on: one text, shape, line or icon label; null when there is not just one. */
+  private textTarget(): DrawElement | null {
+    const units = this.units();
+    if (units.length !== 1 || units[0].some((e) => e.locked)) return null;
+    const texts = units[0].filter((e) => e.type === "text");
+    if (texts.length === 1) return texts[0];
+    const can = units[0].filter((e) => e.type === "text" || e.type === "rectangle" || e.type === "diamond" || e.type === "ellipse" || isLinear(e));
+    return can.length === 1 ? can[0] : null;
+  }
+
+  canEditText = () => !!this.textTarget();
+
+  editText() {
+    const t = this.textTarget();
+    if (t) t.type === "text" ? this.startEditing(t.id) : this.editContainerText(t);
+  }
+
   /** Topmost shape whose interior contains the point (even when unfilled). */
   private containerAt(p: Point): DrawElement | null {
     for (let i = this.els.length - 1; i >= 0; i--) {
@@ -1612,9 +1667,28 @@ export class DrawEngine {
     return [from[0] + Math.cos(a) * d, from[1] + Math.sin(a) * d];
   }
 
-  private resizeTo(g: Extract<Gesture, { kind: "resize" }>, p: Point, shift: boolean, alt: boolean) {
+  /** The part of the scene on screen. */
+  private viewBox(): Bounds {
+    const { scrollX, scrollY, zoom } = this.vp;
+    return [-scrollX, -scrollY, this.width / zoom - scrollX, this.height / zoom - scrollY];
+  }
+
+  /** `free`: do not line up with other objects. */
+  private resizeTo(g: Extract<Gesture, { kind: "resize" }>, p: Point, shift: boolean, alt: boolean, free: boolean) {
     const upd = new Map<string, DrawElement>();
     const h = g.handle;
+    // What lines up: the object itself, or in a group everything but labels and arrows. Not when it is turned.
+    const main = g.single ? movingBox([g.single]) && (g.single.angle ? null : g.box) : movingBox([...g.originals.values()]);
+    const targets = this.guidesOn && main && !free ? guideTargets(g.before, new Set(g.originals.keys()), this.viewBox()) : null;
+    const tol = 6 / this.vp.zoom;
+    /** Where the dragged edge on an axis goes to line up; null = nothing near. */
+    const pull = (x0: number, y0: number, x1: number, y1: number, i: 0 | 1): number | null => {
+      const start = h.includes(i ? "n" : "w");
+      if (!targets || (!start && !h.includes(i ? "s" : "e"))) return null;
+      const lo = i ? y0 : x0,
+        hi = i ? y1 : x1;
+      return edgeSnap([Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)], targets, i, start ? lo > hi : hi > lo, tol);
+    };
     const [a, b, c, d] = g.box;
     if (g.single) {
       const o = g.originals.get(g.single.id)!;
@@ -1629,6 +1703,15 @@ export class DrawEngine {
       if (h.includes("n")) y0 = ly;
       if (h.includes("s")) y1 = ly;
       const keepAspect = shift || o.type === "text" || o.type === "image";
+      const push = (dx: number, dy: number) => {
+        h.includes("w") ? (x0 += dx) : (x1 += dx);
+        h.includes("n") ? (y0 += dy) : (y1 += dy);
+      };
+      if (!keepAspect || h.length === 1) {
+        const dx = pull(x0, y0, x1, y1, 0),
+          dy = pull(x0, y0, x1, y1, 1);
+        push(dx ?? 0, dy ?? 0);
+      }
       if (keepAspect && h.length === 2) {
         const ratio = (c - a) / Math.max(1e-6, d - b);
         const w = x1 - x0,
@@ -1640,6 +1723,12 @@ export class DrawEngine {
           const nw = Math.abs(hh) * ratio * Math.sign(w || 1);
           h.includes("w") ? (x0 = x1 - nw) : (x1 = x0 + nw);
         }
+        // Only one side can line up; the other follows to keep the shape.
+        const dx = pull(x0, y0, x1, y1, 0),
+          dy = pull(x0, y0, x1, y1, 1);
+        const slope = ((y1 - y0) / (x1 - x0 || 1)) * (h.includes("w") === h.includes("n") ? 1 : -1);
+        if (dx !== null && (dy === null || Math.abs(dx) <= Math.abs(dy))) push(dx, dx * slope);
+        else if (dy !== null && slope) push(dy / slope, dy);
       }
       if (alt) {
         const mx = (a + c) / 2,
@@ -1665,7 +1754,22 @@ export class DrawEngine {
       // Multi-selection: uniform scale from the opposite corner.
       const ax = h.includes("w") ? c : a;
       const ay = h.includes("n") ? d : b;
-      const s = Math.max(0.02, Math.max(Math.abs(p[0] - ax) / Math.max(1, c - a), Math.abs(p[1] - ay) / Math.max(1, d - b)));
+      let s = Math.max(0.02, Math.max(Math.abs(p[0] - ax) / Math.max(1, c - a), Math.abs(p[1] - ay) / Math.max(1, d - b)));
+      if (targets && main) {
+        const at = (v: number, i: 0 | 1) => (i ? ay + (v - ay) * s : ax + (v - ax) * s);
+        const now: [number, number, number, number] = [at(main[0], 0), at(main[1], 1), at(main[2], 0), at(main[3], 1)];
+        let best = Infinity,
+          to = s;
+        for (const i of [0, 1] as const) {
+          const d = pull(...now, i);
+          const from = i ? ay : ax,
+            edge = main[h.includes(i ? "n" : "w") ? i : i + 2];
+          if (d === null || Math.abs(d) >= best || Math.abs(edge - from) < 1) continue;
+          best = Math.abs(d);
+          to = (at(edge, i) + d - from) / (edge - from);
+        }
+        s = Math.max(0.02, to);
+      }
       for (const [id, o] of g.originals) {
         const [ox0, oy0, ox1, oy1] = elementBox(o);
         const nb: Bounds = [ax + (ox0 - ax) * s, ay + (oy0 - ay) * s, ax + (ox1 - ax) * s, ay + (oy1 - ay) * s];
@@ -1676,6 +1780,18 @@ export class DrawEngine {
     this.replace(upd);
     // Labels follow their resized containers live.
     this.relayoutLabels(new Set(upd.keys()), false);
+    const done = targets && movingBox(g.single ? [this.get(g.single.id)!] : [...upd.keys()].map((id) => this.get(id)!));
+    if (!done) this.guides = [];
+    else {
+      // Which edges moved (past the other side they trade places; with Alt both move).
+      const side = (i: 0 | 1, start: string, end: string) => {
+        if (!h.includes(start) && !h.includes(end)) return null;
+        if (alt && g.single) return undefined;
+        const past = g.single && (h.includes(start) ? p[i] > g.box[i + 2] : p[i] < g.box[i]);
+        return h.includes(start) !== !!past ? "lo" : "hi";
+      };
+      this.guides = guideLines(done, targets!, { x: side(0, "w", "e"), y: side(1, "n", "s") });
+    }
   }
 
   /** Map an element from box `from` onto box `to` (unrotated frame). */
@@ -1792,7 +1908,7 @@ export class DrawEngine {
 
   // ------------------------------------------------------------ text
 
-  private createTextAt(p: Point) {
+  createTextAt(p: Point) {
     const style = this.hooks.getStyle();
     const lh = style.fontSize * 1.25;
     const el = newText(p[0], p[1] - lh / 2, "", style);
@@ -2045,15 +2161,10 @@ export class DrawEngine {
   align(how: "left" | "hcenter" | "right" | "top" | "vcenter" | "bottom") {
     const sel = this.selectedElements().filter((e) => !(e.type === "text" && e.containerId));
     if (sel.length < 2) return;
-    // Align groups as units.
-    const units = new Map<string, DrawElement[]>();
-    for (const e of sel) {
-      const k = e.groupIds[e.groupIds.length - 1] ?? e.id;
-      units.set(k, [...(units.get(k) ?? []), e]);
-    }
+    const units = this.units();
     const all = commonBounds(sel)!;
     const upd = new Map<string, DrawElement>();
-    for (const members of units.values()) {
+    for (const members of units) {
       const b = commonBounds(members)!;
       let dx = 0,
         dy = 0;
@@ -2075,9 +2186,9 @@ export class DrawEngine {
   }
 
   distribute(axis: "x" | "y") {
-    const sel = this.selectedElements().filter((e) => !(e.type === "text" && e.containerId));
-    if (sel.length < 3) return;
-    const items = sel.map((e) => ({ e, b: elementBounds(e) }));
+    // Groups as units; an icon is measured without its label, like the guides do.
+    const items = this.units().map((u) => ({ ids: u.map((e) => e.id), b: movingBox(u) ?? commonBounds(u)! }));
+    if (items.length < 3) return;
     const i0 = axis === "x" ? 0 : 1,
       i1 = axis === "x" ? 2 : 3;
     items.sort((a, b) => a.b[i0] - b.b[i0]);
@@ -2088,7 +2199,7 @@ export class DrawEngine {
     const upd = new Map<string, DrawElement>();
     for (const it of items) {
       const d = pos - it.b[i0];
-      for (const id of this.withDependents([it.e.id])) {
+      for (const id of this.withDependents(it.ids)) {
         const e = this.get(id)!;
         upd.set(id, mutate(e, axis === "x" ? { x: e.x + d } : { y: e.y + d }));
       }
@@ -2296,7 +2407,7 @@ export class DrawEngine {
     this.invalidate();
   }
 
-  /** Drop an isometric icon (with its label pill) at the middle of the view. */
+  /** Drop an isometric icon (with its label pill) at the middle of the view, or with the icon centred on `at`. */
   insertIso(kind: IsoKind, label?: string, at?: Point): string {
     const cx = at ? at[0] : this.width / 2 / this.vp.zoom - this.vp.scrollX;
     const cy = at ? at[1] + 60 : this.height / 2 / this.vp.zoom - this.vp.scrollY;
@@ -2304,6 +2415,8 @@ export class DrawEngine {
     this.files = { ...this.files, ...files };
     // Step aside from anything already sitting there.
     let dx = 0;
+    const icon = at && elements.find(isoOf);
+    const dy = icon ? at[1] - icon.y - icon.height / 2 : 0;
     const live = this.els.filter((e) => !e.isDeleted);
     const box = () => commonBounds(elements.map((e) => ({ ...e, x: e.x + dx })))!;
     for (let i = 0; i < (at ? 0 : 500); i++) {
@@ -2312,7 +2425,7 @@ export class DrawEngine {
       if (!hit.length) break;
       dx += Math.max(...hit.map((e) => elementBounds(e)[2])) + 40 - b[0];
     }
-    const moved = elements.map((e) => ({ ...e, x: e.x + dx }));
+    const moved = elements.map((e) => ({ ...e, x: e.x + dx, y: e.y + dy }));
     this.commit([...this.els, ...moved], moved.map((e) => e.id));
     return moved[0].id;
   }

@@ -18,6 +18,7 @@ import { AI_SYSTEM, describeSelection, graphToElements, parseGraph , AI_LAYOUTS,
 import { ISO_GROUPS, ISO_KINDS, isoFile, isoMatches, isoOf, type IsoKind } from "./iso";
 import { TEMPLATES, templateMatches, templateThumb } from "./templates";
 import { appName, isVip, isWorker, k8sOf, rolloutLeft, runsJobs } from "./k8s";
+import { ContextMenu, type CtxItem } from "./ContextMenu";
 import { FilmPanel } from "./FilmPanel";
 import { SimDock } from "./WalkPanel";
 import { StepsBar, focusSets } from "./StepsPanel";
@@ -51,6 +52,8 @@ const TOOLS: { tool: Tool; icon: string; label: string; key: string; num?: strin
   { tool: "frame", icon: "frame", label: "Frame", key: "f" },
   { tool: "laser", icon: "laser", label: "Laser pointer", key: "k" },
 ];
+
+const MAC = /Mac/.test(navigator.platform);
 
 const ISO_COLORS = ["#3ec7a9", "#4c6ef5", "#6c8cff", "#f6c343", "#f0604d", "#f783ac", "#9775fa", "#ff922b", "#adb5bd"];
 
@@ -124,6 +127,10 @@ export default function DrawPane({ drawing, onSave }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [cursor, setCursor] = useState("");
   const [menu, setMenu] = useState(false);
+  /** Right-click menu: where it opens in the pane, and the point of the drawing under it. */
+  const [ctx, setCtx] = useState<{ x: number; y: number; at: [number, number] } | null>(null);
+  /** Where a paste or an icon chosen from that menu goes. */
+  const dropAt = useRef<[number, number] | null>(null);
   const [zen, setZen] = useState(false);
   const [viewMode, setViewMode] = useState(false);
   const [dark, setDark] = useState<boolean>(() => {
@@ -168,11 +175,14 @@ export default function DrawPane({ drawing, onSave }: Props) {
   const tplFound = isoOpen ? TEMPLATES.filter((t) => templateMatches(t, isoQuery)) : [];
   const k8sFound = "kubernetes cluster k8s template pods nodes control plane".includes(isoQuery.trim().toLowerCase());
   const insertIso = useCallback((kind: IsoKind) => {
-    engineRef.current?.insertIso(kind);
+    engineRef.current?.insertIso(kind, undefined, dropAt.current ?? undefined);
     setIsoOpen(false);
     setTool("selection");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  useEffect(() => {
+    if (!isoOpen) dropAt.current = null;
+  }, [isoOpen]);
   // A dark canvas colour is shown as is: the dark-mode invert would make it light.
   const bgDark = isDarkColor(engineRef.current?.app.viewBackgroundColor);
   const darkFx = dark && !bgDark;
@@ -441,10 +451,25 @@ export default function DrawPane({ drawing, onSave }: Props) {
 
   const textRef = useRef<HTMLTextAreaElement>(null);
   const lastTap = useRef<{ t: number; x: number; y: number } | null>(null);
+  /** The last press came from a mouse (a long press on a touch screen also sends a contextmenu event). */
+  const mouseDown = useRef(false);
+  const onContextMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const eng = engineRef.current;
+    if (!eng || !mouseDown.current) return;
+    if (eng.isDrawingMulti()) return eng.finishMulti();
+    if (editingId) eng.finishEditing();
+    const at = eng.pickAt(e.clientX, e.clientY);
+    const r = wrapRef.current!.getBoundingClientRect();
+    setCtx({ x: e.clientX - r.left, y: e.clientY - r.top, at });
+  };
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.target !== overlayRef.current) return;
     setMenu(false);
     focus();
+    mouseDown.current = e.pointerType === "mouse";
+    // Right click, and Ctrl+click on a Mac, open the menu (onContextMenu).
+    if (mouseDown.current && (e.button === 2 || (e.button === 0 && e.ctrlKey && MAC))) return;
     (e.target as Element).setPointerCapture?.(e.pointerId);
     if (editingId) {
       engineRef.current?.finishEditing();
@@ -504,6 +529,10 @@ export default function DrawPane({ drawing, onSave }: Props) {
       e.preventDefault();
       e.stopPropagation();
     };
+    if (ctx) {
+      setCtx(null);
+      if (k === "escape") return stop();
+    }
     if (k === " ") {
       eng.spaceDown = true;
       setCursor("grab");
@@ -635,6 +664,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
   const pointerInside = useRef(false);
   const pastePoint = (): [number, number] => {
     const eng = engineRef.current!;
+    if (dropAt.current) return dropAt.current;
     if (pointerInside.current) return eng.lastScene;
     const r = staticRef.current!.getBoundingClientRect();
     return eng.toScene(r.left + r.width / 2, r.top + r.height / 2);
@@ -784,6 +814,116 @@ export default function DrawPane({ drawing, onSave }: Props) {
     Promise.resolve(fn()).catch((e) => setNotice(String(e)));
   };
 
+  const savePng = () => exportPng(docNow(), drawing.name, { background: true, dark: darkFx, scale: 2, elements: exportTarget() });
+  const saveSvg = () => exportSvgFile(docNow(), drawing.name, { background: true, dark: darkFx, scale: 1, elements: exportTarget() });
+
+  const ctxItems = (at: [number, number]): CtxItem[] => {
+    const eng = engineRef.current!;
+    const units = eng.units();
+    const paste: CtxItem = {
+      label: "Paste",
+      kbd: "⌘V",
+      run: () => {
+        dropAt.current = at;
+        run(() => pasteFromSystem().finally(() => (dropAt.current = null)));
+      },
+    };
+    const exports: CtxItem[] = [
+      { label: `Export PNG${units.length ? " (selection)" : ""}…`, run: () => run(savePng) },
+      { label: `Export SVG${units.length ? " (selection)" : ""}…`, run: () => run(saveSvg) },
+    ];
+    const copy: CtxItem = { label: "Copy", kbd: "⌘C", run: () => void copyToSystem(false) };
+    if (units.length) {
+      if (viewMode) return [copy, "sep", ...exports];
+      const els = units.flat();
+      if (els.every((e) => e.locked)) return [copy, "sep", { label: "Unlock", kbd: "⇧⌘L", run: () => eng.toggleLock() }];
+      const icon = els.some((e) => isoOf(e));
+      return [
+        ...(eng.canEditText() ? [{ label: icon ? "Edit label" : "Edit text", kbd: icon ? undefined : "↵", run: () => eng.editText() }, "sep" as const] : []),
+        { label: "Cut", kbd: "⌘X", run: () => void copyToSystem(true) },
+        copy,
+        paste,
+        { label: "Duplicate", kbd: "⌘D", run: () => eng.duplicateSelected() },
+        "sep",
+        { label: "Bring to front", kbd: "⌥⌘]", run: () => eng.layer("front") },
+        { label: "Bring forward", kbd: "⌘]", run: () => eng.layer("forward") },
+        { label: "Send backward", kbd: "⌘[", run: () => eng.layer("backward") },
+        { label: "Send to back", kbd: "⌥⌘[", run: () => eng.layer("back") },
+        "sep",
+        ...(units.length > 1
+          ? [
+              {
+                row: "Align",
+                chips: [
+                  { label: "⇤", title: "Align left", run: () => eng.align("left") },
+                  { label: "↔", title: "Centre horizontally", run: () => eng.align("hcenter") },
+                  { label: "⇥", title: "Align right", run: () => eng.align("right") },
+                ],
+              },
+              {
+                row: "",
+                chips: [
+                  { label: "⤒", title: "Align top", run: () => eng.align("top") },
+                  { label: "↕", title: "Centre vertically", run: () => eng.align("vcenter") },
+                  { label: "⤓", title: "Align bottom", run: () => eng.align("bottom") },
+                ],
+              },
+            ]
+          : []),
+        ...(units.length > 2
+          ? [
+              { label: "Space evenly across", run: () => eng.distribute("x") },
+              { label: "Space evenly down", run: () => eng.distribute("y") },
+            ]
+          : []),
+        ...(units.length > 1 ? [{ label: "Group", kbd: "⌘G", run: () => eng.group() }] : []),
+        // An icon and its label are one group already: only offer to take apart what was grouped by hand.
+        ...(els.some((e) => e.groupIds.length > (icon ? 1 : 0)) ? [{ label: "Ungroup", kbd: "⇧⌘G", run: () => eng.ungroup() }] : []),
+        ...(icon
+          ? []
+          : [
+              { label: "Flip horizontal", kbd: "⇧H", run: () => eng.flip("h") },
+              { label: "Flip vertical", kbd: "⇧V", run: () => eng.flip("v") },
+            ]),
+        { label: "Lock", kbd: "⇧⌘L", run: () => eng.toggleLock() },
+        "sep",
+        ...exports,
+        "sep",
+        { label: "Delete", kbd: "⌫", danger: true, run: () => eng.deleteSelected() },
+      ];
+    }
+    const empty = !eng.els.some((e) => !e.isDeleted);
+    const picker = (tab: "icons" | "templates") => () => {
+      setIsoTab(tab);
+      setIsoOpen(true);
+      dropAt.current = at;
+    };
+    return [
+      ...(viewMode
+        ? []
+        : ([
+            paste,
+            { label: "Select all", kbd: "⌘A", disabled: empty, run: () => eng.selectAll() },
+            "sep",
+            { label: "Add icon here…", run: picker("icons") },
+            { label: "Add text here", run: () => eng.createTextAt(at) },
+            { label: "Templates…", run: picker("templates") },
+            "sep",
+            { label: "Undo", kbd: "⌘Z", disabled: !eng.canUndo(), run: () => eng.undo() },
+            { label: "Redo", kbd: "⇧⌘Z", disabled: !eng.canRedo(), run: () => eng.redo() },
+            "sep",
+            { label: "Snap to grid", kbd: "⌘'", on: !!eng.app.gridModeEnabled, run: () => eng.setGrid(!eng.app.gridModeEnabled) },
+            { label: "Alignment guides", on: eng.guidesOn, run: () => eng.setGuides(!eng.guidesOn) },
+            "sep",
+          ] as CtxItem[])),
+      { label: "Zoom to fit", kbd: "⇧1", disabled: empty, run: () => eng.zoomToFit(4) },
+      { label: "Zoom to 100%", kbd: "⌘0", run: () => eng.zoomAt(1) },
+      { label: "View mode", kbd: "⌥R", on: viewMode, run: () => setViewMode((v) => !v) },
+      "sep",
+      ...exports,
+    ];
+  };
+
   const openFile = () =>
     run(async () => {
       const f = await pickFile(SCENE_ACCEPT);
@@ -911,8 +1051,9 @@ export default function DrawPane({ drawing, onSave }: Props) {
         onDoubleClick={(e) => engineRef.current?.doubleClick(e.nativeEvent)}
         // Keep focus where we put it (the pane, or the text editor just opened).
         onMouseDown={(e) => e.preventDefault()}
-        onContextMenu={(e) => e.preventDefault()}
+        onContextMenu={onContextMenu}
       />
+      {ctx && <ContextMenu x={ctx.x} y={ctx.y} items={ctxItems(ctx.at)} onClose={() => setCtx(null)} />}
 
       {editor && (
         <textarea
@@ -964,10 +1105,10 @@ export default function DrawPane({ drawing, onSave }: Props) {
             <button onClick={openFile}>Open…</button>
             <button onClick={() => run(() => saveSceneFile(docNow(), drawing.name, "balaudeck"))}>Save as .balaudeck…</button>
             <button onClick={() => run(() => saveSceneFile(docNow(), drawing.name, "excalidraw"))}>Save as .excalidraw…</button>
-            <button onClick={() => run(() => exportPng(docNow(), drawing.name, { background: true, dark: darkFx, scale: 2, elements: exportTarget() }))}>
+            <button onClick={() => run(savePng)}>
               Export PNG{selected.length ? " (selection)" : ""}…
             </button>
-            <button onClick={() => run(() => exportSvgFile(docNow(), drawing.name, { background: true, dark: darkFx, scale: 1, elements: exportTarget() }))}>
+            <button onClick={() => run(saveSvg)}>
               Export SVG{selected.length ? " (selection)" : ""}…
             </button>
             <button onClick={() => (setMenu(false), setFilmOpen(true))}>Export video or GIF{selected.length ? " (selection)" : ""}…</button>
@@ -995,7 +1136,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
             <button onClick={() => run(() => engineRef.current?.setGrid(!engineRef.current.app.gridModeEnabled))}>
               {eng?.app.gridModeEnabled ? "✓ " : ""}Snap to grid <kbd>⌘'</kbd>
             </button>
-            <button title="Show lines and snap when objects line up. Hold ⌘ or Ctrl to move freely." onClick={() => run(() => engineRef.current?.setGuides(!engineRef.current.guidesOn))}>
+            <button title="Show lines and snap when objects line up or are evenly spaced, while you move or resize them. Hold ⌘ or Ctrl to go freely." onClick={() => run(() => engineRef.current?.setGuides(!engineRef.current.guidesOn))}>
               {eng?.guidesOn !== false ? "✓ " : ""}Alignment guides
             </button>
             <button onClick={() => (setMenu(false), setThemeOpen(true))}>Theme…</button>

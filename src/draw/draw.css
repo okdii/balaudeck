@@ -144,6 +144,27 @@
   font-size: 11px;
   color: var(--d-muted);
 }
+.draw-menu > button:disabled {
+  opacity: 0.4;
+  cursor: default;
+  background: transparent;
+}
+.draw-ctx {
+  margin: 0;
+  z-index: 30;
+  max-height: calc(100% - 16px);
+  overflow-y: auto;
+}
+.draw-ctx > * {
+  flex: none;
+}
+.draw-ctx > button {
+  padding: 5px 8px;
+  flex: none;
+}
+.draw-ctx .draw-menu-row {
+  padding: 3px 8px;
+}
 .draw-menu-sep {
   height: 1px;
   background: var(--d-border);
