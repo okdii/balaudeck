@@ -18,6 +18,11 @@ export interface TransferItem {
   total: number | null;
   state: TransferState;
   error: string | null;
+  /** What the job is doing right now ("Listing files…", "12 of 340 files"). */
+  note?: string | null;
+  /** Bytes that came over the wire in this run (`done` also counts what a
+   *  resumed transfer already had on disk). */
+  moved?: number;
 }
 
 /** Finished items retained beyond this are dropped oldest-first, so the list
@@ -26,6 +31,13 @@ const MAX_FINISHED = 20;
 
 /** `seq` orders the snapshot: assigned once at first sight of an id. */
 type Rec = TransferItem & { seq: number };
+
+/** Recent [time, moved] samples per running job, for the speed shown. */
+const samples = new Map<string, [number, number][]>();
+const SPEED_WINDOW = 5000;
+
+/** Jobs that can go on after a failure or a cancel, and how. */
+const resumable = new Map<string, { resume: () => void; discard: () => void }>();
 
 const items = new Map<string, Rec>();
 let seq = 0;
@@ -56,11 +68,41 @@ export function subscribeTransfers(fn: () => void): () => void {
   };
 }
 
+/** Bytes per second over the last few seconds, or null when too early to say. */
+export function transferSpeed(id: string): number | null {
+  const s = samples.get(id);
+  if (!s || s.length < 2) return null;
+  const ms = Date.now() - s[0][0];
+  return ms < 800 ? null : ((s[s.length - 1][1] - s[0][1]) / ms) * 1000;
+}
+
+/** Offer Resume on this job's row if it stops early. `resume` runs the same
+ *  job id again; `discard` cleans up when the row is dismissed instead. */
+export function setResumable(id: string, resume: () => void, discard: () => void): void {
+  resumable.set(id, { resume, discard });
+}
+
+export function canResume(t: TransferItem): boolean {
+  return (t.state === "error" || t.state === "cancelled") && resumable.has(t.id);
+}
+
+export function resumeTransfer(id: string): void {
+  const t = items.get(id);
+  const r = resumable.get(id);
+  if (!t || !r || !canResume(t)) return;
+  // Running at once, so a second click can't start it twice.
+  items.set(id, { ...t, state: "running", error: null, note: null });
+  notify();
+  r.resume();
+}
+
 /** Drop one finished item (the ✕ on a done/error/cancelled row). Running
  *  items stay — they are cancelled through the backend, not dismissed. */
 export function dismissTransfer(id: string): void {
   const t = items.get(id);
   if (t && t.state !== "running") {
+    if (canResume(t)) resumable.get(id)?.discard();
+    resumable.delete(id);
     items.delete(id);
     notify();
   }
@@ -83,7 +125,10 @@ function trim() {
   const finished = [...items.values()].filter((t) => t.state !== "running");
   if (finished.length <= MAX_FINISHED) return;
   finished.sort((a, b) => a.seq - b.seq);
-  for (const t of finished.slice(0, finished.length - MAX_FINISHED)) items.delete(t.id);
+  for (const t of finished.slice(0, finished.length - MAX_FINISHED)) {
+    items.delete(t.id);
+    resumable.delete(t.id);
+  }
 }
 
 // One app-wide listener, started at module load (first import wins; the
@@ -94,7 +139,16 @@ if (typeof window !== "undefined") {
     const p = ev.payload;
     const prev = items.get(p.id);
     items.set(p.id, { ...p, seq: prev ? prev.seq : ++seq });
-    if (p.state !== "running") trim();
+    if (p.state === "running") {
+      const now = Date.now();
+      const s = (samples.get(p.id) ?? []).filter(([at]) => now - at < SPEED_WINDOW);
+      s.push([now, p.moved ?? p.done]);
+      samples.set(p.id, s);
+    } else {
+      samples.delete(p.id);
+      if (p.state === "done") resumable.delete(p.id);
+      trim();
+    }
     notify();
   });
 }

@@ -5,8 +5,9 @@
 //! RustFS/IP endpoints work without wildcard DNS).
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -421,10 +422,231 @@ async fn abort_multipart(c: &Client, bucket: &str, key: &str, upload_id: &str) {
         .await;
 }
 
-/// Download an object to a local file, streamed chunk by chunk. With a
-/// `job_id`, HEADs first so the progress total is known up front, streams
-/// `transfer://progress` events, and honors transfer_cancel (removing the
-/// partial local file — cancel is not an error).
+/// Partial files a stopped download left behind, by job id, so dismissing its
+/// row can delete them (`s3_discard_partial`).
+static PARTS: Lazy<Mutex<HashMap<String, PathBuf>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// Destinations written in place (no `.part` file possible) that hold a
+/// partial download, with the tag of the object version it came from.
+static DIRECT: Lazy<Mutex<HashMap<PathBuf, String>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// Destinations being written right now: two downloads appending to the same
+/// partial file would corrupt it.
+static BUSY: Lazy<Mutex<HashSet<PathBuf>>> = Lazy::new(|| Mutex::new(HashSet::new()));
+
+struct BusyGuard(PathBuf);
+impl BusyGuard {
+    fn take(p: &Path) -> Result<Self, String> {
+        if BUSY.lock().unwrap().insert(p.to_path_buf()) {
+            Ok(Self(p.to_path_buf()))
+        } else {
+            Err(format!("{} is already being downloaded", p.display()))
+        }
+    }
+}
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        BUSY.lock().unwrap().remove(&self.0);
+    }
+}
+
+/// How often a dropped connection is retried without any new byte arriving.
+const MAX_RETRIES: u32 = 4;
+
+enum GetError {
+    /// The connection dropped; the bytes so far are good.
+    Dropped(String),
+    Fatal(String),
+}
+
+/// Open the partial file for `dest`: `<name>.<tag>.part` beside it, so an
+/// unfinished download never looks like the real file and is found again after
+/// a restart. `tag` names the object version, so a changed object never
+/// continues an old partial. Where a sibling can't be created (the sandboxed
+/// Mac build may only write the exact path picked in the save panel) the
+/// destination itself is written. Returns the path, the file and its length.
+async fn open_part(dest: &Path, tag: &str) -> Result<(PathBuf, tokio::fs::File, u64), String> {
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.append(true).create(true);
+    let mut name = dest.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{tag}.part"));
+    let part = dest.with_file_name(name);
+    let (path, file) = match opts.open(&part).await {
+        Ok(f) => (part, f),
+        Err(_) => {
+            let f = opts
+                .open(dest)
+                .await
+                .map_err(|e| format!("create {} failed: {e}", dest.display()))?;
+            let ours = DIRECT.lock().unwrap().insert(dest.to_path_buf(), tag.to_string());
+            if ours.as_deref() != Some(tag) {
+                f.set_len(0).await.map_err(|e| format!("write failed: {e}"))?;
+            }
+            (dest.to_path_buf(), f)
+        }
+    };
+    let len = file.metadata().await.map_err(|e| format!("write failed: {e}"))?.len();
+    Ok((path, file, len))
+}
+
+/// One GET from `*off` to the end, appended to `file`. Ok(false) = cancelled.
+async fn get_from(
+    c: &Client,
+    bucket: &str,
+    key: &str,
+    etag: Option<&str>,
+    file: &mut tokio::fs::File,
+    off: &mut u64,
+    prog: &mut transfers::Progress<'_>,
+) -> Result<bool, GetError> {
+    use aws_sdk_s3::error::SdkError;
+    let mut req = c.get_object().bucket(bucket).key(key);
+    if *off > 0 {
+        // If-Match: never glue two versions of an object together.
+        req = req.range(format!("bytes={off}-")).set_if_match(etag.map(String::from));
+    }
+    let mut out = req.send().await.map_err(|e| {
+        let msg = format!("download failed: {}", DisplayErrorContext(&e));
+        match &e {
+            SdkError::ServiceError(s) if s.raw().status().as_u16() == 412 => {
+                GetError::Fatal("the object changed on the server while it was downloading".into())
+            }
+            SdkError::ServiceError(s) if s.raw().status().as_u16() >= 500 => GetError::Dropped(msg),
+            SdkError::DispatchFailure(_) | SdkError::TimeoutError(_) | SdkError::ResponseError(_) => {
+                GetError::Dropped(msg)
+            }
+            _ => GetError::Fatal(msg),
+        }
+    })?;
+    // A server that ignores Range sends the whole object again.
+    if *off > 0 && !out.content_range().is_some_and(|r| r.starts_with(&format!("bytes {off}-"))) {
+        file.set_len(0).await.map_err(|e| GetError::Fatal(format!("write failed: {e}")))?;
+        prog.undo(*off);
+        *off = 0;
+    }
+    loop {
+        if prog.cancelled() {
+            return Ok(false);
+        }
+        // Wake up now and then so Cancel also works while nothing arrives.
+        let next = match tokio::time::timeout(Duration::from_millis(500), out.body.try_next()).await {
+            Err(_) => continue,
+            Ok(n) => n.map_err(|e| {
+                GetError::Dropped(format!("download failed: connection lost: {}", DisplayErrorContext(&e)))
+            })?,
+        };
+        let Some(chunk) = next else { return Ok(true) };
+        file.write_all(&chunk).await.map_err(|e| GetError::Fatal(format!("write failed: {e}")))?;
+        *off += chunk.len() as u64;
+        prog.add(chunk.len() as u64);
+    }
+}
+
+/// Download one object to `dest`, continuing a partial file left by an earlier
+/// attempt and retrying dropped connections from where they stopped. The
+/// partial is kept on error and on cancel (Ok(false)) so it can be resumed.
+async fn fetch_object(
+    c: &Client,
+    bucket: &str,
+    key: &str,
+    etag: Option<&str>,
+    size: Option<u64>,
+    dest: &Path,
+    prog: &mut transfers::Progress<'_>,
+) -> Result<bool, String> {
+    let _busy = BusyGuard::take(dest)?;
+    let mut h = DefaultHasher::new();
+    (etag, size).hash(&mut h);
+    let tag = format!("{:08x}", h.finish() as u32);
+    let (part, mut file, mut off) = open_part(dest, &tag).await?;
+    if off > 0 && (etag.is_none() || size.is_none_or(|s| off > s)) {
+        file.set_len(0).await.map_err(|e| format!("write failed: {e}"))?;
+        off = 0;
+    }
+    prog.already(off);
+    if let Some(j) = prog.job() {
+        PARTS.lock().unwrap().insert(j.to_string(), part.clone());
+    }
+    let mut tries = 0;
+    let res = loop {
+        if off > 0 && size == Some(off) {
+            break Ok(true);
+        }
+        let before = off;
+        let err = match get_from(c, bucket, key, etag, &mut file, &mut off, prog).await {
+            Ok(true) if size.is_some_and(|s| s != off) => {
+                format!("download failed: got {off} of {} bytes", size.unwrap_or(0))
+            }
+            Ok(done) => break Ok(done),
+            Err(GetError::Fatal(e)) => break Err(e),
+            Err(GetError::Dropped(e)) => e,
+        };
+        if off > before {
+            tries = 0;
+        }
+        tries += 1;
+        if tries > MAX_RETRIES || etag.is_none() || size.is_some_and(|s| off > s) {
+            break Err(err);
+        }
+        prog.note(Some("Connection lost, retrying…".into()));
+        for _ in 0..(1u32 << (tries - 1)) * 2 {
+            if prog.cancelled() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        prog.note(None);
+        if prog.cancelled() {
+            break Ok(false);
+        }
+    };
+    let flushed = file.flush().await.map_err(|e| format!("write failed: {e}"));
+    drop(file);
+    let res = res.and_then(|ok| flushed.map(|_| ok));
+    let direct = part == dest;
+    if matches!(res, Ok(true)) {
+        if direct {
+            DIRECT.lock().unwrap().remove(dest);
+        } else {
+            tokio::fs::rename(&part, dest)
+                .await
+                .map_err(|e| format!("create {} failed: {e}", dest.display()))?;
+        }
+    } else if off == 0 {
+        // Nothing worth resuming.
+        let _ = tokio::fs::remove_file(&part).await;
+        DIRECT.lock().unwrap().remove(dest);
+    } else {
+        return res;
+    }
+    if let Some(j) = prog.job() {
+        PARTS.lock().unwrap().remove(j);
+    }
+    res
+}
+
+/// Delete the partial file a failed or cancelled download kept for Resume.
+#[tauri::command]
+pub async fn s3_discard_partial(job_id: String) -> Result<(), String> {
+    let part = PARTS.lock().unwrap().remove(&job_id);
+    if let Some(p) = part {
+        // Not while another download is writing the same file.
+        let busy = BUSY.lock().unwrap().iter().any(|d| {
+            p.parent() == d.parent()
+                && p.to_string_lossy().starts_with(d.to_string_lossy().as_ref())
+        });
+        if !busy {
+            DIRECT.lock().unwrap().remove(&p);
+            let _ = tokio::fs::remove_file(&p).await;
+        }
+    }
+    Ok(())
+}
+
+/// Download an object to a local file. With a `job_id`, streams
+/// `transfer://progress` events and honors transfer_cancel. A failed or
+/// cancelled download keeps its partial file, and calling this again with the
+/// same path continues it. Returns false when cancelled.
 #[tauri::command]
 pub async fn s3_download(
     app: AppHandle,
@@ -433,74 +655,26 @@ pub async fn s3_download(
     key: String,
     local_path: String,
     job_id: Option<String>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let c = client(&params);
-    let job = job_id.as_deref();
     let name = key.rsplit('/').next().unwrap_or(&key).to_string();
-    let mut done: u64 = 0;
-    let mut total: Option<u64> = None;
-    // Ok(true) = downloaded, Ok(false) = cancelled mid-stream.
-    let res: Result<bool, String> = async {
-        if job.is_some() {
-            total = c
-                .head_object()
-                .bucket(&bucket)
-                .key(&key)
-                .send()
-                .await
-                .map_err(|e| format!("download failed: {}", DisplayErrorContext(&e)))?
-                .content_length()
-                .map(|n| n.max(0) as u64);
-        }
-        if let Some(job) = job {
-            transfers::register(job);
-            transfers::emit_progress(&app, job, &name, 0, total, "running", None);
-        }
-        let mut out = c
-            .get_object()
+    let mut prog = transfers::Progress::new(&app, job_id.as_deref(), &name);
+    prog.start();
+    let res = async {
+        let head = c
+            .head_object()
             .bucket(&bucket)
             .key(&key)
             .send()
             .await
             .map_err(|e| format!("download failed: {}", DisplayErrorContext(&e)))?;
-        let mut file = tokio::fs::File::create(&local_path)
-            .await
-            .map_err(|e| format!("create {local_path} failed: {e}"))?;
-        let mut last_emit: u64 = 0;
-        while let Some(chunk) = out
-            .body
-            .try_next()
-            .await
-            .map_err(|e| format!("download read failed: {e}"))?
-        {
-            if job.is_some_and(transfers::is_cancelled) {
-                // Drop the handle before removing the partial file (Windows
-                // won't delete an open file).
-                drop(file);
-                let _ = tokio::fs::remove_file(&local_path).await;
-                return Ok(false);
-            }
-            file.write_all(&chunk).await.map_err(|e| format!("write failed: {e}"))?;
-            done += chunk.len() as u64;
-            if let Some(job) = job {
-                if done - last_emit >= transfers::PROGRESS_STEP {
-                    last_emit = done;
-                    transfers::emit_progress(&app, job, &name, done, total, "running", None);
-                }
-            }
-        }
-        file.flush().await.map_err(|e| format!("write failed: {e}"))?;
-        Ok(true)
+        prog.total = head.content_length().map(|n| n.max(0) as u64);
+        let size = prog.total;
+        fetch_object(&c, &bucket, &key, head.e_tag(), size, Path::new(&local_path), &mut prog).await
     }
     .await;
-    // A failed (non-cancelled) download leaves a truncated file at the user's
-    // chosen path, easily mistaken for a complete one. The file handle is owned
-    // inside the async block and already dropped by now, so best-effort remove
-    // the partial file — mirroring the cancel-path cleanup — before reporting.
-    if res.is_err() {
-        let _ = tokio::fs::remove_file(&local_path).await;
-    }
-    transfers::finish(&app, job, &name, done, total, res)
+    let done = matches!(res, Ok(true));
+    prog.finish(res).map(|_| done)
 }
 
 /// The local path for an object's key relative to a downloaded folder, or
@@ -529,9 +703,9 @@ pub(crate) fn safe_rel_path(rel: &str) -> Option<std::path::PathBuf> {
 /// Download everything under `prefix` (a "folder") into `local_dir/<name>/…`,
 /// keeping the key hierarchy. One transfer job for the whole folder: the
 /// listing is walked first so the byte total is known, then each object is
-/// streamed in turn. Empty folder markers become empty dirs. Cancel stops
-/// between chunks; files already downloaded stay, the partial one is removed.
-/// Returns the number of files downloaded.
+/// streamed in turn. Empty folder markers become empty dirs. After a cancel or
+/// an error, downloading the same folder to the same place again continues it:
+/// files that are complete are skipped and the partial one is resumed.
 #[tauri::command]
 pub async fn s3_download_prefix(
     app: AppHandle,
@@ -540,7 +714,7 @@ pub async fn s3_download_prefix(
     prefix: String,
     local_dir: String,
     job_id: Option<String>,
-) -> Result<u64, String> {
+) -> Result<S3FolderDownload, String> {
     let c = client(&params);
     let prefix = folder_prefix(&prefix);
     let name = {
@@ -550,23 +724,56 @@ pub async fn s3_download_prefix(
     };
     let root = std::path::PathBuf::from(&local_dir).join(&name);
     let mut prog = transfers::Progress::new(&app, job_id.as_deref(), &name);
-    let mut count: u64 = 0;
-    let res = download_prefix_into(&c, &bucket, &prefix, &root, &mut prog, &mut count).await;
-    prog.finish(res).map(|_| count)
+    let mut out = S3FolderDownload::default();
+    let res = download_prefix_into(&c, &bucket, &prefix, &root, &mut prog, &mut out).await;
+    out.complete = matches!(res, Ok(true));
+    prog.finish(res).map(|_| out)
 }
 
-/// The body of s3_download_prefix (Ok(false) = cancelled); `count` is the
-/// number of files fully written.
+#[derive(Serialize, Default)]
+pub struct S3FolderDownload {
+    /// Files written by this run.
+    pub files: u64,
+    /// Files that were already there, complete and not older than the object.
+    pub skipped: u64,
+    /// False when cancelled.
+    pub complete: bool,
+}
+
+/// Is `path` already a full copy of an object of this size, written after the
+/// object last changed?
+async fn already_have(path: &Path, size: u64, modified_ms: Option<i64>) -> bool {
+    let Ok(m) = tokio::fs::metadata(path).await else { return false };
+    let Some(changed) = modified_ms else { return false };
+    let written = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64);
+    m.is_file() && m.len() == size && written >= changed
+}
+
+/// The body of s3_download_prefix (Ok(false) = cancelled).
 async fn download_prefix_into(
     c: &Client,
     bucket: &str,
     prefix: &str,
     root: &std::path::Path,
     prog: &mut transfers::Progress<'_>,
-    count: &mut u64,
+    result: &mut S3FolderDownload,
 ) -> Result<bool, String> {
+    struct Obj {
+        key: String,
+        path: PathBuf,
+        size: u64,
+        etag: Option<String>,
+        modified: Option<i64>,
+    }
+    // A big folder takes a while to list: show the job from the start.
+    prog.start();
+    prog.note(Some("Listing files…".into()));
     let mut dirs: Vec<std::path::PathBuf> = vec![root.to_path_buf()];
-    let mut files: Vec<(String, std::path::PathBuf, u64)> = Vec::new();
+    let mut files: Vec<Obj> = Vec::new();
     let mut token: Option<String> = None;
     loop {
         let page = c
@@ -587,9 +794,19 @@ async fn download_prefix_into(
                 if let Some(parent) = path.parent() {
                     dirs.push(parent.to_path_buf());
                 }
-                files.push((k.to_string(), path, o.size().unwrap_or(0).max(0) as u64));
+                files.push(Obj {
+                    key: k.to_string(),
+                    path,
+                    size: o.size().unwrap_or(0).max(0) as u64,
+                    etag: o.e_tag().map(String::from),
+                    modified: o.last_modified().and_then(|t| t.to_millis().ok()),
+                });
             }
         }
+        if prog.cancelled() {
+            return Ok(false);
+        }
+        prog.note(Some(format!("Listing files… {}", files.len())));
         token = page.next_continuation_token().map(String::from);
         if token.is_none() {
             break;
@@ -597,9 +814,8 @@ async fn download_prefix_into(
     }
     // "a" and "a/" can both exist in S3; a file can't also be a dir locally.
     let dir_set: std::collections::HashSet<_> = dirs.iter().cloned().collect();
-    files.retain(|f| !dir_set.contains(&f.1));
-    prog.total = Some(files.iter().map(|f| f.2).sum());
-    prog.start();
+    files.retain(|f| !dir_set.contains(&f.path));
+    prog.total = Some(files.iter().map(|f| f.size).sum());
     dirs.sort();
     dirs.dedup();
     for d in &dirs {
@@ -607,41 +823,23 @@ async fn download_prefix_into(
             .await
             .map_err(|e| format!("create {} failed: {e}", d.display()))?;
     }
-    for (k, path, _) in &files {
+    for (i, f) in files.iter().enumerate() {
         if prog.cancelled() {
             return Ok(false);
         }
-        let mut out = c
-            .get_object()
-            .bucket(bucket)
-            .key(k)
-            .send()
-            .await
-            .map_err(|e| format!("download {k} failed: {}", DisplayErrorContext(&e)))?;
-        let mut file = tokio::fs::File::create(path)
-            .await
-            .map_err(|e| format!("create {} failed: {e}", path.display()))?;
-        let copied: Result<bool, String> = async {
-            while let Some(chunk) =
-                out.body.try_next().await.map_err(|e| format!("download {k} failed: {e}"))?
-            {
-                if prog.cancelled() {
-                    return Ok(false);
-                }
-                file.write_all(&chunk).await.map_err(|e| format!("write failed: {e}"))?;
-                prog.add(chunk.len() as u64);
-            }
-            file.flush().await.map_err(|e| format!("write failed: {e}"))?;
-            Ok(true)
+        prog.note_later(format!("{} of {} files", i + 1, files.len()));
+        if already_have(&f.path, f.size, f.modified).await {
+            prog.already(f.size);
+            result.skipped += 1;
+            continue;
         }
-        .await;
-        if !matches!(copied, Ok(true)) {
-            // Don't leave a truncated file that looks complete.
-            drop(file);
-            let _ = tokio::fs::remove_file(path).await;
-            return copied;
+        let ok = fetch_object(c, bucket, &f.key, f.etag.as_deref(), Some(f.size), &f.path, prog)
+            .await
+            .map_err(|e| format!("{}: {e}", f.key))?;
+        if !ok {
+            return Ok(false);
         }
-        *count += 1;
+        result.files += 1;
     }
     Ok(true)
 }
@@ -1398,6 +1596,168 @@ mod tests {
         p
     }
 
+    /// A minimal object server: supports Range / If-Match and hangs up after
+    /// `cut` body bytes for the first `drops` requests. Returns its port and
+    /// the Range header of every GET.
+    async fn flaky_server(
+        body: Vec<u8>,
+        cut: usize,
+        drops: usize,
+        ranges: bool,
+    ) -> (u16, std::sync::Arc<Mutex<Vec<String>>>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let seen = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            let mut n = 0;
+            loop {
+                let (mut s, _) = l.accept().await.unwrap();
+                let mut req = Vec::new();
+                let mut b = [0u8; 4096];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b).await {
+                        Ok(k) if k > 0 => req.extend_from_slice(&b[..k]),
+                        _ => break,
+                    }
+                }
+                let req = String::from_utf8_lossy(&req).to_lowercase();
+                let header = |h: &str| {
+                    req.lines().find_map(|l| l.strip_prefix(h)).map(|v| v.trim().to_string())
+                };
+                let range = header("range:").unwrap_or_default();
+                log.lock().unwrap().push(range.clone());
+                let off: usize = range
+                    .strip_prefix("bytes=")
+                    .and_then(|r| r.trim_end_matches('-').parse().ok())
+                    .filter(|_| ranges)
+                    .unwrap_or(0);
+                let rest = &body[off..];
+                let mut head = format!(
+                    "HTTP/1.1 {}\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n",
+                    if off > 0 { "206 Partial Content" } else { "200 OK" },
+                    rest.len()
+                );
+                if off > 0 {
+                    assert_eq!(header("if-match:").as_deref(), Some("\"v1\""));
+                    head += &format!("Content-Range: bytes {off}-{}/{}\r\n", body.len() - 1, body.len());
+                }
+                let _ = s.write_all(format!("{head}\r\n").as_bytes()).await;
+                let send = if n < drops { cut.min(rest.len()) } else { rest.len() };
+                n += 1;
+                let _ = s.write_all(&rest[..send]).await;
+                let _ = s.shutdown().await;
+            }
+        });
+        (port, seen)
+    }
+
+    fn flaky_client(port: u16) -> Client {
+        let mut p = params();
+        p.port = port;
+        client(&p)
+    }
+
+    fn tmp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("bd-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn sample() -> Vec<u8> {
+        (0..300_000u32).map(|i| (i * 7 % 251) as u8).collect()
+    }
+
+    #[tokio::test]
+    async fn dropped_download_continues_by_itself() {
+        let body = sample();
+        let (port, seen) = flaky_server(body.clone(), 100_000, 2, true).await;
+        let d = tmp_dir("s3-retry");
+        let dest = d.join("a.bin");
+        std::fs::write(&dest, "old file").unwrap();
+        let mut prog = transfers::Progress::detached("a.bin");
+        let size = Some(body.len() as u64);
+        let ok = fetch_object(&flaky_client(port), "b", "a.bin", Some("\"v1\""), size, &dest, &mut prog).await;
+        assert_eq!(ok, Ok(true));
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(prog.done, body.len() as u64);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1, "no .part left");
+        let seen = seen.lock().unwrap().clone();
+        assert_eq!(seen.len(), 3);
+        assert!(seen[0].is_empty() && seen[1].starts_with("bytes=") && seen[2].starts_with("bytes="), "{seen:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn partial_is_kept_and_resumed_later() {
+        let body = sample();
+        let size = Some(body.len() as u64);
+        let d = tmp_dir("s3-resume");
+        let dest = d.join("a.bin");
+        std::fs::write(&dest, "old file").unwrap();
+        // The server is gone: the partial stays, the old file is untouched.
+        let (part, mut f, _) = {
+            let mut h = DefaultHasher::new();
+            (Some("\"v1\""), size).hash(&mut h);
+            open_part(&dest, &format!("{:08x}", h.finish() as u32)).await.unwrap()
+        };
+        f.write_all(&body[..120_000]).await.unwrap();
+        f.flush().await.unwrap();
+        drop(f);
+        let (port, seen) = flaky_server(body.clone(), 0, 0, true).await;
+        let mut prog = transfers::Progress::detached("a.bin");
+        // A changed object ignores that partial…
+        let other = fetch_object(&flaky_client(port), "b", "a.bin", Some("\"v2\""), size, &d.join("b.bin"), &mut prog).await;
+        assert_eq!(other, Ok(true));
+        assert!(part.exists());
+        assert_eq!(std::fs::read(&dest).unwrap(), b"old file");
+        // …and the same version continues it.
+        let mut prog = transfers::Progress::detached("a.bin");
+        let ok = fetch_object(&flaky_client(port), "b", "a.bin", Some("\"v1\""), size, &dest, &mut prog).await;
+        assert_eq!(ok, Ok(true));
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert!(!part.exists());
+        assert_eq!(seen.lock().unwrap().last().unwrap(), "bytes=120000-");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn server_without_range_starts_over() {
+        let body = sample();
+        let (port, _) = flaky_server(body.clone(), 100_000, 1, false).await;
+        let d = tmp_dir("s3-norange");
+        let dest = d.join("a.bin");
+        let mut prog = transfers::Progress::detached("a.bin");
+        let size = Some(body.len() as u64);
+        let ok = fetch_object(&flaky_client(port), "b", "a.bin", Some("\"v1\""), size, &dest, &mut prog).await;
+        assert_eq!(ok, Ok(true));
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(prog.done, body.len() as u64);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn writes_in_place_where_no_sibling_is_allowed() {
+        use std::os::unix::fs::PermissionsExt;
+        // Like the sandboxed Mac build: only the picked path is writable.
+        let body = sample();
+        let size = Some(body.len() as u64);
+        let d = tmp_dir("s3-direct");
+        let dest = d.join("a.bin");
+        std::fs::write(&dest, "old file").unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let (port, seen) = flaky_server(body.clone(), 100_000, 1, true).await;
+        let mut prog = transfers::Progress::detached("a.bin");
+        let ok = fetch_object(&flaky_client(port), "b", "a.bin", Some("\"v1\""), size, &dest, &mut prog).await;
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(ok, Ok(true));
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[tokio::test]
     #[ignore]
     async fn s3_download_prefix_live() {
@@ -1421,10 +1781,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         let root = tmp.join("site");
         let mut prog = transfers::Progress::detached("site");
-        let mut n = 0;
+        let mut n = S3FolderDownload::default();
         let ok = download_prefix_into(&c, bucket, "site/", &root, &mut prog, &mut n).await.expect("download");
         assert!(ok);
-        assert_eq!(n, 4);
+        assert_eq!((n.files, n.skipped), (4, 0));
         assert_eq!(prog.total, Some(11 + 6 + 10 + 4));
         assert_eq!(prog.done, 31);
         assert_eq!(std::fs::read_to_string(root.join("index.html")).unwrap(), "<h1>hi</h1>");
@@ -1434,6 +1794,23 @@ mod tests {
         // safe_rel_path_stays_inside — MinIO refuses such keys outright).
         assert!(root.join("a/we_ird_.txt").is_file());
         assert!(!root.join("skip.txt").exists());
+        // Again: complete files are skipped, a shorter one comes down again,
+        // and a leftover .part is continued with a real Range + If-Match GET.
+        std::fs::write(root.join("css/app.css"), "bo").unwrap();
+        let head = c.head_object().bucket(bucket).key("site/img/deep/x.bin").send().await.unwrap();
+        let mut h = DefaultHasher::new();
+        (head.e_tag(), Some(10u64)).hash(&mut h);
+        std::fs::remove_file(root.join("img/deep/x.bin")).unwrap();
+        // "XX" stands in for the first two bytes: it must survive.
+        std::fs::write(root.join(format!("img/deep/x.bin.{:08x}.part", h.finish() as u32)), "XX").unwrap();
+        let mut prog = transfers::Progress::detached("site");
+        let mut n = S3FolderDownload::default();
+        assert!(download_prefix_into(&c, bucket, "site/", &root, &mut prog, &mut n).await.expect("again"));
+        assert_eq!((n.files, n.skipped), (2, 2));
+        assert_eq!(prog.done, 31);
+        assert_eq!(std::fs::read_to_string(root.join("css/app.css")).unwrap(), "body{}");
+        assert_eq!(std::fs::read_to_string(root.join("img/deep/x.bin")).unwrap(), "XX23456789");
+        assert_eq!(std::fs::read_dir(root.join("img/deep")).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&tmp);
         s3_delete_prefix(p.clone(), bucket.into(), String::new()).await.ok();
         s3_delete_bucket(p, bucket.into()).await.ok();

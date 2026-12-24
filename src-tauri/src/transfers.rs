@@ -7,6 +7,7 @@
 
 use std::collections::HashSet;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use once_cell::sync::Lazy;
 use serde::Serialize;
@@ -14,6 +15,9 @@ use tauri::Emitter;
 
 /// Emit a "running" progress event after at least this many new bytes.
 pub(crate) const PROGRESS_STEP: u64 = 256 * 1024;
+
+/// …or after this long, so a slow connection still shows movement.
+const PROGRESS_EVERY: Duration = Duration::from_millis(500);
 
 /// Ids the UI asked to cancel; transfer loops poll this between chunks/parts.
 static CANCELLED: Lazy<Mutex<HashSet<String>>> = Lazy::new(|| Mutex::new(HashSet::new()));
@@ -64,6 +68,11 @@ struct TransferProgress<'a> {
     /// "running" | "done" | "error" | "cancelled".
     state: &'a str,
     error: Option<&'a str>,
+    /// What the job is doing right now ("Listing files…", "12 of 340 files").
+    note: Option<&'a str>,
+    /// Bytes that really came over the wire in this run: `done` also counts
+    /// what a resumed transfer already had, which would inflate the speed.
+    moved: u64,
 }
 
 /// Emit one `transfer://progress` event. All call sites go through here so the
@@ -79,7 +88,7 @@ pub(crate) fn emit_progress(
 ) {
     let _ = app.emit(
         "transfer://progress",
-        TransferProgress { id, name, done, total, state, error },
+        TransferProgress { id, name, done, total, state, error, note: None, moved: done },
     );
 }
 
@@ -118,34 +127,85 @@ pub(crate) struct Progress<'a> {
     pub done: u64,
     pub total: Option<u64>,
     last: u64,
+    last_at: Instant,
+    /// Part of `done` that was already on disk (resumed or skipped files).
+    had: u64,
+    note: Option<String>,
 }
 
 impl<'a> Progress<'a> {
     pub fn new(app: &'a tauri::AppHandle, job: Option<&'a str>, name: &'a str) -> Self {
-        Self { app: Some(app), job, name, done: 0, total: None, last: 0 }
+        Self { app: Some(app), job, name, done: 0, total: None, last: 0, last_at: Instant::now(), had: 0, note: None }
     }
 
     /// A counter with no app/job: nothing is emitted, never cancelled.
     #[cfg(test)]
     pub fn detached(name: &'a str) -> Self {
-        Self { app: None, job: None, name, done: 0, total: None, last: 0 }
+        Self { app: None, job: None, name, done: 0, total: None, last: 0, last_at: Instant::now(), had: 0, note: None }
     }
 
     /// Register the job and emit its first event (call once the total is known).
-    pub fn start(&self) {
-        if let (Some(app), Some(j)) = (self.app, self.job) {
+    pub fn start(&mut self) {
+        if let Some(j) = self.job {
             register(j);
-            emit_progress(app, j, self.name, self.done, self.total, "running", None);
         }
+        self.emit();
+    }
+
+    fn emit(&mut self) {
+        self.last = self.done;
+        self.last_at = Instant::now();
+        if let (Some(app), Some(id)) = (self.app, self.job) {
+            let _ = app.emit(
+                "transfer://progress",
+                TransferProgress {
+                    id,
+                    name: self.name,
+                    done: self.done,
+                    total: self.total,
+                    state: "running",
+                    error: None,
+                    note: self.note.as_deref(),
+                    moved: self.done.saturating_sub(self.had),
+                },
+            );
+        }
+    }
+
+    pub fn job(&self) -> Option<&str> {
+        self.job
+    }
+
+    /// Say what the job is doing; shown at once.
+    pub fn note(&mut self, note: Option<String>) {
+        self.note = note;
+        self.emit();
+    }
+
+    /// Same, but sent with the next progress event (cheap in a loop over
+    /// thousands of small files).
+    pub fn note_later(&mut self, note: String) {
+        self.note = Some(note);
+        self.add(0);
+    }
+
+    /// Count bytes that are already on disk.
+    pub fn already(&mut self, n: u64) {
+        self.had += n;
+        self.add(n);
+    }
+
+    /// Take back bytes counted for a file that has to start over.
+    pub fn undo(&mut self, n: u64) {
+        self.done = self.done.saturating_sub(n);
+        self.had = self.had.min(self.done);
+        self.last = self.last.min(self.done);
     }
 
     pub fn add(&mut self, n: u64) {
         self.done += n;
-        if let (Some(app), Some(j)) = (self.app, self.job) {
-            if self.done - self.last >= PROGRESS_STEP {
-                self.last = self.done;
-                emit_progress(app, j, self.name, self.done, self.total, "running", None);
-            }
+        if self.done - self.last >= PROGRESS_STEP || self.last_at.elapsed() >= PROGRESS_EVERY {
+            self.emit();
         }
     }
 

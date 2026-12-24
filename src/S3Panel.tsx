@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import type { StoreAiCtx } from "./ai/tools/stores";
-import { open } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, type DbConnParams } from "./api";
 import { openDbConnection } from "./dbConnect";
 import type { DbEngine, DbProfile, S3Bucket, S3Entry, S3Preview, SshProfile } from "./types";
@@ -10,13 +10,13 @@ import { FilePreview } from "./FilePreview";
 import { AskModal, type AskOptions } from "./AskModal";
 import { maskText } from "./privacy";
 import { subscribeSettings } from "./settings";
-import { newJobId } from "./transfers";
+import { newJobId, setResumable } from "./transfers";
 import { TransferList } from "./TransferList";
 import { S3InfoModal } from "./S3InfoModal";
 import { BridgeMenu } from "./BridgeMenu";
 import { setBridgeTarget, type BridgeTarget } from "./bridge";
 import { useFileDrop, stageDrop, cleanupStage, fmtBytes, type DropTree } from "./dropUpload";
-import { isIos, pickDownloadDir, saveVia } from "./saveFile";
+import { exportStaged, isIos, pickDownloadDir, stagePath } from "./saveFile";
 
 /** AWS bucket-name rules (3–63 chars, lowercase/digits/dots/hyphens, alnum ends) —
  *  checked client-side so a typo fails fast instead of as a signed request. */
@@ -576,24 +576,45 @@ export function S3Panel({
     if (!params || !bucket || transfer) return;
     const p = params;
     const b = bucket;
-    // Non-blocking: progress (and cancel) live in the transfer queue. On iOS the
-    // object downloads into the app first and the save picker opens when done.
-    void saveVia({ defaultPath: e.name }, (local) => api.s3Download(p, b, e.key, local, newJobId())).catch((err) =>
-      setError(String(err)),
-    );
+    // iOS: the object downloads into the app first and the save picker opens
+    // when it's done (see saveFile.ts).
+    const ios = await isIos();
+    const local = ios ? await stagePath(e.name) : await save({ defaultPath: e.name });
+    if (!local) return;
+    startDownload(async (id) => {
+      if ((await api.s3Download(p, b, e.key, local, id)) && ios) await exportStaged(local);
+    });
+  }
+
+  /** Run a download as a transfer-queue job (progress, cancel) that can be
+   *  resumed from its row after a failure or a cancel. */
+  function startDownload(run: (jobId: string) => Promise<void>) {
+    const id = newJobId();
+    let shown = "";
+    const go = () => {
+      // Take down this job's own error, not someone else's.
+      setError((cur) => (cur === shown ? "" : cur));
+      run(id).catch((err) => setError((shown = String(err))));
+    };
+    setResumable(id, go, () => void api.s3DiscardPartial(id).catch(() => {}));
+    go();
   }
 
   // A folder: pick a LOCAL destination directory; the prefix is mirrored into
   // <dest>/<folder>/… as one cancellable transfer (progress in the queue).
   async function downloadFolder(e: S3Entry) {
     if (!params || !bucket || transfer) return;
+    const p = params;
+    const b = bucket;
     const dest = await pickDownloadDir();
     if (!dest) return;
     const where = (await isIos()) ? " to Files → BalauDeck → Downloads" : "";
-    void api
-      .s3DownloadPrefix(params, bucket, e.key, dest, newJobId())
-      .then((n) => setStatus(`Downloaded ${n} file${n === 1 ? "" : "s"} from ${e.name}${where}.`))
-      .catch((err) => setError(String(err)));
+    startDownload(async (id) => {
+      const r = await api.s3DownloadPrefix(p, b, e.key, dest, id);
+      if (!r.complete) return;
+      const had = r.skipped ? ` ${r.skipped} already there, skipped.` : "";
+      setStatus(`Downloaded ${r.files} file${r.files === 1 ? "" : "s"} from ${e.name}${where}.${had}`);
+    });
   }
 
   /** Stream an object (or a whole folder) into an open SFTP pane's folder. */

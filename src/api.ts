@@ -485,17 +485,27 @@ export const api = {
    *  and honors transferCancel; without one it behaves as a plain await. */
   s3Upload: (params: DbConnParams, bucket: string, key: string, localPath: string, jobId?: string) =>
     invoke<void>("s3_upload", { params, bucket, key, localPath, jobId: jobId ?? null }),
+  /** Resolves to false when cancelled. The partial file stays, so the same call
+   *  again continues it. */
   s3Download: (
     params: DbConnParams,
     bucket: string,
     key: string,
     localPath: string,
     jobId?: string,
-  ) => invoke<void>("s3_download", { params, bucket, key, localPath, jobId: jobId ?? null }),
+  ) => invoke<boolean>("s3_download", { params, bucket, key, localPath, jobId: jobId ?? null }),
   /** Everything under a folder prefix into `<localDir>/<folder>/…`, as one
-   *  transfer job; resolves to the number of files downloaded. */
+   *  transfer job. The same call again continues a stopped download. */
   s3DownloadPrefix: (params: DbConnParams, bucket: string, prefix: string, localDir: string, jobId?: string) =>
-    invoke<number>("s3_download_prefix", { params, bucket, prefix, localDir, jobId: jobId ?? null }),
+    invoke<{ files: number; skipped: number; complete: boolean }>("s3_download_prefix", {
+      params,
+      bucket,
+      prefix,
+      localDir,
+      jobId: jobId ?? null,
+    }),
+  /** Delete what a stopped s3Download/s3DownloadPrefix kept for Resume. */
+  s3DiscardPartial: (jobId: string) => invoke<void>("s3_discard_partial", { jobId }),
   /** Run a profile's "before connecting" steps without connecting (editor Test). */
   preconnectTest: (
     pc: PreConnect,
