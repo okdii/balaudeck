@@ -1,0 +1,6 @@
+• Drawing: 20+ templates (HA web server, CI/CD, Kubernetes, Git workflow, hotfix, dev → staging → production) and 46 new icons
+• Step by step: play a diagram stage by stage, export as MP4 or GIF
+• Simulation: server capacity, timeouts, crashes, least connections and weights
+• Arrows stick to any side or corner; alignment and spacing guides
+• AI diagrams from images and PDFs
+• Remote Desktop: resolution in the toolbar. VNC: picture quality, faster screens

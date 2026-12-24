@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "balaudeck"
-version = "0.10.1"
+version = "0.11.0"
 dependencies = [
  "aes 0.9.4",
  "aes-gcm",

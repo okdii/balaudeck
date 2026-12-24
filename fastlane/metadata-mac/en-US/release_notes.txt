@@ -1,7 +1,10 @@
-• Remote Desktop (RDP): connect to Windows PCs and servers. Clipboard, sound, server cursor and auto-reconnect; route through an SSH connection or an RD Gateway; import .rdp files. Passwords stay in your Keychain and server certificates are pinned on first use
-• VNC: screen sharing to a Mac (Apple Remote Desktop sign-in) or any VNC server, with an optional SSH tunnel, view-only mode and clipboard
-• Drawing: a whiteboard beside your connections, compatible with Excalidraw. Shapes, arrows that stick to shapes and route around them, text, images and frames; import and export .excalidraw, PNG and SVG
-• Isometric icons for architecture diagrams, a request simulation that shows traffic moving through your servers (switch any of them off and see what breaks, and why), step-by-step stories, a Kubernetes cluster template, and AI that draws a diagram from a description
+• Remote Desktop (RDP): connect to Windows PCs and servers. Clipboard, sound, resolution and volume in the toolbar, auto-reconnect; route through an SSH connection or an RD Gateway; import .rdp files. Passwords stay in your Keychain and server certificates are pinned on first use
+• VNC: screen sharing to a Mac (Apple Remote Desktop sign-in) or any VNC server, with an optional SSH tunnel, view-only mode, clipboard and a picture quality setting
+• Drawing: a whiteboard beside your connections, compatible with Excalidraw. Arrows that stick to any side or corner, alignment and spacing guides, a right-click menu, themes, and .balaudeck files that open from Finder
+• 20+ ready-made diagram templates: high-availability web server, CI/CD, GitOps, Kubernetes, Git workflows, hotfixes, dev → staging → production and more, with isometric icons for servers and DevOps
+• Request simulation: give each server and database its own capacity, switch any of them off, and see what waits, times out or crashes, and why
+• Step by step: play a diagram one stage or commit at a time, then export it as MP4 or GIF
+• AI that draws a diagram from a description, an image or a PDF
 • Privacy mode now also covers Remote Desktop, VNC, the connection launchers and Drawing
 • Support BalauDeck from the Mac App Store: an optional Supporter, Monthly Supporter or Patron purchase, or a tip. Every feature stays free
-• Tidier connection forms
+• Settings → Crash log shows what happened if the app ever closes unexpectedly
