@@ -1,6 +1,19 @@
 import { api, type DbConnParams } from "./api";
 import { DB_ENGINES, type DbProfile, type SshProfile } from "./types";
 
+/** Is "Protect data" on for this saved connection? Read afresh: it may have been
+ *  changed while the pane was open. The backend (protect.rs) checks it too. */
+export async function isDataProtected(profileId: string | null | undefined): Promise<boolean> {
+  if (!profileId) return false; // ad-hoc connection
+  return api
+    .profilesLoad()
+    .then((s) => {
+      const p = s.db.find((x) => x.id === profileId);
+      return !!p && p.protect_data !== false;
+    })
+    .catch(() => true);
+}
+
 /**
  * Build the backend connection params for a DB profile, starting an SSH tunnel
  * first when the profile routes through one (the backend then only ever sees

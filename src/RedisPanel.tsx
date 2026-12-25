@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { StoreAiCtx } from "./ai/tools/stores";
 import { api, type DbConnParams } from "./api";
-import { openDbConnection } from "./dbConnect";
+import { isDataProtected, openDbConnection } from "./dbConnect";
 import type { DbEngine, DbProfile, SshProfile } from "./types";
 import { Icon } from "./Icon";
 import { EnginePicker } from "./SessionUI";
@@ -249,6 +249,27 @@ export function RedisPanel({
   async function runCommand() {
     if (!params || !cmd.trim()) return;
     const argv = cmd.trim().split(/\s+/);
+    const name = argv[0].toUpperCase();
+    // With "Protect data" on the backend refuses it; off, it still needs a deliberate yes.
+    if ((name === "FLUSHALL" || name === "FLUSHDB") && !(await isDataProtected(params.profile_id))) {
+      setAsk({
+        title: name === "FLUSHALL" ? "Delete every key on this server" : "Delete every key in this database",
+        label: `${name} cannot be undone. Type ${name} to confirm.`,
+        initial: "",
+        confirmText: "Delete all",
+        danger: true,
+        run: (typed) => {
+          if (typed.trim().toUpperCase() !== name) return "That did not match — nothing deleted.";
+          void execCommand(argv);
+        },
+      });
+      return;
+    }
+    await execCommand(argv);
+  }
+
+  async function execCommand(argv: string[]) {
+    if (!params) return;
     setBusy(true);
     try {
       const out = await api.redisCommand(params, argv);

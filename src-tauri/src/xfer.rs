@@ -200,6 +200,9 @@ pub async fn db_transfer_cross(
     on_dump: Channel<DumpProgress>,
     on_import: Channel<ImportProgress>,
 ) -> Result<ImportResult, String> {
+    // Up front: by the first blocked table, others would already be copied.
+    let replaced: Vec<&str> = tables.iter().filter(|t| !t.create.is_empty()).map(|t| t.table.as_str()).collect();
+    crate::protect::check_replace(&target, &target_db, &replaced).await?;
     let (ctl, _guard) = crate::db::register_job(&transfer_id);
     let mut src = source.clone();
     src.database = Some(source_db.clone());

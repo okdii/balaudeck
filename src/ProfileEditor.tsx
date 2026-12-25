@@ -85,6 +85,7 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
   // Object storage: an S3-compatible endpoint stored as a DB profile (access
   // key = user, secret key = the db password keychain slot).
   const isS3 = isDb && eng.family === "s3";
+  const canProtectData = isDb && (eng.family === "sql" || eng.family === "redis");
   /** Engines with SSL mode + CA settings; client certificates aren't
    *  supported by the SQL Server driver. */
   const tlsEngine = engine === "postgres" || engine === "mysql" || engine === "mariadb" || engine === "mssql";
@@ -121,6 +122,8 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
   const [tls, setTls] = useState(init?.tls ?? false);
   const [pathStyle, setPathStyle] = useState(init?.path_style ?? true);
   const [protectBuckets, setProtectBuckets] = useState(init?.protect_buckets ?? true);
+  // SQL and Redis
+  const [protectData, setProtectData] = useState(init?.protect_data ?? true);
   // Whether a secret key is already stored — the field shows masked dots for it
   // (the real value is never loaded). `secretEditing` flips true once the user
   // starts replacing it, so save knows to keep vs overwrite.
@@ -432,6 +435,7 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
             region: isS3 ? region.trim() || "us-east-1" : null,
             path_style: isS3 ? pathStyle : null,
             protect_buckets: isS3 ? protectBuckets : null,
+            protect_data: canProtectData ? protectData : null,
             tls: isS3 ? tls : null,
             ssl_mode: tlsEngine && sslMode !== "prefer" ? sslMode : null,
             ssl_ca: tlsEngine && sslMode.startsWith("verify") && sslCa.trim() ? sslCa.trim() : null,
@@ -1096,6 +1100,20 @@ export function ProfileEditor({ kind, initial, presetEngine, presetFolder, sshPr
               />
             </label>
           </>
+        )}
+
+        {canProtectData && (
+          <label className="check-row">
+            <input type="checkbox" checked={protectData} onChange={(e) => setProtectData(e.target.checked)} />
+            <span>
+              Protect data{" "}
+              <small>
+                {engine === "redis"
+                  ? "— FLUSHALL, FLUSHDB and other commands that empty the server are blocked while this is on"
+                  : "— DROP, TRUNCATE, and DELETE or UPDATE without a WHERE are blocked while this is on"}
+              </small>
+            </span>
+          </label>
         )}
 
         {isTunnel && (

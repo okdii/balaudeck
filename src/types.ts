@@ -157,6 +157,9 @@ export interface DbProfile {
   path_style?: boolean | null;
   /** S3 only: refuse to delete or empty whole buckets; null/undefined = on. */
   protect_buckets?: boolean | null;
+  /** SQL and Redis: refuse statements that wipe existing data (DROP, TRUNCATE,
+   *  DELETE/UPDATE without WHERE, FLUSHALL); null/undefined = on. */
+  protect_data?: boolean | null;
   /** S3 only: connect over HTTPS instead of plain HTTP. */
   tls?: boolean | null;
   /** Postgres: libpq sslmode; null/undefined = "prefer". */

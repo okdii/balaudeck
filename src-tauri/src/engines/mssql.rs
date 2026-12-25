@@ -441,7 +441,7 @@ pub async fn import_stream(
                     }
                     Some(Err(e)) => {
                         let _ = run_batch(&mut client, "ROLLBACK TRANSACTION").await;
-                        let msg = format!("read file failed: {e}");
+                        let msg = e.to_string();
                         on_progress.send(ImportProgress::Failed { executed, error: msg.clone() }).ok();
                         return Ok(ImportResult { executed, failed, error: Some(msg) });
                     }
@@ -484,7 +484,7 @@ pub async fn import_stream(
             let stmt = match reader.next() {
                 None => break,
                 Some(Err(e)) => {
-                    let msg = format!("read file failed: {e}");
+                    let msg = e.to_string();
                     on_progress.send(ImportProgress::Failed { executed, error: msg.clone() }).ok();
                     return Ok(ImportResult { executed, failed, error: Some(msg) });
                 }

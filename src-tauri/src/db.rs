@@ -77,8 +77,10 @@ fn is_mysql_tls_error(e: &mysql_async::Error) -> bool {
 /// Open manual-transaction sessions: a pooled connection pinned across several
 /// user statements (BEGIN … COMMIT/ROLLBACK), keyed by a client-supplied id.
 /// The inner tokio Mutex serializes statements on the one pinned connection.
-static TX_SESSIONS: Lazy<Mutex<HashMap<String, Arc<tokio::sync::Mutex<Conn>>>>> =
-    Lazy::new(|| Mutex::new(HashMap::new()));
+static TX_SESSIONS: Lazy<Mutex<HashMap<String, TxSession>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+/// The pinned connection, and how it was opened (for the "Protect data" check).
+type TxSession = (Arc<tokio::sync::Mutex<Conn>>, DbConnectParams);
 
 /// Pause/cancel flags for a running export, looked up by export id.
 pub(crate) struct JobCtl {
@@ -497,10 +499,20 @@ pub async fn db_query(
     sql: String,
     max_rows: Option<usize>,
 ) -> Result<QueryResult, String> {
+    crate::protect::check_sql(&params, [sql.as_str()]).await?;
+    query_unguarded(&params, sql, max_rows).await
+}
+
+/// `db_query` without the "Protect data" check (which itself runs a query).
+pub(crate) async fn query_unguarded(
+    params: &DbConnectParams,
+    sql: String,
+    max_rows: Option<usize>,
+) -> Result<QueryResult, String> {
     if crate::engines::handles(&params.engine) {
-        return crate::engines::query(&params, &sql, max_rows).await;
+        return crate::engines::query(params, &sql, max_rows).await;
     }
-    let pool = get_pool(&params).await?;
+    let pool = get_pool(params).await?;
     let mut conn = pool
         .get_conn()
         .await
@@ -528,6 +540,8 @@ pub async fn db_query_multi(
     if stmts.is_empty() {
         return Ok(Vec::new());
     }
+    // The whole script up front, so a blocked statement stops it before any ran.
+    crate::protect::check_sql(&params, [sql.as_str()]).await?;
     // With a job id the Run is stoppable (db_job_control "cancel"): the running
     // statement is cancelled on the server, later statements are skipped, and
     // the result lists what ran plus a `cancelled` entry for the stopped one.
@@ -720,7 +734,7 @@ pub async fn db_tx_begin(params: DbConnectParams, session_id: String) -> Result<
     TX_SESSIONS
         .lock()
         .unwrap()
-        .insert(session_id, Arc::new(tokio::sync::Mutex::new(conn)));
+        .insert(session_id, (Arc::new(tokio::sync::Mutex::new(conn)), params));
     Ok(())
 }
 
@@ -732,12 +746,15 @@ pub async fn db_tx_exec(
     max_rows: Option<usize>,
     job_id: Option<String>,
 ) -> Result<Vec<StmtResult>, String> {
-    let sess = TX_SESSIONS
+    let (sess, mut params) = TX_SESSIONS
         .lock()
         .unwrap()
         .get(&session_id)
         .cloned()
         .ok_or_else(|| "no open transaction (it may have been committed or rolled back)".to_string())?;
+    // An earlier USE may have moved this session: match a bare name anywhere.
+    params.database = None;
+    crate::protect::check_sql(&params, [sql.as_str()]).await?;
     let job = job_id.as_deref().map(register_job);
     let ctl = job.as_ref().map(|(c, _)| c.as_ref());
     let statement = summarize_stmt(&sql);
@@ -775,7 +792,7 @@ pub async fn db_tx_rollback(session_id: String) -> Result<(), String> {
 /// join it), then run the verb on the pinned conn. Dropping the guard and the
 /// Arc afterwards returns the connection to the pool.
 async fn finish_tx(session_id: String, verb: &str) -> Result<(), String> {
-    let sess = TX_SESSIONS
+    let (sess, _) = TX_SESSIONS
         .lock()
         .unwrap()
         .remove(&session_id)
@@ -808,6 +825,7 @@ pub async fn db_exec_batch(
     require_single: Option<bool>,
 ) -> Result<Vec<u64>, String> {
     let strict = require_single.unwrap_or(true);
+    crate::protect::check_sql(&params, statements.iter().map(|s| s.sql.as_str())).await?;
     if crate::engines::handles(&params.engine) {
         return crate::engines::exec_batch(&params, &statements, strict).await;
     }
@@ -1335,6 +1353,7 @@ pub async fn db_exec_user_sql(
     if statements.is_empty() {
         return Ok(());
     }
+    crate::protect::check_sql(&params, statements.iter().map(String::as_str)).await?;
     if crate::engines::handles(&params.engine) {
         return crate::engines::exec_user_sql(&params, &statements).await;
     }
@@ -1574,6 +1593,7 @@ pub async fn db_exec_ddl(
     if statements.is_empty() {
         return Ok(());
     }
+    crate::protect::check_ddl(&params, &database, &statements).await?;
     if crate::engines::handles(&params.engine) {
         return crate::engines::exec_ddl(&params, &database, &statements).await;
     }
@@ -2910,6 +2930,9 @@ pub async fn db_import_file(
     if let Some(pre) = pre_sql.as_deref().filter(|p| !p.trim().is_empty()) {
         reader = reader.with_prelude(pre);
     }
+    if let Some(g) = crate::protect::ImportGuard::new(&params, database.as_deref(), drop_first).await? {
+        reader = reader.with_guard(g);
+    }
 
     import_file_core(
         params,
@@ -3112,7 +3135,7 @@ async fn import_file_core(
                     break;
                 }
                 Some(Err(e)) => {
-                    let msg = format!("read file failed: {e}");
+                    let msg = e.to_string();
                     unwind(&mut conn, autocommit_off, reset_session).await;
                     on_progress
                         .send(ImportProgress::Failed { executed, error: msg.clone() })
@@ -3749,6 +3772,8 @@ pub async fn db_transfer(
     if selection.is_empty() && routines.is_empty() {
         return Err("Select at least one object to transfer.".into());
     }
+    let replaced: Vec<&str> = selection.iter().filter(|t| t.structure).map(|t| t.table.as_str()).collect();
+    crate::protect::check_replace(&target, &target_db, &replaced).await?;
 
     let ctl = Arc::new(JobCtl {
         cancelled: AtomicBool::new(false),

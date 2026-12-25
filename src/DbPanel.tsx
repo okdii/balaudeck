@@ -17,7 +17,7 @@ import { referencedTables } from "./sqlRefs";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { Channel } from "@tauri-apps/api/core";
 import { api, type DumpS3Target } from "./api";
-import { openDbConnection } from "./dbConnect";
+import { isDataProtected, openDbConnection } from "./dbConnect";
 import { DataTransferModal } from "./DataTransferModal";
 import { SchemaDiffModal } from "./SchemaDiffModal";
 import { ErDiagram, type ErdRequest } from "./ErDiagram";
@@ -1126,8 +1126,19 @@ export function DbPanel({
     });
   }
 
-  function dropDatabase(db: string) {
-    if (!canDropDatabase) return;
+  /** With "Protect data" on, say so instead of offering the drop. */
+  async function dropBlocked(kind: "Database" | "Table", name: string): Promise<boolean> {
+    if (!(await isDataProtected(baseParams().profile_id))) return false;
+    setAsk({
+      title: `${kind} is protected`,
+      label: `${name} can't be dropped. To allow it, edit this connection and turn off "Protect data".`,
+      run: () => {},
+    });
+    return true;
+  }
+
+  async function dropDatabase(db: string) {
+    if (!canDropDatabase || (await dropBlocked("Database", db))) return;
     setAsk({
       title: "Drop database",
       label: `Permanently drop ${qid(db)} and ALL of its contents? This cannot be undone. Type the database name to confirm.`,
@@ -3384,13 +3395,16 @@ export function DbPanel({
     }
   }
 
-  function dropTable(db: string, table: string) {
+  async function dropTable(db: string, table: string) {
+    if (await dropBlocked("Table", table)) return;
     setAsk({
       title: "Drop table",
-      label: `Permanently drop ${qid(table)}? This cannot be undone.`,
+      label: `Permanently drop ${qid(table)} and all its rows? This cannot be undone. Type the table name to confirm.`,
+      initial: "",
       confirmText: "Drop",
       danger: true,
-      run: () => {
+      run: (typed) => {
+        if (typed.trim() !== table) return "Type the table name exactly to confirm.";
         void (async () => {
           setSchemaLoading(true);
           try {

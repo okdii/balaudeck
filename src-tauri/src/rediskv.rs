@@ -173,6 +173,7 @@ pub async fn redis_command(
     if argv.is_empty() {
         return Err("empty command".into());
     }
+    crate::protect::check_redis(&params, &argv)?;
     let mut c = conn(&params).await?;
     let mut cmd = redis::cmd(&argv[0]);
     for a in &argv[1..] {

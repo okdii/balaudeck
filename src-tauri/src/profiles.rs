@@ -123,6 +123,9 @@ pub struct DbProfile {
     /// S3-only: refuse to delete or empty whole buckets. None = on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protect_buckets: Option<bool>,
+    /// SQL and Redis: refuse statements that wipe existing data (protect.rs). None = on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protect_data: Option<bool>,
     /// S3-only: connect over HTTPS instead of plain HTTP (default false).
     #[serde(default)]
     pub tls: Option<bool>,

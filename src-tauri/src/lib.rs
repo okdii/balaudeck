@@ -21,6 +21,7 @@ mod preconnect;
 mod spa;
 mod sponsor;
 mod profiles;
+mod protect;
 mod rdp;
 #[cfg(not(target_os = "android"))]
 mod rdp_audio;
@@ -101,6 +102,7 @@ pub fn run() {
             crashlog::install(app.handle());
             staging::sweep_stale();
             profiles::init_secret_store(app.handle());
+            protect::init(app.handle());
             // On mobile, the Google OAuth redirect returns via a custom URL
             // scheme; finish the exchange in gdrive when the app is opened by it.
             #[cfg(mobile)]

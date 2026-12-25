@@ -336,6 +336,9 @@ pub(crate) struct SqlStatementReader<R: Read> {
     /// Statements run before the file's own (the import dialog's pre-script),
     /// on the same connection — so session settings like `sql_mode` apply.
     prelude: std::collections::VecDeque<String>,
+    /// "Protect data": a statement it refuses ends the import, even with
+    /// continue-on-error (the rest of the dump would land in the kept table).
+    guard: Option<crate::protect::ImportGuard>,
 }
 
 impl SqlStatementReader<BufReader<std::fs::File>> {
@@ -363,7 +366,13 @@ impl<R: Read> SqlStatementReader<R> {
             bytes_read: 0,
             done: false,
             prelude: Default::default(),
+            guard: None,
         }
+    }
+
+    pub(crate) fn with_guard(mut self, guard: crate::protect::ImportGuard) -> Self {
+        self.guard = Some(guard);
+        self
     }
 
     /// Queue `sql` (split into statements like the file itself) to run first.
@@ -419,6 +428,18 @@ impl<R: Read> Iterator for SqlStatementReader<R> {
     type Item = io::Result<String>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        let item = self.next_statement()?;
+        if let (Ok(s), Some(g)) = (&item, &mut self.guard) {
+            if let Err(e) = g.check(s) {
+                return Some(Err(io::Error::other(e)));
+            }
+        }
+        Some(item)
+    }
+}
+
+impl<R: Read> SqlStatementReader<R> {
+    fn next_statement(&mut self) -> Option<io::Result<String>> {
         if let Some(s) = self.prelude.pop_front() {
             return Some(Ok(s));
         }
@@ -432,7 +453,7 @@ impl<R: Read> Iterator for SqlStatementReader<R> {
             match self.inner.read(&mut self.buf[..]) {
                 Err(e) => {
                     self.done = true;
-                    return Some(Err(e));
+                    return Some(Err(io::Error::new(e.kind(), format!("read file failed: {e}"))));
                 }
                 Ok(0) => {
                     // EOF: flush the decoder's held partial sequence (if any),
