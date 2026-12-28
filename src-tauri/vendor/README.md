@@ -28,6 +28,11 @@ Copied from crates.io and patched (search for "BalauDeck patch"):
 - `src/config.rs`, `src/event.rs`, `src/client/{connection,messages}.rs`: QEMU
   Extended Key Event (`X11Event::ExtendedKeyEvent`,
   `VncClient::takes_key_positions`), to send key positions instead of characters.
+- `src/config.rs`, `src/event.rs`, `src/client/{connection,messages}.rs`: Fence
+  and ContinuousUpdates, update boundaries (`VncEvent::UpdateStart` / `UpdateEnd`)
+  and `VncClient::take_events`, so the session waits on events instead of polling.
+- `src/client/connection.rs`: the network queue holds 64 reads, not 4096.
+- `src/limits.rs`: screens up to 8K, not 4K (5K and 6K Macs were refused).
 
 Drop this copy and its `[patch.crates-io]` entry once a released vnc-rs offers
-all three.
+all of them.

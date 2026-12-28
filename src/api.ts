@@ -81,7 +81,6 @@ export type RdpEvent =
       jpeg: number;
       copies: number;
       max_drain: number;
-      starved: number;
       max_gap_ms: number;
       ack_avg_ms: number;
       ack_max_ms: number;

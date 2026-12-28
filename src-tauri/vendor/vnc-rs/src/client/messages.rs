@@ -8,6 +8,8 @@ pub(super) enum ClientMsg {
     FramebufferUpdateRequest(Rect, u8),
     KeyEvent(u32, bool),
     ExtendedKeyEvent(u32, u32, bool),
+    EnableContinuousUpdates(Rect),
+    Fence(u32, Vec<u8>),
     PointerEvent(u16, u16, u8),
     ClientCutText(String),
     #[cfg(not(target_arch = "wasm32"))]
@@ -98,6 +100,25 @@ impl ClientMsg {
                 writer.write_all(&payload).await?;
                 Ok(())
             }
+            // BalauDeck patch: message 150: u8 enable, u16 x, y, width, height.
+            ClientMsg::EnableContinuousUpdates(rect) => {
+                let mut payload = vec![150, 1];
+                payload.extend_from_slice(&rect.x.to_be_bytes());
+                payload.extend_from_slice(&rect.y.to_be_bytes());
+                payload.extend_from_slice(&rect.width.to_be_bytes());
+                payload.extend_from_slice(&rect.height.to_be_bytes());
+                writer.write_all(&payload).await?;
+                Ok(())
+            }
+            // BalauDeck patch: message 248: 3 padding, u32 flags, u8 length, data.
+            ClientMsg::Fence(flags, data) => {
+                let mut payload = vec![248, 0, 0, 0];
+                payload.extend_from_slice(&flags.to_be_bytes());
+                payload.push(data.len() as u8);
+                payload.extend_from_slice(&data);
+                writer.write_all(&payload).await?;
+                Ok(())
+            }
             ClientMsg::PointerEvent(x, y, mask) => {
                 // +--------------+--------------+--------------+
                 // | No. of bytes | Type [Value] | Description  |
@@ -159,6 +180,8 @@ pub(super) enum ServerMsg {
     // SetColorMapEntries,
     Bell,
     ServerCutText(String),
+    EndOfContinuousUpdates,
+    Fence(u32, Vec<u8>),
 }
 
 impl ServerMsg {
@@ -218,6 +241,20 @@ impl ServerMsg {
                 Ok(Self::ServerCutText(
                     crate::limits::string(reader, crate::limits::MAX_TEXT).await?,
                 ))
+            }
+            // BalauDeck patch: no data; the first one says the server supports it.
+            150 => Ok(Self::EndOfContinuousUpdates),
+            // BalauDeck patch: same layout as the client's fence.
+            248 => {
+                let mut head = [0; 8];
+                reader.read_exact(&mut head).await?;
+                let flags = u32::from_be_bytes([head[3], head[4], head[5], head[6]]);
+                if head[7] > 64 {
+                    return Err(VncError::WrongServerMessage);
+                }
+                let mut data = vec![0; head[7] as usize];
+                reader.read_exact(&mut data).await?;
+                Ok(Self::Fence(flags, data))
             }
             _ => Err(VncError::WrongServerMessage),
         }

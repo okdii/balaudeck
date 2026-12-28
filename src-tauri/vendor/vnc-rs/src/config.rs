@@ -20,6 +20,10 @@ pub enum VncEncoding {
     // BalauDeck patch: QEMU Extended Key Event; the server answers with an
     // empty rectangle of this type when it takes key positions.
     ExtendedKeyEventPseudo = -258,
+    // BalauDeck patch: Fence and ContinuousUpdates. The server sends changes as
+    // they happen, not one per request, and paces itself by the fences.
+    FencePseudo = -312,
+    ContinuousUpdatesPseudo = -313,
     // BalauDeck patch: Tight JPEG quality (0 = smallest .. 9 = best) and zlib
     // compression level (0 = fastest .. 9 = smallest) pseudo-encodings. A
     // server only sends JPEG to clients that send a quality level.

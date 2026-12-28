@@ -74,6 +74,16 @@ pub enum VncEvent {
     /// According to [RFC6143, section-7.8.1](https://www.rfc-editor.org/rfc/rfc6143.html#section-7.8.1)
     ///
     SetCursor(Rect, ImageData),
+    /// BalauDeck patch: a FramebufferUpdate starts arriving / all of its
+    /// rectangles were delivered.
+    UpdateStart,
+    UpdateEnd,
+    /// BalauDeck patch: the server can send updates without being asked, see
+    /// [X11Event::ContinuousUpdates].
+    ContinuousUpdatesSupported,
+    /// BalauDeck patch: the server wants this back once everything before it
+    /// was handled, see [X11Event::Fence].
+    Fence(u32, Vec<u8>),
     /// Just ring a bell
     ///
     Bell,
@@ -148,6 +158,11 @@ pub enum X11Event {
     /// announced QEMU Extended Key Event (see [crate::VncClient::takes_key_positions]):
     /// keysym (0 = none), XT keycode, down.
     ExtendedKeyEvent(u32, u32, bool),
+    /// BalauDeck patch: send changes of the whole desktop without being asked.
+    /// Only after [VncEvent::ContinuousUpdatesSupported]; repeat on a new size.
+    ContinuousUpdates,
+    /// BalauDeck patch: answer to a [VncEvent::Fence], with its flags and data.
+    Fence(u32, Vec<u8>),
     /// Mouse move/up/down/scroll
     ///
     PointerEvent(ClientMouseEvent),

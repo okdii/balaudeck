@@ -400,7 +400,7 @@ export function RdpPanel({
           break;
         case "trace":
           setTrace(
-            `${ev.req_s} req/s · ${ev.rects_s} rects/s · ${ev.mpx_s} Mpx/s · drain≤${ev.max_drain} · starved ${ev.starved} · gap≤${ev.max_gap_ms} ms` +
+            `${ev.req_s} req/s · ${ev.rects_s} rects/s · ${ev.mpx_s} Mpx/s · drain≤${ev.max_drain} · gap≤${ev.max_gap_ms} ms` +
               `\ndraw ${ev.ack_avg_ms}/${ev.ack_max_ms} ms (avg/max)${ev.ack_timeouts ? ` · ${ev.ack_timeouts} ack timeouts` : ""}` +
               ` · input ${ev.input_s}/s, wait≤${ev.input_wait_max_ms} ms${ev.jpeg ? ` · ${ev.jpeg} JPEG` : ""}${ev.copies ? ` · ${ev.copies} CopyRect` : ""}`,
           );

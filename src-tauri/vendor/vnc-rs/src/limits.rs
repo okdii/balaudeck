@@ -1,7 +1,8 @@
 use crate::{Rect, VncError};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-pub(crate) const MAX_PIXELS: usize = 8_294_400;
+// BalauDeck patch: 8K, was 4K — a 5K or 6K Mac screen was refused.
+pub(crate) const MAX_PIXELS: usize = 33_177_600;
 pub(crate) const MAX_DIMENSION: u16 = 8192;
 pub(crate) const MAX_COMPRESSED: usize = 64 * 1024 * 1024;
 pub(crate) const MAX_TEXT: usize = 1024 * 1024;

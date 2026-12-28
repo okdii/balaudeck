@@ -141,7 +141,10 @@ async fn raw_is_implicit_and_resize_changes_decoder_bounds() {
     )
     .await;
     assert!(matches!(result, Err(VncError::IoError(_))));
-    let output = output.into_inner().unwrap();
+    let mut output = output.into_inner().unwrap();
+    assert!(matches!(output[0], VncEvent::UpdateStart));
+    assert!(matches!(output[2], VncEvent::UpdateEnd));
+    output.retain(|event| !matches!(event, VncEvent::UpdateStart | VncEvent::UpdateEnd));
     assert!(
         matches!(&output[0], VncEvent::SetResolution(size) if (size.width, size.height) == (128, 96))
     );
@@ -331,4 +334,41 @@ async fn server_name_survives_close_and_clone() {
         client.close().await.unwrap();
         assert_eq!(clone.server_name(), name);
     }
+}
+
+#[tokio::test]
+async fn fences_and_continuous_updates_round_trip() {
+    // A fence that wants an answer, one that is an answer, the announcement, a bell.
+    let mut bytes = vec![248, 0, 0, 0, 0x80, 0, 0, 3, 2, 7, 9];
+    bytes.extend([248, 0, 0, 0, 0, 0, 0, 1, 0]);
+    bytes.extend([150, 2]);
+    let output = std::sync::Mutex::new(Vec::new());
+    let (_stop, mut stopped) = oneshot::channel();
+    let _ = asycn_vnc_read_loop(
+        &mut bytes.as_slice(),
+        &PixelFormat::rgba(),
+        &|event| {
+            output.lock().unwrap().push(event);
+            async { Ok(()) }
+        },
+        &mut stopped,
+        &[],
+        &AtomicU32::new(pack_screen((64, 64))),
+        &DesktopState::default(),
+        &AtomicBool::new(false),
+    )
+    .await;
+    let output = output.into_inner().unwrap();
+    assert!(matches!(&output[0], VncEvent::Fence(0x8000_0003, data) if data == &[7, 9]));
+    assert!(matches!(output[1], VncEvent::ContinuousUpdatesSupported));
+    assert!(matches!(output[2], VncEvent::Bell));
+    assert_eq!(output.len(), 3);
+
+    let mut wire = Vec::new();
+    ClientMsg::Fence(3, vec![7, 9]).write(&mut wire).await.unwrap();
+    assert_eq!(wire, [248, 0, 0, 0, 0, 0, 0, 3, 2, 7, 9]);
+    wire.clear();
+    let rect = Rect { x: 0, y: 0, width: 0x102, height: 3 };
+    ClientMsg::EnableContinuousUpdates(rect).write(&mut wire).await.unwrap();
+    assert_eq!(wire, [150, 1, 0, 0, 0, 0, 1, 2, 0, 3]);
 }

@@ -19,7 +19,9 @@ use tokio_util::compat::*;
 use tracing::*;
 
 use crate::{codec, PixelFormat, Rect, VncEncoding, VncError, VncEvent, X11Event};
-const NETWORK_CHANNEL_SIZE: usize = 4096;
+// BalauDeck patch: was 4096 reads of up to 64 KB, a backlog of stale screens
+// when decoding falls behind. Left in the socket, the server notices and merges.
+const NETWORK_CHANNEL_SIZE: usize = 64;
 const INPUT_CHANNEL_SIZE: usize = 4096;
 // BalauDeck patch: was 2. With two slots the decoder stalls on every hand-over
 // while the client drains, which capped a busy screen (video) at a few
@@ -229,6 +231,14 @@ impl VncInner {
                     },
                     0, // non-incremental: server sends entire framebuffer
                 ),
+                X11Event::ContinuousUpdates => ClientMsg::EnableContinuousUpdates(Rect {
+                    x: 0,
+                    y: 0,
+                    width,
+                    height,
+                }),
+                // Bit 31 marks a request; the reply keeps only the known flags.
+                X11Event::Fence(flags, data) => ClientMsg::Fence(flags & 7, data),
                 X11Event::KeyEvent(key) => ClientMsg::KeyEvent(key.keycode, key.down),
                 X11Event::ExtendedKeyEvent(keysym, keycode, down) => {
                     ClientMsg::ExtendedKeyEvent(keysym, keycode, down)
@@ -391,6 +401,14 @@ impl VncClient {
         self.inner.lock().await.poll_event().await
     }
 
+    /// BalauDeck patch: the event queue itself, to wait on without holding the
+    /// client lock that [Self::input] needs. Empties [Self::recv_event] and
+    /// [Self::poll_event], which report the client as closed from then on.
+    pub async fn take_events(&self) -> Receiver<VncEvent> {
+        let (_, closed) = channel(1);
+        std::mem::replace(&mut self.inner.lock().await.output_ch, closed)
+    }
+
     /// Stop the VNC engine and release resources
     ///
     pub async fn close(&self) -> Result<(), VncError> {
@@ -530,6 +548,9 @@ where
             ServerMsg::FramebufferUpdate(rect_num) => {
                 let mut updates = crate::desktop::UpdateBatch::default();
                 let mut framebuffer_changed = false;
+                if rect_num > 0 {
+                    output_func(VncEvent::UpdateStart).await?;
+                }
                 for _ in 0..rect_num {
                     let rect = ImageRect::read(stream).await?;
                     if rect.encoding != VncEncoding::Raw && !encodings.contains(&rect.encoding) {
@@ -645,6 +666,18 @@ where
                     }
                     desktop.observe(&update);
                     output_func(VncEvent::DesktopUpdate(update)).await?;
+                }
+                if rect_num > 0 {
+                    output_func(VncEvent::UpdateEnd).await?;
+                }
+            }
+            ServerMsg::EndOfContinuousUpdates => {
+                output_func(VncEvent::ContinuousUpdatesSupported).await?;
+            }
+            ServerMsg::Fence(flags, data) => {
+                // Only requests need an answer.
+                if flags & 1 << 31 != 0 {
+                    output_func(VncEvent::Fence(flags, data)).await?;
                 }
             }
             // SetColorMapEntries,

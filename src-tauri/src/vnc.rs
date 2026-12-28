@@ -30,17 +30,20 @@ use vnc::{PixelFormat, VncClient, VncConnector, VncEncoding, VncError, VncEvent,
 use crate::profiles::VncProfile;
 use crate::rdp::{error_chain, Framebuffer, Rect, Stats, ACK_TIMEOUT};
 
-/// How often the engine is polled for decoded updates. vnc-rs's blocking
-/// `recv_event` holds the client lock while it waits, which would stall input.
-const POLL: Duration = Duration::from_millis(4);
-/// The next incremental update request goes out as soon as pixels arrive, so
-/// one is always waiting at the server (it answers when something changes) —
-/// the screen isn't held back by a request round trip or by the pane drawing.
-/// While the screen is idle a request is re-sent this often, in case a server
-/// dropped one.
+/// Servers without continuous updates answer one request with one update. The
+/// next request goes out as soon as an update starts arriving, so one is always
+/// waiting there. While the screen is idle it is re-sent this often, in case a
+/// server dropped one.
 const REFRESH_IDLE: Duration = Duration::from_millis(500);
-/// A large update arrives over several polls; don't ask again on every one.
-const REFRESH_MIN: Duration = Duration::from_millis(12);
+/// While the screen is changing, more requests follow at this pace: with one
+/// per update, a link with a 50 ms round trip shows 20 frames a second at most.
+/// The server merges those it has no change for yet.
+const REFRESH_BUSY: Duration = Duration::from_millis(16);
+/// The screen counts as changing for this long after an update.
+const BUSY: Duration = Duration::from_millis(250);
+/// A frame is drawn when an update is complete. One that takes longer than this
+/// to arrive (a full screen over a slow link) is drawn as it comes in.
+const PARTIAL_FRAME: Duration = Duration::from_millis(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 // ---- session registry --------------------------------------------------------
@@ -84,7 +87,8 @@ struct Session {
     input: StdMutex<InputState>,
     view_only: bool,
     clipboard: bool,
-    app: AppHandle,
+    /// None only in tests, which run the pump without an app.
+    app: Option<AppHandle>,
     last_remote: StdMutex<Option<String>>,
     last_local: StdMutex<Option<String>>,
     tunnel_id: Option<String>,
@@ -113,8 +117,6 @@ struct VncTrace {
     copies: u32,
     /// Most rectangles taken in one drain of the engine's queue.
     max_drain: u32,
-    /// Drains that found the queue empty while an update was still arriving.
-    starved: u32,
     /// Longest wait between two rectangles of the same burst.
     max_gap: Duration,
     last_rect: Option<Instant>,
@@ -136,7 +138,6 @@ impl VncTrace {
             jpeg: 0,
             copies: 0,
             max_drain: 0,
-            starved: 0,
             max_gap: Duration::ZERO,
             last_rect: None,
             acks: 0,
@@ -185,7 +186,6 @@ impl VncTrace {
             "jpeg": self.jpeg,
             "copies": self.copies,
             "max_drain": self.max_drain,
-            "starved": self.starved,
             "max_gap_ms": ms(self.max_gap),
             "ack_avg_ms": if self.acks > 0 { ms(self.ack_total / self.acks) } else { 0.0 },
             "ack_max_ms": ms(self.ack_max),
@@ -361,28 +361,10 @@ pub async fn vnc_connect(
         let _ = tcp.set_nodelay(true);
         let mut connector = VncConnector::<_, AuthFuture>::new(tcp)
             .allow_shared(profile.shared.unwrap_or(true))
-            .set_pixel_format(PixelFormat::rgba())
-            // Preference order. Tight first: vnc-rs decodes a full ZRLE screen
-            // ~14× slower than a Tight one (measured: ~400 ms vs ~29 ms for
-            // 1280×800 from TigerVNC), which is what made sessions lag.
-            .add_encoding(VncEncoding::CopyRect)
-            .add_encoding(VncEncoding::Tight)
-            .add_encoding(VncEncoding::Zrle)
-            .add_encoding(VncEncoding::Trle)
-            .add_encoding(VncEncoding::Raw)
-            .add_encoding(VncEncoding::CursorPseudo)
-            .add_encoding(VncEncoding::DesktopSizePseudo)
-            .add_encoding(VncEncoding::ExtendedDesktopSizePseudo)
-            .add_encoding(VncEncoding::LastRectPseudo)
-            .add_encoding(VncEncoding::ExtendedKeyEventPseudo);
-        // Tight JPEG for photo-like areas (video, wallpapers): without a
-        // quality level the server sends them as lossless zlib, several times
-        // the data. "lossless" keeps that.
-        let (jpeg, zlib) = quality_levels(profile.quality.as_deref());
-        if let Some(q) = jpeg {
-            connector = connector.add_encoding(VncEncoding::quality_level(q));
+            .set_pixel_format(PixelFormat::rgba());
+        for e in encodings(profile.quality.as_deref()) {
+            connector = connector.add_encoding(e);
         }
-        connector = connector.add_encoding(VncEncoding::compress_level(zlib));
         if let Some(pw) = &password {
             connector = connector.set_auth_method(std::future::ready(Ok(pw.clone())));
             if !user.is_empty() {
@@ -417,7 +399,7 @@ pub async fn vnc_connect(
         input: StdMutex::default(),
         view_only: profile.view_only.unwrap_or(false),
         clipboard: profile.clipboard.unwrap_or(true),
-        app: app.clone(),
+        app: Some(app.clone()),
         last_remote: StdMutex::new(None),
         last_local: StdMutex::new(None),
         tunnel_id: tunnel_id.clone(),
@@ -450,6 +432,31 @@ fn quality_levels(quality: Option<&str>) -> (Option<u8>, u8) {
     }
 }
 
+/// What the server may send, in order of preference, and the options it's told.
+fn encodings(quality: Option<&str>) -> Vec<VncEncoding> {
+    // Tight JPEG for photo-like areas (video, wallpapers): without a quality
+    // level the server sends them as lossless zlib, several times the data.
+    // "lossless" keeps that.
+    let (jpeg, zlib) = quality_levels(quality);
+    let mut out = vec![
+        VncEncoding::CopyRect,
+        VncEncoding::Tight,
+        VncEncoding::Zrle,
+        VncEncoding::Trle,
+        VncEncoding::Raw,
+        VncEncoding::CursorPseudo,
+        VncEncoding::DesktopSizePseudo,
+        VncEncoding::ExtendedDesktopSizePseudo,
+        VncEncoding::LastRectPseudo,
+        VncEncoding::ExtendedKeyEventPseudo,
+        VncEncoding::FencePseudo,
+        VncEncoding::ContinuousUpdatesPseudo,
+    ];
+    out.extend(jpeg.map(VncEncoding::quality_level));
+    out.push(VncEncoding::compress_level(zlib));
+    out
+}
+
 /// A Tight JPEG rectangle to 0x00RRGGBB pixels (sent when we ask for a quality
 /// level, see `quality_levels`); a bad one is skipped.
 fn jpeg_to_rgb32(data: &[u8]) -> Option<Vec<u32>> {
@@ -467,6 +474,27 @@ async fn pump(
     events: Channel<serde_json::Value>,
     follow: Option<(u16, u16)>,
 ) {
+    view(&session, &frames, &events, follow).await;
+
+    let state = app.state::<VncState>();
+    {
+        let mut map = state.sessions.lock().unwrap();
+        if map.get(&id).is_some_and(|s| Arc::ptr_eq(s, &session)) {
+            map.remove(&id);
+        }
+    }
+    if let Some(t) = &session.tunnel_id {
+        app.state::<crate::tunnel::TunnelState>().stop(t).await;
+    }
+}
+
+/// Run the session until it ends: server updates in, frames for the pane out.
+async fn view(
+    session: &Arc<Session>,
+    frames: &Channel<InvokeResponseBody>,
+    events: &Channel<serde_json::Value>,
+    follow: Option<(u16, u16)>,
+) {
     let mut fb = Framebuffer::default();
     let mut stats = Stats::new();
     let mut trace = VncTrace::new(std::env::var_os("BALAUDECK_VNC_TRACE").is_some());
@@ -476,99 +504,116 @@ async fn pump(
     let mut follow = follow;
     let mut reason: Option<String> = None;
     let client = session.client.clone();
+    let mut queue = client.take_events().await;
+    let mut batch = Vec::new();
+    // The server sends changes by itself; otherwise each update is asked for.
+    let mut continuous = false;
+    // An update is arriving; a finished one is waiting to be drawn.
+    let (mut updating, mut complete) = (false, false);
+    let mut dirty_since: Option<Instant> = None;
+    let mut last_update: Option<Instant> = None;
 
     'outer: loop {
-        // Decode whatever is ready.
-        let mut got_pixels = false;
+        let (mut refresh, mut resized, mut pixels) = (false, false, false);
         let mut drained = 0u32;
-        for _ in 0..512 {
-            match client.poll_event().await {
-                Ok(Some(ev)) => match ev {
-                    VncEvent::SetResolution(s) => {
-                        if fb.resize(s.width, s.height) {
-                            let _ = events.send(json!({ "type": "size", "width": s.width, "height": s.height }));
-                        }
-                        if !connected {
-                            connected = true;
-                            let _ = events.send(json!({ "type": "connected" }));
-                        }
+        for ev in batch.drain(..) {
+            match ev {
+                VncEvent::SetResolution(s) => {
+                    if fb.resize(s.width, s.height) {
+                        resized = true;
+                        let _ = events.send(json!({ "type": "size", "width": s.width, "height": s.height }));
                     }
-                    VncEvent::DesktopUpdate(u) => {
-                        if let Some(l) = u.layout {
-                            if fb.resize(l.width, l.height) {
-                                let _ = events.send(json!({ "type": "size", "width": l.width, "height": l.height }));
-                            }
-                        }
+                    if !connected {
+                        connected = true;
+                        let _ = events.send(json!({ "type": "connected" }));
                     }
-                    VncEvent::RawImage(r, data) => {
-                        got_pixels = true;
-                        drained += 1;
-                        trace.rect(r.width as u64 * r.height as u64);
-                        stats.update();
-                        fb.blit_rows(r.x as usize, r.y as usize, r.width as usize, r.height as usize, &rgba_to_rgb32(&data));
-                    }
-                    VncEvent::JpegImage(r, data) => {
-                        got_pixels = true;
-                        drained += 1;
-                        trace.jpeg += 1;
-                        trace.rect(r.width as u64 * r.height as u64);
-                        stats.update();
-                        if let Some(px) = jpeg_to_rgb32(&data) {
-                            fb.blit_rows(r.x as usize, r.y as usize, r.width as usize, r.height as usize, &px);
+                }
+                VncEvent::DesktopUpdate(u) => {
+                    if let Some(l) = u.layout {
+                        if fb.resize(l.width, l.height) {
+                            resized = true;
+                            let _ = events.send(json!({ "type": "size", "width": l.width, "height": l.height }));
                         }
                     }
-                    VncEvent::Copy(dst, src) => {
-                        got_pixels = true;
-                        drained += 1;
-                        trace.copies += 1;
-                        stats.update();
-                        fb.copy_within(
-                            Rect { x: dst.x, y: dst.y, w: dst.width, h: dst.height },
-                            Rect { x: src.x, y: src.y, w: src.width, h: src.height },
-                        );
+                }
+                VncEvent::RawImage(r, data) => {
+                    pixels = true;
+                    drained += 1;
+                    trace.rect(r.width as u64 * r.height as u64);
+                    stats.update();
+                    fb.blit_rows(r.x as usize, r.y as usize, r.width as usize, r.height as usize, &rgba_to_rgb32(&data));
+                }
+                VncEvent::JpegImage(r, data) => {
+                    pixels = true;
+                    drained += 1;
+                    trace.jpeg += 1;
+                    trace.rect(r.width as u64 * r.height as u64);
+                    stats.update();
+                    if let Some(px) = jpeg_to_rgb32(&data) {
+                        fb.blit_rows(r.x as usize, r.y as usize, r.width as usize, r.height as usize, &px);
                     }
-                    VncEvent::SetCursor(r, data) => {
-                        if r.width == 0 || r.height == 0 || data.is_empty() {
-                            let _ = events.send(json!({ "type": "pointer", "mode": "hidden" }));
-                        } else {
-                            let _ = events.send(json!({
-                                "type": "pointer", "mode": "bitmap",
-                                "width": r.width, "height": r.height, "hx": r.x, "hy": r.y,
-                                "rgba": base64::engine::general_purpose::STANDARD.encode(&data),
-                            }));
+                }
+                VncEvent::Copy(dst, src) => {
+                    pixels = true;
+                    drained += 1;
+                    trace.copies += 1;
+                    stats.update();
+                    fb.copy_within(
+                        Rect { x: dst.x, y: dst.y, w: dst.width, h: dst.height },
+                        Rect { x: src.x, y: src.y, w: src.width, h: src.height },
+                    );
+                }
+                VncEvent::SetCursor(r, data) => {
+                    if r.width == 0 || r.height == 0 || data.is_empty() {
+                        let _ = events.send(json!({ "type": "pointer", "mode": "hidden" }));
+                    } else {
+                        let _ = events.send(json!({
+                            "type": "pointer", "mode": "bitmap",
+                            "width": r.width, "height": r.height, "hx": r.x, "hy": r.y,
+                            "rgba": base64::engine::general_purpose::STANDARD.encode(&data),
+                        }));
+                    }
+                }
+                VncEvent::Text(text) => {
+                    if session.clipboard && !text.is_empty() {
+                        *session.last_remote.lock().unwrap() = Some(text.clone());
+                        use tauri_plugin_clipboard_manager::ClipboardExt as _;
+                        if session.app.as_ref().is_some_and(|a| a.clipboard().write_text(text.clone()).is_ok()) {
+                            let _ = events.send(json!({ "type": "clipboard", "chars": text.chars().count() }));
                         }
                     }
-                    VncEvent::Text(text) => {
-                        if session.clipboard && !text.is_empty() {
-                            *session.last_remote.lock().unwrap() = Some(text.clone());
-                            use tauri_plugin_clipboard_manager::ClipboardExt as _;
-                            if app.clipboard().write_text(text.clone()).is_ok() {
-                                let _ = events.send(json!({ "type": "clipboard", "chars": text.chars().count() }));
-                            }
-                        }
+                }
+                VncEvent::UpdateStart => {
+                    updating = true;
+                    if !continuous {
+                        refresh = true;
                     }
-                    VncEvent::Error(e) => {
-                        reason = Some(e);
+                }
+                VncEvent::UpdateEnd => {
+                    updating = false;
+                    complete |= !fb.dirty.is_empty();
+                }
+                VncEvent::ContinuousUpdatesSupported => {
+                    if !continuous {
+                        continuous = true;
+                        resized = true;
+                    }
+                }
+                VncEvent::Fence(flags, data) => {
+                    if client.input(X11Event::Fence(flags, data)).await.is_err() {
                         break 'outer;
                     }
-                    // Bell / pixel format: nothing to do.
-                    _ => {}
-                },
-                Ok(None) => {
-                    // Empty while a burst is still coming in (a rect within the
-                    // last few polls): the pump is waiting on the decoder.
-                    if trace.last_rect.is_some_and(|t| t.elapsed() < Duration::from_millis(20)) {
-                        trace.starved += 1;
-                    }
-                    break;
                 }
-                Err(e) => {
-                    if !session.stopped.load(Ordering::SeqCst) {
-                        reason = Some(error_chain(&e));
-                    }
+                VncEvent::Error(e) => {
+                    reason = Some(e);
                     break 'outer;
                 }
+                // Bell / pixel format: nothing to do.
+                _ => {}
             }
+        }
+        if pixels && dirty_since.is_none() {
+            dirty_since = Some(Instant::now());
         }
 
         trace.max_drain = trace.max_drain.max(drained);
@@ -584,10 +629,17 @@ async fn pump(
             });
         }
 
-        // Keep a request waiting at the server. A pane that draws slowly only
-        // means more changes merge into its next frame (see Framebuffer::mark).
-        let since = last_refresh.elapsed();
-        if connected && ((got_pixels && since >= REFRESH_MIN) || since >= REFRESH_IDLE) {
+        // The area is the whole desktop, so a new size has to be announced.
+        if continuous && resized && client.input(X11Event::ContinuousUpdates).await.is_err() {
+            break;
+        }
+        if refresh {
+            last_update = Some(Instant::now());
+        }
+        // Not in the middle of an update: the link or the decoder is behind then.
+        let ask_again = !continuous && !updating && last_update.is_some_and(|t| t.elapsed() < BUSY);
+        let every = if ask_again { REFRESH_BUSY } else { REFRESH_IDLE };
+        if connected && !continuous && (refresh || last_refresh.elapsed() >= every) {
             last_refresh = Instant::now();
             trace.requests += 1;
             if client.input(X11Event::Refresh).await.is_err() {
@@ -595,20 +647,31 @@ async fn pump(
             }
         }
 
-        if inflight.is_none() && !fb.dirty.is_empty() {
+        if inflight.is_some_and(|t| t.elapsed() > ACK_TIMEOUT) {
+            inflight = None;
+            trace.ack_timeouts += 1;
+        }
+        // One frame at a time; what arrives while the pane draws joins the next.
+        let late = dirty_since.is_some_and(|t| t.elapsed() >= PARTIAL_FRAME);
+        if inflight.is_none() && !fb.dirty.is_empty() && (complete || !updating || late) {
             let packet = fb.take_packet();
             stats.frame(packet.len());
             if frames.send(InvokeResponseBody::Raw(packet)).is_err() {
                 break; // pane gone
             }
             inflight = Some(Instant::now());
+            complete = false;
+            dirty_since = None;
         }
-        if inflight.is_some_and(|t| t.elapsed() > ACK_TIMEOUT) {
-            inflight = None;
-            trace.ack_timeouts += 1;
-        }
-        stats.report(&events);
-        trace.report(&events, &session);
+        stats.report(events);
+        trace.report(events, session);
+
+        // Nothing polls: this only bounds the wait for what has a deadline.
+        let wait = match dirty_since {
+            Some(t) if inflight.is_none() => PARTIAL_FRAME.saturating_sub(t.elapsed()).max(Duration::from_millis(1)),
+            _ => REFRESH_IDLE,
+        };
+        let wait = if ask_again { wait.min(REFRESH_BUSY.saturating_sub(last_refresh.elapsed())) } else { wait };
 
         tokio::select! {
             _ = session.ack.notified(), if inflight.is_some() => {
@@ -617,11 +680,14 @@ async fn pump(
                 }
             }
             _ = session.stop.notified() => break,
-            // While pixels are arriving, come straight back: vnc-rs hands
-            // decoded rects over a 2-slot channel, so sleeping POLL between
-            // drains capped a busy screen at ~2 rects per 4 ms (video lagged).
-            _ = tokio::task::yield_now(), if got_pixels => {}
-            _ = tokio::time::sleep(POLL), if !got_pixels => {}
+            n = queue.recv_many(&mut batch, 64) => if n == 0 {
+                // The connection closed (errors arrive as an event before this).
+                if !session.stopped.load(Ordering::SeqCst) {
+                    reason = Some(error_chain(&VncError::ClientNotRunning));
+                }
+                break;
+            },
+            _ = tokio::time::sleep(wait) => {}
         }
         if session.stopped.load(Ordering::SeqCst) {
             break;
@@ -636,17 +702,6 @@ async fn pump(
         None => {
             let _ = events.send(json!({ "type": "closed", "reason": "user initiated" }));
         }
-    }
-
-    let state = app.state::<VncState>();
-    {
-        let mut map = state.sessions.lock().unwrap();
-        if map.get(&id).is_some_and(|s| Arc::ptr_eq(s, &session)) {
-            map.remove(&id);
-        }
-    }
-    if let Some(t) = &session.tunnel_id {
-        app.state::<crate::tunnel::TunnelState>().stop(t).await;
     }
 }
 
@@ -990,7 +1045,7 @@ pub async fn vnc_clipboard_push(state: State<'_, VncState>, session_id: String, 
         Some(t) => Some(t),
         None => {
             use tauri_plugin_clipboard_manager::ClipboardExt as _;
-            s.app.clipboard().read_text().ok()
+            s.app.as_ref().and_then(|a| a.clipboard().read_text().ok())
         }
     };
     let Some(text) = text.filter(|t| !t.is_empty()) else { return Ok(false) };
@@ -1282,5 +1337,143 @@ mod tests {
             fb.w, fb.h, times[times.len() / 2], times[0], times[times.len() - 1]
         );
         let _ = client.close().await;
+    }
+
+    /// A link with `delay` each way in front of `addr`; returns its address.
+    async fn slow_link(addr: String, delay: Duration) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let at = l.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            let (near, _) = l.accept().await.unwrap();
+            let far = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let _ = (near.set_nodelay(true), far.set_nodelay(true));
+            let ((nr, nw), (fr, fw)) = (near.into_split(), far.into_split());
+            for (mut r, mut w) in [(nr, fw), (fr, nw)] {
+                let (tx, mut rx) = tokio::sync::mpsc::channel::<(Instant, Vec<u8>)>(256);
+                tokio::spawn(async move {
+                    let mut buf = vec![0; 65536];
+                    while let Ok(n @ 1..) = r.read(&mut buf).await {
+                        if tx.send((Instant::now() + delay, buf[..n].to_vec())).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    while let Some((t, d)) = rx.recv().await {
+                        tokio::time::sleep_until(t.into()).await;
+                        if w.write_all(&d).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        at
+    }
+
+    /// How long a key press takes to show, through the real pump and a pane
+    /// that draws at 60 Hz. The server runs a program that turns two squares
+    /// on a key press, the second 4 ms after the first.
+    /// `BD_VNC_LAG=host:port [BD_VNC_DELAY=ms each way] [BD_VNC_ONLY=zrle|mac]`
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn key_to_screen_live() {
+        let var = |k: &str| std::env::var(k).ok();
+        let delay = var("BD_VNC_DELAY").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let addr = slow_link(var("BD_VNC_LAG").unwrap(), Duration::from_millis(delay)).await;
+        let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+        tcp.set_nodelay(true).unwrap();
+        let mut c = VncConnector::<_, AuthFuture>::new(tcp).set_pixel_format(PixelFormat::rgba());
+        // "zrle": without Tight; "mac": what macOS offers, no continuous updates either.
+        let only = var("BD_VNC_ONLY").unwrap_or_default();
+        for e in encodings(None).into_iter().filter(|e| match e {
+            VncEncoding::Tight => only != "zrle" && only != "mac",
+            VncEncoding::FencePseudo | VncEncoding::ContinuousUpdatesPseudo => only != "mac",
+            _ => true,
+        }) {
+            c = c.add_encoding(e);
+        }
+        let client = c.build().unwrap().try_start().await.unwrap().finish().unwrap();
+        let session = Arc::new(Session {
+            client: client.clone(),
+            ack: Arc::default(),
+            stop: Arc::default(),
+            stopped: AtomicBool::new(false),
+            input: StdMutex::default(),
+            view_only: false,
+            clipboard: false,
+            app: None,
+            last_remote: StdMutex::default(),
+            last_local: StdMutex::default(),
+            tunnel_id: None,
+            input_events: AtomicU64::new(0),
+            input_wait_max_us: AtomicU64::new(0),
+        });
+        // The pane: remembers the two pixels, acks on its next 60 Hz tick.
+        let seen: Arc<StdMutex<([u8; 2], [Instant; 2], u32)>> = Arc::new(StdMutex::new(([9; 2], [Instant::now(); 2], 0)));
+        let (pane, ack, start) = (seen.clone(), session.ack.clone(), Instant::now());
+        let rt = tokio::runtime::Handle::current();
+        let frames = Channel::new(move |body| {
+            let InvokeResponseBody::Raw(b) = body else { return Ok(()) };
+            let u = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]) as usize;
+            let mut p = pane.lock().unwrap();
+            p.2 += 1;
+            let mut o = 8;
+            for _ in 0..u(2) {
+                let (x, y, w, h) = (u(o), u(o + 2), u(o + 4), u(o + 6));
+                for (i, (px, py)) in [(130, 130), (330, 130)].into_iter().enumerate() {
+                    if (x..x + w).contains(&px) && (y..y + h).contains(&py) {
+                        let v = b[o + 8 + ((py - y) * w + px - x) * 4];
+                        if v != p.0[i] {
+                            p.0[i] = v;
+                            p.1[i] = Instant::now();
+                        }
+                    }
+                }
+                o += 8 + w * h * 4;
+            }
+            let ack = ack.clone();
+            let tick = 16_667 - start.elapsed().as_micros() as u64 % 16_667;
+            rt.spawn(async move {
+                tokio::time::sleep(Duration::from_micros(tick)).await;
+                ack.notify_one();
+            });
+            Ok(())
+        });
+        let s = session.clone();
+        let task = tokio::spawn(async move { view(&s, &frames, &Channel::new(|_| Ok(())), None).await });
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        let f0 = seen.lock().unwrap().2;
+        let t0 = Instant::now();
+        let mut lag = [vec![], vec![]];
+        for i in 0..60u64 {
+            let was = seen.lock().unwrap().0;
+            let t = Instant::now();
+            for down in [true, false] {
+                client.input(X11Event::KeyEvent((0x61, down).into())).await.unwrap();
+            }
+            while t.elapsed() < Duration::from_millis(1200) {
+                let p = seen.lock().unwrap();
+                if (0..2).all(|i| p.0[i] != was[i]) {
+                    break;
+                }
+                drop(p);
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            let p = *seen.lock().unwrap();
+            for k in 0..2 {
+                lag[k].push(if p.0[k] == was[k] { 9999.0 } else { (p.1[k] - t).as_secs_f64() * 1000.0 });
+            }
+            tokio::time::sleep(Duration::from_millis(37 + i * 7 % 50)).await;
+        }
+        let fps = (seen.lock().unwrap().2 - f0) as f64 / t0.elapsed().as_secs_f64();
+        for (n, l) in ["first", "second"].iter().zip(&mut lag) {
+            l.sort_by(f64::total_cmp);
+            println!("LAG {n}: median {:.0} ms, p90 {:.0} ms, worst {:.0} ms", l[30], l[54], l[59]);
+        }
+        println!("LAG frames: {fps:.0}/s");
+        end(&session);
+        task.await.unwrap();
     }
 }
