@@ -1050,9 +1050,15 @@ pub async fn ftp_remove(state: State<'_, FtpState>, id: String, path: String, is
         .await
         .map(|items| items.iter().any(|i| i.name == leaf && i.is_link))
         .unwrap_or(false);
-    if !is_dir || is_link {
-        return f.rm(&root).await.map_err(|e| ftp_err("remove failed", e));
+    remove_path(f, &root, is_dir && !is_link).await
+}
+
+/// Delete a file, or a folder and everything in it (links as links).
+async fn remove_path(f: &mut Ftp, root: &str, is_dir: bool) -> Result<(), String> {
+    if !is_dir {
+        return f.rm(root).await.map_err(|e| ftp_err("remove failed", e));
     }
+    let root = root.to_string();
     // Files first, then directories deepest-first.
     let mut dirs = vec![root.clone()];
     let mut stack = vec![root];
@@ -1072,6 +1078,203 @@ pub async fn ftp_remove(state: State<'_, FtpState>, id: String, path: String, is
         f.rmdir(d).await.map_err(|e| ftp_err(&format!("remove {d} failed"), e))?;
     }
     Ok(())
+}
+
+/// Whether `path` exists, asked of its parent's listing: SIZE and MDTM don't
+/// cover folders and aren't on every server.
+async fn lookup(f: &mut Ftp, path: &str) -> Result<Option<Item>, String> {
+    let (dir, leaf) = path.rsplit_once('/').unwrap_or((".", path));
+    let dir = if dir.is_empty() { "/" } else { dir };
+    let items = list_items(f, dir).await.map_err(|e| ftp_err(&format!("list {dir} failed"), e))?;
+    Ok(items.into_iter().find(|i| i.name == leaf))
+}
+
+/// Copy one file: with the server's own `SITE CPFR`/`CPTO` (ProFTPD's mod_copy
+/// and a few others), else by reading on one connection and writing on another.
+/// `site` turns false once the server refuses. Ok(false) = cancelled.
+#[allow(clippy::too_many_arguments)]
+async fn copy_file(
+    rd: &mut Ftp,
+    wr: &mut Option<Ftp>,
+    cfg: &FtpCfg,
+    from: &str,
+    to: &str,
+    size: u64,
+    site: &mut bool,
+    p: &mut transfers::Progress<'_>,
+) -> Result<bool, String> {
+    if *site {
+        let more = rd.custom_command(format!("SITE CPFR {from}"), &[Status::RequestFilePending]).await;
+        if more.is_ok()
+            && rd
+                .custom_command(format!("SITE CPTO {to}"), &[Status::RequestedFileActionOk, Status::CommandOk])
+                .await
+                .is_ok()
+        {
+            p.add(size);
+            return Ok(true);
+        }
+        *site = false;
+    }
+    if wr.is_none() {
+        *wr = Some(open(cfg).await?);
+    }
+    let w = wr.as_mut().expect("opened above");
+    let mut src = rd.retr_as_stream(from).await.map_err(|e| ftp_err(&format!("read {from} failed"), e))?;
+    let mut dst = w.put_with_stream(to).await.map_err(|e| ftp_err(&format!("write {to} failed"), e))?;
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        if p.cancelled() {
+            // Both connections are dropped by the caller; close the upload so
+            // the server lets go of the file before it is removed.
+            let _ = dst.finish().await;
+            return Ok(false);
+        }
+        let n = src.read(&mut buf).await.map_err(|e| format!("read {from} failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        dst.write_all(&buf[..n]).await.map_err(|e| format!("write {to} failed: {e}"))?;
+        p.add(n as u64);
+    }
+    dst.finish().await.map_err(|e| ftp_err(&format!("write {to} failed"), e))?;
+    src.finish().await.map_err(|e| ftp_err(&format!("read {from} failed"), e))?;
+    Ok(true)
+}
+
+/// Copy a file or folder to a new path on the same server. Never overwrites:
+/// the copy is built under a temporary name and renamed when complete.
+async fn copy_on_server(cfg: &FtpCfg, from: &str, to: &str, p: &mut transfers::Progress<'_>) -> Result<bool, String> {
+    let (from, to) = crate::sftp::check_target(from, to)?;
+    let mut rd = open(cfg).await?;
+    let mut wr: Option<Ftp> = None;
+    let item = lookup(&mut rd, &from).await?.ok_or_else(|| format!("{from} not found"))?;
+    if item.is_link {
+        close(rd).await;
+        return Err(format!("{from} is a link; FTP can't copy links"));
+    }
+    if lookup(&mut rd, &to).await?.is_some() {
+        close(rd).await;
+        return Err(format!("{to} already exists"));
+    }
+    let tmp = crate::sftp::temp_beside(&to);
+    let mut skipped_links = 0;
+    let work = async {
+        let mut site = true;
+        if !item.is_dir {
+            p.total = Some(item.size);
+            return copy_file(&mut rd, &mut wr, cfg, &from, &tmp, item.size, &mut site, p).await;
+        }
+        rd.mkdir(&tmp).await.map_err(|e| ftp_err(&format!("write to {to} failed"), e))?;
+        let mut files = Vec::new();
+        let mut total = 0;
+        let mut stack = vec![(from.clone(), tmp.clone())];
+        while let Some((src, dst)) = stack.pop() {
+            if p.cancelled() {
+                return Ok(false);
+            }
+            for i in list_items(&mut rd, &src).await.map_err(|e| ftp_err(&format!("list {src} failed"), e))? {
+                let (s, d) = (join_remote(&src, &i.name), join_remote(&dst, &i.name));
+                if i.is_link {
+                    skipped_links += 1;
+                } else if i.is_dir {
+                    rd.mkdir(&d).await.map_err(|e| ftp_err(&format!("mkdir {d} failed"), e))?;
+                    stack.push((s, d));
+                } else {
+                    total += i.size;
+                    files.push((s, d, i.size));
+                }
+            }
+        }
+        // A copy without them would look complete, so don't pretend.
+        if skipped_links > 0 {
+            return Err(format!("{from} holds {skipped_links} link(s), which FTP can't copy"));
+        }
+        p.total = Some(total);
+        for (s, d, size) in &files {
+            if p.cancelled() || !copy_file(&mut rd, &mut wr, cfg, s, d, *size, &mut site, p).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    .await;
+    if let Ok(true) = work {
+        // RNTO replaces an existing file on many servers: look once more.
+        let taken = lookup(&mut rd, &to).await?.is_some();
+        let named = if taken {
+            Err(format!("{to} already exists"))
+        } else {
+            rd.rename(&tmp, &to).await.map_err(|e| ftp_err(&format!("write to {to} failed"), e))
+        };
+        if named.is_ok() {
+            close(rd).await;
+            if let Some(w) = wr {
+                close(w).await;
+            }
+            return Ok(true);
+        }
+        let _ = remove_path(&mut rd, &tmp, item.is_dir).await;
+        return named.map(|_| true);
+    }
+    // An interrupted transfer leaves its connections mid-reply: clean up on a new one.
+    drop(rd);
+    drop(wr);
+    if let Ok(mut f) = open(cfg).await {
+        let _ = remove_path(&mut f, &tmp, item.is_dir).await;
+        close(f).await;
+    }
+    work
+}
+
+/// Copy a file or folder on the server, without a local copy.
+#[tauri::command]
+pub async fn ftp_copy(
+    app: AppHandle,
+    state: State<'_, FtpState>,
+    id: String,
+    from: String,
+    to: String,
+    job_id: Option<String>,
+) -> Result<(), String> {
+    let c = conn(&state, &id).await?;
+    let name = to.rsplit('/').next().unwrap_or(&to).to_string();
+    let mut p = transfers::Progress::new(&app, job_id.as_deref(), &name);
+    p.start();
+    let res = copy_on_server(&c.cfg, &from, &to, &mut p).await;
+    p.finish(res)
+}
+
+async fn move_on_server(c: &FtpConn, from: &str, to: &str) -> Result<bool, String> {
+    let (from, to) = crate::sftp::check_target(from, to)?;
+    on_browse(c, |f| {
+        Box::pin(async move {
+            // RNTO replaces an existing file on many servers.
+            if lookup(f, &to).await?.is_some() {
+                return Err(format!("{to} already exists"));
+            }
+            f.rename(&from, &to).await.map(|_| true).map_err(|e| ftp_err("move failed", e))
+        })
+    })
+    .await
+}
+
+/// Move a file or folder on the server (RNFR/RNTO).
+#[tauri::command]
+pub async fn ftp_move(
+    app: AppHandle,
+    state: State<'_, FtpState>,
+    id: String,
+    from: String,
+    to: String,
+    job_id: Option<String>,
+) -> Result<(), String> {
+    let c = conn(&state, &id).await?;
+    let name = to.rsplit('/').next().unwrap_or(&to).to_string();
+    let mut p = transfers::Progress::new(&app, job_id.as_deref(), &name);
+    p.start();
+    let res = move_on_server(&c, &from, &to).await;
+    p.finish(res)
 }
 
 #[tauri::command]
@@ -1194,6 +1397,69 @@ mod tests {
             close(f).await;
         }
         let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+
+    /// Live: BD_FTP_COPY=host:port:user:password (throwaway server; the
+    /// account may write to its home). BD_FTP_SITE=1: it has mod_copy.
+    #[tokio::test]
+    #[ignore]
+    async fn copy_and_move_live() {
+        let spec = std::env::var("BD_FTP_COPY").unwrap();
+        let v: Vec<&str> = spec.splitn(4, ':').collect();
+        let cfg = FtpCfg {
+            host: v[0].into(),
+            port: v[1].parse().unwrap(),
+            user: v[2].into(),
+            password: v[3].into(),
+            security: FtpSecurity::None,
+            passive: true,
+            insecure_tls: false,
+        };
+        let mut f = open(&cfg).await.unwrap();
+        let root = format!("{}/bd ftp copy {}", f.pwd().await.unwrap().trim_end_matches('/'), v[1]);
+        let _ = remove_path(&mut f, &root, true).await;
+        for d in ["", "/src", "/src/sub", "/dst"] {
+            f.mkdir(&format!("{root}{d}")).await.unwrap();
+        }
+        let big: Vec<u8> = (0..3_000_001u32).map(|i| (i % 251) as u8).collect();
+        f.put_file(format!("{root}/src/sub/big.bin"), &mut &big[..]).await.unwrap();
+        f.put_file(format!("{root}/src/a b.txt"), &mut &b"hello"[..]).await.unwrap();
+        let site = f.custom_command(format!("SITE CPFR {root}/src/a b.txt"), &[Status::RequestFilePending]).await.is_ok();
+        assert_eq!(site, std::env::var("BD_FTP_SITE").is_ok());
+        close(f).await;
+
+        let copy = |from: String, to: String, job: Option<&'static str>| {
+            let cfg = cfg.clone();
+            async move { copy_on_server(&cfg, &from, &to, &mut transfers::Progress::detached_job("t", job)).await }
+        };
+        assert_eq!(copy(format!("{root}/src"), format!("{root}/dst/tree"), None).await, Ok(true));
+        assert_eq!(copy(format!("{root}/src/sub/big.bin"), format!("{root}/dst/one.bin"), None).await, Ok(true));
+        assert!(copy(format!("{root}/src/a b.txt"), format!("{root}/dst/one.bin"), None).await.unwrap_err().contains("already exists"));
+        assert!(copy(format!("{root}/nope"), format!("{root}/dst/n"), None).await.is_err());
+        transfers::register("bd-ftp-cancel");
+        transfers::cancel("bd-ftp-cancel");
+        let r = copy(format!("{root}/src"), format!("{root}/dst/never"), Some("bd-ftp-cancel")).await;
+        transfers::clear("bd-ftp-cancel");
+        assert_eq!(r, Ok(false));
+
+        let c = FtpConn { ctrl: Mutex::new(Ctrl { ftp: Some(open(&cfg).await.unwrap()), last: Instant::now() }), cfg: cfg.clone() };
+        let e = move_on_server(&c, &format!("{root}/src/a b.txt"), &format!("{root}/dst/one.bin")).await.unwrap_err();
+        assert!(e.contains("already exists"));
+        assert_eq!(move_on_server(&c, &format!("{root}/src"), &format!("{root}/dst/moved")).await, Ok(true));
+
+        let mut f = open(&cfg).await.unwrap();
+        for p in ["one.bin", "tree/sub/big.bin", "moved/sub/big.bin"] {
+            let mut st = f.retr_as_stream(format!("{root}/dst/{p}")).await.unwrap();
+            let mut got = Vec::new();
+            st.read_to_end(&mut got).await.unwrap();
+            st.finish().await.unwrap();
+            assert!(got == big, "{p}");
+        }
+        let mut names: Vec<_> = list_items(&mut f, &format!("{root}/dst")).await.unwrap().into_iter().map(|i| i.name).collect();
+        names.sort();
+        assert_eq!(names, ["moved", "one.bin", "tree"]);
+        remove_path(&mut f, &root, true).await.unwrap();
+        close(f).await;
     }
 
     #[test]

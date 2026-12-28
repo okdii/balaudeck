@@ -1283,6 +1283,343 @@ async fn remove_tree(sftp: &russh_sftp::client::SftpSession, root: &str) -> Resu
     Ok(removed)
 }
 
+// ---- copy / move on the server ---------------------------------------------------
+
+/// Check a copy/move target: not the source itself, nor inside it.
+pub(crate) fn check_target(from: &str, to: &str) -> Result<(String, String), String> {
+    let from = from.trim_end_matches('/').to_string();
+    let to = to.trim_end_matches('/').to_string();
+    if from.is_empty() || to.is_empty() {
+        return Err("can't copy or move /".into());
+    }
+    if from == to {
+        return Err("the source and destination are the same".into());
+    }
+    if to.starts_with(&format!("{from}/")) {
+        return Err("can't put a folder inside itself".into());
+    }
+    Ok((from, to))
+}
+
+/// Where a copy is built before it gets its real name: beside the destination,
+/// under a name nothing else has. A cancelled or failed copy therefore never
+/// leaves a half-written file under the real name.
+pub(crate) fn temp_beside(to: &str) -> String {
+    let dir = to.rsplit_once('/').map_or("", |(d, _)| d);
+    format!("{dir}/.balaudeck-copy-{}", Uuid::new_v4().simple())
+}
+
+/// Copy `from` to `tmp` with the server's own `cp`, so nothing travels through
+/// this device. `tmp` was made over SFTP: seeing that unique name proves the
+/// shell and SFTP share a filesystem view (a chrooted SFTP doesn't).
+/// Ok(None) = this server can't do it (no shell, no access, cp failed).
+async fn copy_with_cp(
+    c: &SftpConn,
+    from: &str,
+    tmp: &str,
+    is_dir: bool,
+    mut progress: impl FnMut(Option<u64>),
+    cancelled: impl Fn() -> bool,
+) -> Option<bool> {
+    let q = crate::ssh::sh_quote;
+    let (src, dst) = if is_dir { (format!("{from}/."), format!("{tmp}/")) } else { (from.to_string(), tmp.to_string()) };
+    // Runs in the background so its pid is known, to stop it on cancel.
+    let script = format!(
+        "[ -e {} ] || exit 3\ncp {} -- {} {} </dev/null >/dev/null 2>&1 &\np=$!; echo pid=$p; wait $p; echo rc=$?",
+        q(tmp),
+        if is_dir { "-pPR" } else { "-pP" },
+        q(&src),
+        q(&dst)
+    );
+    let mut ch = c.ssh.handle.channel_open_session().await.ok()?;
+    ch.exec(true, format!("sh -c {}", q(&script)).as_bytes()).await.ok()?;
+    let mut out = String::new();
+    let started = std::time::Instant::now();
+    loop {
+        match timeout(Duration::from_millis(500), ch.wait()).await {
+            Ok(Some(russh::ChannelMsg::Data { data })) => out.push_str(&String::from_utf8_lossy(&data)),
+            Ok(Some(russh::ChannelMsg::Close)) | Ok(None) => break,
+            Ok(Some(_)) => {}
+            Err(_) => {
+                let pid = out.lines().find_map(|l| l.strip_prefix("pid=")).and_then(|p| p.trim().parse::<u32>().ok());
+                match pid {
+                    // An exec that never starts (a forced command, say) isn't a shell.
+                    None if started.elapsed() > Duration::from_secs(10) || cancelled() => {
+                        let _ = ch.close().await;
+                        return if cancelled() { Some(false) } else { None };
+                    }
+                    None => {}
+                    Some(pid) if cancelled() => {
+                        let _ = crate::ssh::exec_capture_limit(&c.ssh.handle, &format!("kill {pid}"), 1024).await;
+                        // Let it go before the temporary copy is removed.
+                        let _ = timeout(Duration::from_secs(5), async { while ch.wait().await.is_some() {} }).await;
+                        return Some(false);
+                    }
+                    Some(_) => progress(if is_dir { None } else { Some(remote_size(&c.sftp, tmp).await) }),
+                }
+            }
+        }
+    }
+    out.lines().any(|l| l.trim() == "rc=0").then_some(true)
+}
+
+/// Copy one file by reading and writing it over SFTP. Nothing is stored here,
+/// but the bytes do pass through this device. Ok(false) = cancelled.
+async fn copy_streamed(
+    sftp: &SftpSession,
+    from: &str,
+    to: &str,
+    mut moved: impl FnMut(u64),
+    cancelled: &impl Fn() -> bool,
+) -> Result<bool, String> {
+    let mut src = sftp.open(from).await.map_err(|e| format!("read {from} failed: {e}"))?;
+    let mut dst = sftp.create(to).await.map_err(|e| format!("write {to} failed: {e}"))?;
+    let mut buf = vec![0u8; CHUNK];
+    let done = loop {
+        if cancelled() {
+            break false;
+        }
+        let n = src.read(&mut buf).await.map_err(|e| format!("read {from} failed: {e}"))?;
+        if n == 0 {
+            break true;
+        }
+        dst.write_all(&buf[..n]).await.map_err(|e| format!("write {to} failed: {e}"))?;
+        moved(n as u64);
+    };
+    dst.shutdown().await.map_err(|e| format!("write {to} failed: {e}"))?;
+    let _ = src.shutdown().await;
+    Ok(done)
+}
+
+/// Create a symlink. OpenSSH (and the servers that follow it) takes the target
+/// first, the reverse of the SFTP draft whose names russh-sftp uses.
+async fn make_link(sftp: &SftpSession, target: String, link: &str) -> Result<(), russh_sftp::client::error::Error> {
+    sftp.symlink(target, link).await
+}
+
+/// Give a copy its source's permissions and times (best effort).
+async fn copy_attrs(sftp: &SftpSession, from: &russh_sftp::protocol::FileAttributes, to: &str) {
+    let mut a = russh_sftp::protocol::FileAttributes::empty();
+    a.permissions = from.permissions.map(|p| p & 0o7777);
+    a.atime = from.atime.or(from.mtime);
+    a.mtime = from.mtime;
+    let _ = sftp.set_metadata(to, a).await;
+}
+
+/// Copy a folder's contents into the existing `tmp`, file by file.
+async fn copy_tree_streamed(
+    sftp: &SftpSession,
+    from: &str,
+    tmp: &str,
+    p: &mut transfers::Progress<'_>,
+    job: Option<&str>,
+) -> Result<bool, String> {
+    let cancelled = || job.is_some_and(transfers::is_cancelled);
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    let mut links = Vec::new();
+    let mut total = 0;
+    let mut stack = vec![(from.to_string(), tmp.to_string())];
+    while let Some((src, dst)) = stack.pop() {
+        if cancelled() {
+            return Ok(false);
+        }
+        for e in sftp.read_dir(&src).await.map_err(|e| format!("read {src} failed: {e}"))? {
+            let name = e.file_name();
+            if name == "." || name == ".." {
+                continue;
+            }
+            let (s, d) = (join_remote(&src, &name), join_remote(&dst, &name));
+            let kind = e.file_type();
+            if kind.is_symlink() {
+                links.push((s, d));
+            } else if kind.is_dir() {
+                sftp.create_dir(&d).await.map_err(|e| format!("mkdir {d} failed: {e}"))?;
+                dirs.push((e.metadata().clone(), d.clone()));
+                stack.push((s, d));
+            } else if kind.is_file() {
+                total += e.metadata().size.unwrap_or(0);
+                files.push((s, d, e.metadata().clone()));
+            } else {
+                return Err(format!("{s} is a device, socket or pipe and can't be copied"));
+            }
+        }
+    }
+    p.total = Some(total);
+    for (s, d, meta) in &files {
+        if !copy_streamed(sftp, s, d, |n| p.add(n), &cancelled).await? {
+            return Ok(false);
+        }
+        copy_attrs(sftp, meta, d).await;
+    }
+    for (s, d) in &links {
+        let target = sftp.read_link(s).await.map_err(|e| format!("read link {s} failed: {e}"))?;
+        make_link(sftp, target, d).await.map_err(|e| format!("link {d} failed: {e}"))?;
+    }
+    // Deepest first, after their contents: writing into a folder changes its time.
+    for (meta, d) in dirs.iter().rev() {
+        copy_attrs(sftp, meta, d).await;
+    }
+    Ok(true)
+}
+
+/// Copy a file or folder to a new path on the same server. Never overwrites.
+async fn copy_on_server(
+    c: &SftpConn,
+    from: &str,
+    to: &str,
+    p: &mut transfers::Progress<'_>,
+    job: Option<&str>,
+    use_cp: bool,
+) -> Result<bool, String> {
+    let (from, to) = check_target(from, to)?;
+    let sftp = &c.sftp;
+    if sftp.symlink_metadata(to.clone()).await.is_ok() {
+        return Err(format!("{to} already exists"));
+    }
+    let own = sftp.symlink_metadata(from.clone()).await.map_err(|e| format!("read {from} failed: {e}"))?;
+    if own.file_type().is_symlink() {
+        // Copy the link, not what it points to.
+        let target = sftp.read_link(&from).await.map_err(|e| format!("read link {from} failed: {e}"))?;
+        return make_link(sftp, target, &to).await.map(|_| true).map_err(|e| format!("link {to} failed: {e}"));
+    }
+    let is_dir = own.is_dir();
+    if !is_dir && !own.file_type().is_file() {
+        return Err(format!("{from} is a device, socket or pipe and can't be copied"));
+    }
+    p.total = if is_dir { None } else { own.size };
+    let tmp = temp_beside(&to);
+    let cancelled = || job.is_some_and(transfers::is_cancelled);
+    let discard = || async {
+        let _ = if is_dir { remove_tree(sftp, &tmp).await.map(|_| ()) } else { sftp.remove_file(&tmp).await.map_err(|e| e.to_string()) };
+    };
+    let work = async {
+        let make = || async {
+            if is_dir {
+                sftp.create_dir(&tmp).await.map_err(|e| format!("write to {to} failed: {e}"))
+            } else {
+                let mut f = sftp.create(&tmp).await.map_err(|e| format!("write to {to} failed: {e}"))?;
+                f.shutdown().await.map_err(|e| format!("write to {to} failed: {e}"))
+            }
+        };
+        make().await?;
+        if use_cp {
+            let done = copy_with_cp(c, &from, &tmp, is_dir, |n| if let Some(n) = n { p.set(n) }, cancelled).await;
+            // Same size is what tells a finished file copy from a broken one.
+            let whole = is_dir || done != Some(true) || remote_size(sftp, &tmp).await == own.size.unwrap_or(0);
+            match done {
+                Some(done) if whole => {
+                    if let (true, false, Some(n)) = (done, is_dir, own.size) {
+                        p.set(n);
+                    }
+                    return Ok(done);
+                }
+                _ => {
+                    p.set(0);
+                    discard().await;
+                    make().await?;
+                }
+            }
+        }
+        let done = if is_dir {
+            copy_tree_streamed(sftp, &from, &tmp, p, job).await?
+        } else {
+            copy_streamed(sftp, &from, &tmp, |n| p.add(n), &cancelled).await?
+        };
+        if done {
+            copy_attrs(sftp, &own, &tmp).await;
+        }
+        Ok::<bool, String>(done)
+    }
+    .await;
+    match work {
+        Ok(true) => {
+            if sftp.symlink_metadata(to.clone()).await.is_ok() {
+                discard().await;
+                return Err(format!("{to} already exists"));
+            }
+            if let Err(e) = sftp.rename(&tmp, &to).await {
+                discard().await;
+                return Err(format!("write to {to} failed: {e}"));
+            }
+            Ok(true)
+        }
+        other => {
+            discard().await;
+            other
+        }
+    }
+}
+
+async fn move_on_server(
+    c: &SftpConn,
+    from: &str,
+    to: &str,
+    p: &mut transfers::Progress<'_>,
+    job: Option<&str>,
+) -> Result<bool, String> {
+    use russh_sftp::{client::error::Error, protocol::StatusCode};
+    let (from, to) = check_target(from, to)?;
+    if c.sftp.symlink_metadata(to.clone()).await.is_ok() {
+        return Err(format!("{to} already exists"));
+    }
+    match c.sftp.rename(&from, &to).await {
+        Ok(()) => return Ok(true),
+        // A plain "failure" is how servers report a move to another filesystem;
+        // anything else (no permission, missing) would fail as a copy too.
+        Err(Error::Status(s)) if s.status_code == StatusCode::Failure => {}
+        Err(e) => return Err(format!("move failed: {e}")),
+    }
+    if !copy_on_server(c, &from, &to, p, job, true).await? {
+        return Ok(false);
+    }
+    let own = c.sftp.symlink_metadata(from.clone()).await.map_err(|e| e.to_string())?;
+    let removed = if own.is_dir() {
+        remove_tree(&c.sftp, &from).await.map(|_| ())
+    } else {
+        c.sftp.remove_file(&from).await.map_err(|e| e.to_string())
+    };
+    removed.map(|_| true).map_err(|e| format!("copied to {to}, but the original couldn't be fully removed: {e}"))
+}
+
+/// Copy a file or folder on the server itself: with its own `cp` when the
+/// account has a shell, else read and written back over SFTP.
+#[tauri::command]
+pub async fn sftp_copy(
+    app: AppHandle,
+    state: State<'_, SftpState>,
+    id: String,
+    from: String,
+    to: String,
+    job_id: Option<String>,
+) -> Result<(), String> {
+    let c = conn(&state, &id).await?;
+    let name = to.rsplit('/').next().unwrap_or(&to).to_string();
+    let mut p = transfers::Progress::new(&app, job_id.as_deref(), &name);
+    p.start();
+    let res = copy_on_server(&c, &from, &to, &mut p, job_id.as_deref(), true).await;
+    p.finish(res)
+}
+
+/// Move a file or folder on the server: a rename, or copy + delete when the
+/// destination is on another filesystem.
+#[tauri::command]
+pub async fn sftp_move(
+    app: AppHandle,
+    state: State<'_, SftpState>,
+    id: String,
+    from: String,
+    to: String,
+    job_id: Option<String>,
+) -> Result<(), String> {
+    let c = conn(&state, &id).await?;
+    let name = to.rsplit('/').next().unwrap_or(&to).to_string();
+    let mut p = transfers::Progress::new(&app, job_id.as_deref(), &name);
+    p.start();
+    let res = move_on_server(&c, &from, &to, &mut p, job_id.as_deref()).await;
+    p.finish(res)
+}
+
 #[tauri::command]
 pub async fn sftp_close(state: State<'_, SftpState>, id: String) -> Result<(), String> {
     state.conns.lock().await.remove(&id);
@@ -1533,5 +1870,131 @@ mod tree_tests {
         assert!(sftp.metadata(format!("{keep}/safe.txt")).await.is_ok(), "link target untouched");
         assert!(remove_tree(&sftp, "/").await.is_err());
         remove_tree(&sftp, &keep).await.unwrap();
+    }
+
+    /// Live: BD_SFTP_TEST=host:port:user:password (throwaway sshd). With
+    /// BD_SFTP_JAIL=1 the account has no shell, so every copy is streamed.
+    #[tokio::test]
+    #[ignore]
+    async fn copy_and_move_live() {
+        let spec = std::env::var("BD_SFTP_TEST").unwrap();
+        let jailed = std::env::var("BD_SFTP_JAIL").is_ok();
+        let v: Vec<&str> = spec.splitn(4, ':').collect();
+        let c = crate::ssh::test_conn(v[0], v[1].parse().unwrap(), v[2], v[3]).await;
+        let ch = c.handle.channel_open_session().await.unwrap();
+        ch.request_subsystem(true, "sftp").await.unwrap();
+        let sftp = SftpSession::new(ch.into_stream()).await.unwrap();
+        let c = SftpConn { ssh: c, sftp };
+        let home = c.sftp.canonicalize(".").await.unwrap();
+        let root = format!("{home}/bd copy's test");
+        let _ = remove_tree(&c.sftp, &root).await;
+        for d in ["", "/src", "/src/sub", "/dst"] {
+            c.sftp.create_dir(format!("{root}{d}")).await.unwrap();
+        }
+        let big: Vec<u8> = (0..3_000_001u32).map(|i| (i % 251) as u8).collect();
+        for (p, data) in [("/src/$a \"b.txt", &b"hello"[..]), ("/src/sub/big.bin", &big), ("/src/empty", b"")] {
+            let mut f = c.sftp.create(format!("{root}{p}")).await.unwrap();
+            f.write_all(data).await.unwrap();
+            f.shutdown().await.unwrap();
+        }
+        let mut a = russh_sftp::protocol::FileAttributes::empty();
+        a.permissions = Some(0o640);
+        a.atime = Some(1_600_000_000);
+        a.mtime = Some(1_600_000_000);
+        c.sftp.set_metadata(format!("{root}/src/sub/big.bin"), a).await.unwrap();
+        make_link(&c.sftp, "sub/big.bin".into(), &format!("{root}/src/link")).await.unwrap();
+
+        let copy = |from: String, to: String, cp: bool, job: Option<&'static str>| {
+            let c = &c;
+            async move {
+                let mut p = transfers::Progress::detached("t");
+                let r = copy_on_server(c, &from, &to, &mut p, job, cp).await;
+                (r, p.done)
+            }
+        };
+        for cp in [true, false] {
+            let to = format!("{root}/dst/tree {cp}");
+            let (r, _) = copy(format!("{root}/src"), to.clone(), cp, None).await;
+            assert_eq!(r, Ok(true));
+            assert_eq!(c.sftp.read(format!("{to}/sub/big.bin")).await.unwrap(), big);
+            assert_eq!(c.sftp.read(format!("{to}/$a \"b.txt")).await.unwrap(), b"hello");
+            assert_eq!(c.sftp.read_link(format!("{to}/link")).await.unwrap(), "sub/big.bin");
+            let m = c.sftp.metadata(format!("{to}/sub/big.bin")).await.unwrap();
+            assert_eq!((m.permissions.unwrap() & 0o777, m.mtime), (0o640, Some(1_600_000_000)));
+            // One file.
+            let one = format!("{root}/dst/one {cp}.bin");
+            let (r, done) = copy(format!("{root}/src/sub/big.bin"), one.clone(), cp, None).await;
+            assert_eq!((r, done), (Ok(true), big.len() as u64));
+            assert_eq!(c.sftp.read(one.clone()).await.unwrap(), big);
+            // Never overwrites, never into itself.
+            let (r, _) = copy(format!("{root}/src/empty"), one.clone(), cp, None).await;
+            assert!(r.unwrap_err().contains("already exists"));
+            assert_eq!(c.sftp.read(one).await.unwrap(), big);
+            let (r, _) = copy(format!("{root}/src"), format!("{root}/src/sub/x"), cp, None).await;
+            assert!(r.is_err());
+        }
+        // The shell path really is what ran (or, jailed, really isn't available).
+        let tmp = temp_beside(&format!("{root}/dst/x"));
+        c.sftp.create(tmp.clone()).await.unwrap();
+        let ran = copy_with_cp(&c, &format!("{root}/src/sub/big.bin"), &tmp, false, |_| {}, || false).await;
+        assert_eq!(ran, if jailed { None } else { Some(true) });
+        c.sftp.remove_file(tmp).await.unwrap();
+
+        // Cancelled: no trace left, neither the copy nor its temporary.
+        for cp in [true, false] {
+            let job = if cp { "bd-cancel-cp" } else { "bd-cancel-stream" };
+            transfers::register(job);
+            transfers::cancel(job);
+            let (r, _) = copy(format!("{root}/src/sub/big.bin"), format!("{root}/dst/never"), cp, Some(job)).await;
+            // cp can be done before the first look at the cancel flag.
+            assert!(r == Ok(false) || cp && r == Ok(true), "{r:?}");
+            if r == Ok(true) {
+                c.sftp.remove_file(format!("{root}/dst/never")).await.unwrap();
+            }
+            transfers::clear(job);
+        }
+        if !jailed {
+            // An endless source: cp has to be killed, not waited for.
+            let tmp = temp_beside(&format!("{root}/dst/x"));
+            c.sftp.create(tmp.clone()).await.unwrap();
+            let t = std::time::Instant::now();
+            let mut seen = 0;
+            let r = copy_with_cp(&c, "/dev/zero", &tmp, false, |n| seen = n.unwrap_or(0), || t.elapsed().as_millis() > 1500).await;
+            assert_eq!(r, Some(false));
+            assert!(seen > 0, "size is reported while cp runs");
+            let running = crate::ssh::exec_capture_limit(&c.ssh.handle, "ps -eo args | grep '^cp ' | wc -l", 64).await.unwrap();
+            assert_eq!(running.trim(), "0");
+            c.sftp.remove_file(tmp).await.unwrap();
+        }
+        let left: Vec<String> = c.sftp.read_dir(format!("{root}/dst")).await.unwrap().map(|e| e.file_name()).collect();
+        assert!(!left.iter().any(|n| n.starts_with(".balaudeck") || n == "never"), "{left:?}");
+
+        // Move: refuses an existing name, then renames.
+        let mut p = transfers::Progress::detached("t");
+        let one = format!("{root}/dst/one true.bin");
+        let e = move_on_server(&c, &format!("{root}/src/empty"), &one, &mut p, None).await.unwrap_err();
+        assert!(e.contains("already exists"));
+        assert_eq!(move_on_server(&c, &format!("{root}/src"), &format!("{root}/dst/moved"), &mut p, None).await, Ok(true));
+        assert!(c.sftp.symlink_metadata(format!("{root}/src")).await.is_err());
+        assert_eq!(c.sftp.read(format!("{root}/dst/moved/sub/big.bin")).await.unwrap(), big);
+        // Another filesystem: copied, then the original goes.
+        if !jailed {
+            let shm = format!("/dev/shm/bd-{}", Uuid::new_v4());
+            assert_eq!(move_on_server(&c, &format!("{root}/dst/moved"), &shm, &mut p, None).await, Ok(true));
+            assert!(c.sftp.symlink_metadata(format!("{root}/dst/moved")).await.is_err());
+            assert_eq!(c.sftp.read(format!("{shm}/sub/big.bin")).await.unwrap(), big);
+            remove_tree(&c.sftp, &shm).await.unwrap();
+        }
+        remove_tree(&c.sftp, &root).await.unwrap();
+    }
+
+    #[test]
+    fn copy_targets_are_checked() {
+        assert!(check_target("/a/b", "/a/b/").is_err());
+        assert!(check_target("/a", "/a/b/c").is_err());
+        assert!(check_target("/", "/x").is_err());
+        assert_eq!(check_target("/a", "/ab").unwrap(), ("/a".into(), "/ab".into()));
+        assert!(temp_beside("/x").starts_with("/.balaudeck-copy-"));
+        assert!(temp_beside("/a/b c").starts_with("/a/.balaudeck-copy-"));
     }
 }

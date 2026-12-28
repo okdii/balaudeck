@@ -17,6 +17,9 @@ pub enum VncEncoding {
     DesktopSizePseudo = -223,
     LastRectPseudo = -224,
     ExtendedDesktopSizePseudo = -308,
+    // BalauDeck patch: QEMU Extended Key Event; the server answers with an
+    // empty rectangle of this type when it takes key positions.
+    ExtendedKeyEventPseudo = -258,
     // BalauDeck patch: Tight JPEG quality (0 = smallest .. 9 = best) and zlib
     // compression level (0 = fastest .. 9 = smallest) pseudo-encodings. A
     // server only sends JPEG to clients that send a quality level.
@@ -74,6 +77,7 @@ impl VncEncoding {
             -223 => Ok(Self::DesktopSizePseudo),
             -224 => Ok(Self::LastRectPseudo),
             -308 => Ok(Self::ExtendedDesktopSizePseudo),
+            -258 => Ok(Self::ExtendedKeyEventPseudo),
             _ => Err(VncError::InvalidImageData),
         }
     }

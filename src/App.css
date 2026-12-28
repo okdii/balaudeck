@@ -11995,6 +11995,19 @@ button.primary.small {
   align-items: center;
   gap: 4px;
 }
+.rdp-toolbar select.rdp-kbmode {
+  width: auto;
+  height: 26px;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  background: var(--card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+}
 .rdp-toolbar button.active {
   background: var(--teal-soft);
   color: var(--teal-dark);

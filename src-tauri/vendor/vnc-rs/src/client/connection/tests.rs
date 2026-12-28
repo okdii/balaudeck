@@ -94,6 +94,7 @@ async fn invalid_rectangles_and_lengths_are_rejected_before_payload_reads() {
                 ],
                 &AtomicU32::new(pack_screen((64, 64))),
                 &DesktopState::default(),
+                &AtomicBool::new(false),
             ),
         )
         .await
@@ -136,6 +137,7 @@ async fn raw_is_implicit_and_resize_changes_decoder_bounds() {
         &[VncEncoding::DesktopSizePseudo],
         &AtomicU32::new(pack_screen((64, 64))),
         &DesktopState::default(),
+        &AtomicBool::new(false),
     )
     .await;
     assert!(matches!(result, Err(VncError::IoError(_))));
@@ -170,6 +172,7 @@ async fn shutdown_interrupts_a_full_event_queue() {
         }
     };
     let screen = AtomicU32::new(pack_screen((1, 1)));
+    let key_positions = AtomicBool::new(false);
     let desktop = DesktopState::default();
     let task = asycn_vnc_read_loop(
         &mut input,
@@ -179,6 +182,7 @@ async fn shutdown_interrupts_a_full_event_queue() {
         &[],
         &screen,
         &desktop,
+        &key_positions,
     );
     tokio::pin!(task);
     assert!(futures::poll!(task.as_mut()).is_pending());
@@ -284,7 +288,9 @@ async fn full_input_queue_does_not_hold_the_client_lock_during_close() {
         server_name: Arc::from(""),
         desktop: Arc::clone(&desktop),
         input_ch: input_ch.clone(),
+        key_positions: Arc::default(),
         inner: Arc::new(Mutex::new(VncInner {
+            key_positions: Arc::default(),
             name: String::new(),
             screen: Arc::new(AtomicU32::new(pack_screen((1, 1)))),
             desktop,

@@ -4,7 +4,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use std::{
     future::Future,
     sync::{
-        atomic::{AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Arc,
     },
 };
@@ -84,6 +84,7 @@ fn unpack_screen(packed: u32) -> (u16, u16) {
 
 struct VncInner {
     name: String,
+    key_positions: Arc<AtomicBool>,
     screen: Arc<AtomicU32>,
     desktop: Arc<DesktopState>,
     input_ch: Sender<ClientMsg>,
@@ -126,6 +127,8 @@ impl VncInner {
         let decoder_screen = Arc::clone(&screen);
         let desktop = Arc::new(DesktopState::default());
         let decoder_desktop = Arc::clone(&desktop);
+        let key_positions = Arc::new(AtomicBool::new(false));
+        let decoder_key_positions = Arc::clone(&key_positions);
         let network_desktop = Arc::clone(&desktop);
         trace!("client encodings: {:?}", encodings);
         send_client_encoding(&mut stream, encodings.clone()).await?;
@@ -165,6 +168,7 @@ impl VncInner {
                 &encodings,
                 &decoder_screen,
                 &decoder_desktop,
+                &decoder_key_positions,
             )
             .await;
             // Release the network worker and fail any pending resize before waiting
@@ -190,6 +194,7 @@ impl VncInner {
         info!("VNC Client {name} starts");
         Ok(Self {
             name,
+            key_positions,
             screen,
             desktop,
             input_ch: input_ch_tx,
@@ -225,6 +230,9 @@ impl VncInner {
                     0, // non-incremental: server sends entire framebuffer
                 ),
                 X11Event::KeyEvent(key) => ClientMsg::KeyEvent(key.keycode, key.down),
+                X11Event::ExtendedKeyEvent(keysym, keycode, down) => {
+                    ClientMsg::ExtendedKeyEvent(keysym, keycode, down)
+                }
                 X11Event::PointerEvent(mouse) => {
                     ClientMsg::PointerEvent(mouse.position_x, mouse.position_y, mouse.bottons)
                 }
@@ -294,6 +302,7 @@ impl Drop for VncInner {
 }
 
 pub struct VncClient {
+    key_positions: Arc<AtomicBool>,
     server_name: Arc<str>,
     inner: Arc<Mutex<VncInner>>,
     desktop: Arc<DesktopState>,
@@ -313,6 +322,7 @@ impl VncClient {
         let inner = VncInner::new(stream, shared, pixel_format, encodings).await?;
         Ok(Self {
             server_name: Arc::from(inner.name.as_str()),
+            key_positions: Arc::clone(&inner.key_positions),
             desktop: Arc::clone(&inner.desktop),
             input_ch: inner.input_ch.clone(),
             inner: Arc::new(Mutex::new(inner)),
@@ -323,6 +333,12 @@ impl VncClient {
     /// This is a server-supplied label, not an authenticated machine identity.
     pub fn server_name(&self) -> &str {
         &self.server_name
+    }
+
+    /// BalauDeck patch: the server announced QEMU Extended Key Event, so
+    /// [X11Event::ExtendedKeyEvent] may be sent.
+    pub fn takes_key_positions(&self) -> bool {
+        self.key_positions.load(Ordering::Acquire)
     }
 
     /// Last validated ExtendedDesktopSize layout; None means support is unconfirmed.
@@ -386,6 +402,7 @@ impl Clone for VncClient {
     fn clone(&self) -> Self {
         Self {
             server_name: Arc::clone(&self.server_name),
+            key_positions: Arc::clone(&self.key_positions),
             inner: self.inner.clone(),
             desktop: Arc::clone(&self.desktop),
             input_ch: self.input_ch.clone(),
@@ -470,6 +487,7 @@ async fn asycn_vnc_read_loop<S, F, Fut>(
     encodings: &[VncEncoding],
     screen: &AtomicU32,
     desktop: &DesktopState,
+    key_positions: &AtomicBool,
 ) -> Result<(), VncError>
 where
     S: AsyncRead + Unpin,
@@ -479,7 +497,7 @@ where
     tokio::select! {
         biased;
         _ = stop_ch => Ok(()),
-        result = read_vnc_messages(stream, pf, output_func, encodings, screen, desktop) => result,
+        result = read_vnc_messages(stream, pf, output_func, encodings, screen, desktop, key_positions) => result,
     }
 }
 
@@ -490,6 +508,7 @@ async fn read_vnc_messages<S, F, Fut>(
     encodings: &[VncEncoding],
     shared_screen: &AtomicU32,
     desktop: &DesktopState,
+    key_positions: &AtomicBool,
 ) -> Result<(), VncError>
 where
     S: AsyncRead + Unpin,
@@ -521,6 +540,7 @@ where
                         VncEncoding::DesktopSizePseudo
                             | VncEncoding::ExtendedDesktopSizePseudo
                             | VncEncoding::LastRectPseudo
+                            | VncEncoding::ExtendedKeyEventPseudo
                             | VncEncoding::CursorPseudo
                     ) {
                         crate::limits::rectangle(&rect.rect, screen)?;
@@ -530,6 +550,7 @@ where
                         VncEncoding::CursorPseudo
                             | VncEncoding::ExtendedDesktopSizePseudo
                             | VncEncoding::LastRectPseudo
+                            | VncEncoding::ExtendedKeyEventPseudo
                     ) {
                         if !updates.is_empty() {
                             return Err(VncError::InvalidImageData);
@@ -607,6 +628,10 @@ where
                         }
                         VncEncoding::LastRectPseudo => {
                             break;
+                        }
+                        // BalauDeck patch: no data, only the announcement.
+                        VncEncoding::ExtendedKeyEventPseudo => {
+                            key_positions.store(true, Ordering::Release);
                         }
                         // BalauDeck patch: client-only pseudo-encodings; from_wire
                         // never yields them, so a server can't send one.

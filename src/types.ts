@@ -386,6 +386,8 @@ export interface VncProfile {
   resolution?: string | null;
   clipboard?: boolean | null;
   view_only?: boolean | null;
+  /** How keys are sent: "scancode" (key positions) or "unicode" (characters); empty = the protocol's default. */
+  keyboard?: string | null;
   /** Leave other viewers connected (default true). */
   shared?: boolean | null;
   /** Picture quality: "low", "medium" (default), "high" (JPEG for photos and video) or "lossless". */
@@ -430,6 +432,10 @@ export interface RdpProfile {
   admin_session?: boolean | null;
   /** Play the remote computer's sound here (default false). */
   audio?: boolean | null;
+  /** How keys are sent: "scancode" (key positions) or "unicode" (characters); empty = the protocol's default. */
+  keyboard?: string | null;
+  /** Windows keyboard layout asked for the session, hex id ("040c"); empty = the remote computer's choice. */
+  keyboard_layout?: string | null;
   /** Kerberos KDC proxy URL (https://…/KdcProxy); empty = NTLM. */
   kdc_proxy?: string | null;
   folder_id?: string | null;

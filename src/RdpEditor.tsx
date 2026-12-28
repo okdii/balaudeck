@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { api } from "./api";
 import { Icon } from "./Icon";
+import { KEYBOARD_MODES, keyboardMode, RDP_LAYOUTS } from "./rdpKeys";
 import { cleanTags, folderTree, type Folder, type RdpProfile, type SshProfile } from "./types";
 
 export const RESOLUTIONS = ["fit", "1280x720", "1366x768", "1600x900", "1920x1080", "2560x1440", "3840x2160"];
@@ -81,6 +82,7 @@ export function RdpEditor({
         gateway_host: p.gateway_host?.trim() || null,
         gateway_user: p.gateway_user?.trim() || null,
         kdc_proxy: p.kdc_proxy?.trim() || null,
+        keyboard: p.keyboard && p.keyboard !== keyboardMode("rdp") ? p.keyboard : null,
         resolution: p.resolution && p.resolution !== "fit" ? p.resolution : null,
         tags,
       };
@@ -280,7 +282,7 @@ export function RdpEditor({
         </details>
 
         <details className="api-conn-more">
-          <summary>Display, sound &amp; more</summary>
+          <summary>Display, keyboard, sound &amp; more</summary>
           <div className="form-row">
             <label style={{ flex: 1 }}>
               Resolution
@@ -304,6 +306,32 @@ export function RdpEditor({
               </select>
             </label>
           </div>
+          <label>
+            Keyboard
+            <select value={keyboardMode("rdp", p.keyboard)} onChange={(e) => set("keyboard", e.target.value)}>
+              {KEYBOARD_MODES.map(([v, l]) => (
+                <option key={v} value={v}>
+                  {l}
+                  {v === keyboardMode("rdp") ? " — default" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <small className="muted">
+            Characters types what your keyboard shows, even when the remote layout differs. With key positions the remote layout
+            decides; choose the one that matches your keyboard below.
+          </small>
+          <label>
+            Remote keyboard layout
+            <select value={p.keyboard_layout ?? ""} onChange={(e) => set("keyboard_layout", e.target.value || null)}>
+              <option value="">Remote computer's default</option>
+              {RDP_LAYOUTS.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="check-row">
             <input type="checkbox" checked={!!p.sharp} onChange={(e) => set("sharp", e.target.checked)} />
             <span>Sharp on Retina / HiDPI screens (more data; can feel slower)</span>

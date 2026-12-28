@@ -49,12 +49,31 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 struct InputState {
     /// Keysym sent for each held key, so its release matches even if the
     /// modifiers changed in between (Shift+1 pressed, Shift released, 1 released).
-    held: HashMap<u16, u32>,
+    held: HashMap<u16, HeldKey>,
+    /// The server takes key positions (QEMU Extended Key Event).
+    positions: bool,
     buttons: u8,
     x: u16,
     y: u16,
     wheel_v: i32,
     wheel_h: i32,
+}
+
+/// What a key press was sent as.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum HeldKey {
+    Sym(u32),
+    /// Keysym + XT keycode.
+    Pos(u32, u32),
+}
+
+impl HeldKey {
+    fn event(self, down: bool) -> X11Event {
+        match self {
+            HeldKey::Sym(ks) => X11Event::KeyEvent((ks, down).into()),
+            HeldKey::Pos(ks, code) => X11Event::ExtendedKeyEvent(ks, code, down),
+        }
+    }
 }
 
 struct Session {
@@ -354,7 +373,8 @@ pub async fn vnc_connect(
             .add_encoding(VncEncoding::CursorPseudo)
             .add_encoding(VncEncoding::DesktopSizePseudo)
             .add_encoding(VncEncoding::ExtendedDesktopSizePseudo)
-            .add_encoding(VncEncoding::LastRectPseudo);
+            .add_encoding(VncEncoding::LastRectPseudo)
+            .add_encoding(VncEncoding::ExtendedKeyEventPseudo);
         // Tight JPEG for photo-like areas (video, wallpapers): without a
         // quality level the server sends them as lossless zlib, several times
         // the data. "lossless" keeps that.
@@ -642,6 +662,9 @@ pub enum InputEv {
         down: bool,
         #[serde(default)]
         k: Option<String>,
+        /// Send the key's position, not the character it types here.
+        #[serde(default)]
+        pos: bool,
     },
     Uni { ch: String, down: bool },
     Move { x: u16, y: u16 },
@@ -774,6 +797,43 @@ fn key_keysym(code: u16, k: Option<&str>) -> Option<u32> {
     scancode_keysym(code)
 }
 
+/// XT keycode QEMU Extended Key Event carries: set 1, extended keys with bit 7.
+fn xt_keycode(code: u16) -> u32 {
+    match code {
+        0xe11d => 0xc6, // Pause
+        c if c & 0xff00 == 0xe000 => (c as u32 & 0x7f) | 0x80,
+        c => c as u32,
+    }
+}
+
+/// The character a US keyboard types with Shift held, for a position's keysym.
+fn us_shifted(ks: u32) -> u32 {
+    let Some(c) = u8::try_from(ks).ok().map(char::from) else { return ks };
+    if c.is_ascii_lowercase() {
+        return c.to_ascii_uppercase() as u32;
+    }
+    const PLAIN: &str = "1234567890-=[];'`\\,./";
+    const SHIFTED: &str = "!@#$%^&*()_+{}:\"~|<>?";
+    match PLAIN.find(c) {
+        Some(i) => SHIFTED.as_bytes()[i] as u32,
+        None => ks,
+    }
+}
+
+/// How to send a key by position. Servers with QEMU Extended Key Event get the
+/// position itself (plus the typed character's keysym, which they may prefer);
+/// others get what a US keyboard types there, the closest plain RFB can do.
+fn position_key(st: &InputState, code: u16, k: Option<&str>) -> Option<HeldKey> {
+    if st.positions {
+        // A dead key has no character yet: the position alone says enough.
+        let ks = if k == Some("Dead") { 0 } else { key_keysym(code, k).unwrap_or(0) };
+        return Some(HeldKey::Pos(ks, xt_keycode(code)));
+    }
+    let ks = scancode_keysym(code)?;
+    let shift = st.held.contains_key(&0x2a) || st.held.contains_key(&0x36);
+    Some(HeldKey::Sym(if shift { us_shifted(ks) } else { ks }))
+}
+
 /// Web `MouseEvent.button` → RFB button mask bit.
 fn button_bit(b: u8) -> Option<u8> {
     match b {
@@ -791,18 +851,19 @@ fn translate(st: &mut InputState, events: Vec<InputEv>) -> Vec<X11Event> {
     let pointer = |st: &InputState, buttons: u8| X11Event::PointerEvent((st.x, st.y, buttons).into());
     for e in events {
         match e {
-            InputEv::Key { code, down, k } => {
+            InputEv::Key { code, down, k, pos } => {
+                let key = |st: &InputState| match pos {
+                    true => position_key(st, code, k.as_deref()),
+                    false => key_keysym(code, k.as_deref()).map(HeldKey::Sym),
+                };
                 if down {
-                    let Some(ks) = key_keysym(code, k.as_deref()) else { continue };
+                    let Some(key) = key(st) else { continue };
                     // Auto-repeat: the browser repeats keydown; RFB servers repeat on their own
                     // only for held keys, so resending a down is what other viewers do too.
-                    st.held.insert(code, ks);
-                    out.push(X11Event::KeyEvent((ks, true).into()));
-                } else {
-                    let ks = st.held.remove(&code).or_else(|| key_keysym(code, k.as_deref()));
-                    if let Some(ks) = ks {
-                        out.push(X11Event::KeyEvent((ks, false).into()));
-                    }
+                    st.held.insert(code, key);
+                    out.push(key.event(true));
+                } else if let Some(key) = st.held.remove(&code).or_else(|| key(st)) {
+                    out.push(key.event(false));
                 }
             }
             InputEv::Uni { ch, down } => {
@@ -850,8 +911,8 @@ fn translate(st: &mut InputState, events: Vec<InputEv>) -> Vec<X11Event> {
                 }
             }
             InputEv::Release => {
-                for (_, ks) in st.held.drain() {
-                    out.push(X11Event::KeyEvent((ks, false).into()));
+                for (_, key) in st.held.drain() {
+                    out.push(key.event(false));
                 }
                 if st.buttons != 0 {
                     st.buttons = 0;
@@ -869,7 +930,11 @@ pub async fn vnc_input(state: State<'_, VncState>, session_id: String, events: V
     if s.view_only {
         return Ok(());
     }
-    let out = translate(&mut s.input.lock().unwrap(), events);
+    let out = {
+        let mut st = s.input.lock().unwrap();
+        st.positions = s.client.takes_key_positions();
+        translate(&mut st, events)
+    };
     let t0 = Instant::now();
     s.input_events.fetch_add(out.len() as u64, Ordering::Relaxed);
     for e in out {
@@ -978,14 +1043,37 @@ mod tests {
         let out = translate(
             &mut st,
             vec![
-                InputEv::Key { code: 0x2a, down: true, k: Some("Shift".into()) },
-                InputEv::Key { code: 0x02, down: true, k: Some("!".into()) },
-                InputEv::Key { code: 0x2a, down: false, k: Some("Shift".into()) },
-                InputEv::Key { code: 0x02, down: false, k: Some("1".into()) },
+                InputEv::Key { code: 0x2a, down: true, k: Some("Shift".into()), pos: false },
+                InputEv::Key { code: 0x02, down: true, k: Some("!".into()), pos: false },
+                InputEv::Key { code: 0x2a, down: false, k: Some("Shift".into()), pos: false },
+                InputEv::Key { code: 0x02, down: false, k: Some("1".into()), pos: false },
             ],
         );
         assert_eq!(keys(&out), vec![(0xffe1, true), (b'!' as u32, true), (0xffe1, false), (b'!' as u32, false)]);
         assert!(st.held.is_empty());
+    }
+
+    #[test]
+    fn positions_ignore_the_local_layout() {
+        let ev = |code, down, k: &str| InputEv::Key { code, down, k: Some(k.into()), pos: true };
+        // French keyboard: the key at US "Q" types "a"; the dead ^ sits at US "[".
+        let events = || vec![ev(0x10, true, "a"), ev(0x10, false, "a"), ev(0x1a, true, "Dead"), ev(0xe048, true, "ArrowUp")];
+        let mut st = InputState::default();
+        let out = translate(&mut st, events());
+        assert_eq!(keys(&out), vec![(b'q' as u32, true), (b'q' as u32, false), (b'[' as u32, true), (0xff52, true)]);
+        let mut st = InputState { positions: true, ..Default::default() };
+        let sent: Vec<_> = translate(&mut st, events())
+            .into_iter()
+            .map(|e| match e {
+                X11Event::ExtendedKeyEvent(ks, code, down) => (ks, code, down),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(sent, vec![(b'a' as u32, 0x10, true), (b'a' as u32, 0x10, false), (0, 0x1a, true), (0xff52, 0xc8, true)]);
+        // Shift held: a US keyboard's shifted character.
+        let mut st = InputState::default();
+        let out = translate(&mut st, vec![ev(0x2a, true, "Shift"), ev(0x03, true, "2"), ev(0x28, true, "ù")]);
+        assert_eq!(keys(&out)[1..], [(b'@' as u32, true), (b'"' as u32, true)]);
     }
 
     #[test]
@@ -1013,7 +1101,7 @@ mod tests {
     #[test]
     fn release_lets_go_of_everything() {
         let mut st = InputState::default();
-        translate(&mut st, vec![InputEv::Key { code: 0x1d, down: true, k: None }, InputEv::Btn { b: 0, down: true }]);
+        translate(&mut st, vec![InputEv::Key { code: 0x1d, down: true, k: None, pos: false }, InputEv::Btn { b: 0, down: true }]);
         let out = translate(&mut st, vec![InputEv::Release]);
         assert_eq!(keys(&out), vec![(0xffe3, false)]);
         assert!(matches!(out.last(), Some(X11Event::PointerEvent(p)) if p.bottons == 0));
@@ -1093,6 +1181,49 @@ mod tests {
             }
             std::fs::write(path, ppm).unwrap();
         }
+        let _ = client.close().await;
+    }
+
+    /// Live: BD_VNC_KEYS=host:port types through both modes; what arrived is
+    /// checked on the server (xev).
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn keyboard_modes_live() {
+        let tcp = tokio::net::TcpStream::connect(std::env::var("BD_VNC_KEYS").unwrap()).await.unwrap();
+        let client = VncConnector::<_, AuthFuture>::new(tcp)
+            .set_pixel_format(PixelFormat::rgba())
+            .add_encoding(VncEncoding::Tight)
+            .add_encoding(VncEncoding::Raw)
+            .add_encoding(VncEncoding::ExtendedKeyEventPseudo)
+            .build()
+            .unwrap()
+            .try_start()
+            .await
+            .unwrap()
+            .finish()
+            .unwrap();
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(2) {
+            while client.poll_event().await.unwrap().is_some() {}
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(client.takes_key_positions());
+        let mut st = InputState { positions: true, ..Default::default() };
+        let key = |code, k: &str, down| InputEv::Key { code, down, k: Some(k.into()), pos: true };
+        // A French keyboard's "a" (US Q) and "z" (US W), by position, then
+        // characters no single key of that position types, as text.
+        let evs = vec![
+            key(0x10, "a", true),
+            key(0x10, "a", false),
+            key(0x15, "y", true),
+            key(0x15, "y", false),
+            InputEv::Uni { ch: "{@ê".into(), down: true },
+        ];
+        for e in translate(&mut st, evs) {
+            client.input(e).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
         let _ = client.close().await;
     }
 

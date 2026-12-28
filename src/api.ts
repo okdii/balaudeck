@@ -100,8 +100,9 @@ export type RdpEvent =
 
 /** One input event for `rdp_input` (keys are PC/AT set-1 scancodes, 0xE0xx = extended). */
 export type RdpInputEv =
-  /** `k`: KeyboardEvent.key, used by VNC to send the typed character's keysym. */
-  | { t: "key"; code: number; down: boolean; k?: string }
+  /** `k`: KeyboardEvent.key, used by VNC to send the typed character's keysym;
+   *  `pos` (VNC): send the key's position instead. */
+  | { t: "key"; code: number; down: boolean; k?: string; pos?: boolean }
   | { t: "uni"; ch: string; down: boolean }
   | { t: "move"; x: number; y: number }
   | { t: "btn"; b: number; down: boolean }
@@ -275,6 +276,8 @@ export const api = {
     return invoke<{ session_id: string; label: string; via: string | null }>("rdp_connect", { req, frames, events });
   },
   rdpInput: (sessionId: string, events: RdpInputEv[]) => invoke<void>("rdp_input", { sessionId, events }),
+  /** macOS: the keyboard in use is an ISO (European) one, see setIsoMac. */
+  keyboardIsIso: () => invoke<boolean>("keyboard_is_iso"),
   rdpFrameAck: (sessionId: string) => invoke<void>("rdp_frame_ack", { sessionId }),
   rdpResize: (sessionId: string, width: number, height: number, scale?: number | null) =>
     invoke<void>("rdp_resize", { sessionId, width, height, scale: scale ?? null }),
@@ -851,6 +854,11 @@ export const api = {
     invoke<void>(fileCmd(id, "upload_dir"), { id, localDir, remoteDir, jobId: jobId ?? null }),
   sftpMkdir: (id: string, path: string) => invoke<void>(fileCmd(id, "mkdir"), { id, path }),
   sftpRename: (id: string, from: string, to: string) => invoke<void>(fileCmd(id, "rename"), { id, from, to }),
+  /** Copy / move on the server itself; refuses to overwrite. */
+  sftpCopy: (id: string, from: string, to: string, jobId?: string) =>
+    invoke<void>(fileCmd(id, "copy"), { id, from, to, jobId: jobId ?? null }),
+  sftpMove: (id: string, from: string, to: string, jobId?: string) =>
+    invoke<void>(fileCmd(id, "move"), { id, from, to, jobId: jobId ?? null }),
   sftpChmod: (id: string, path: string, mode: number) =>
     invoke<void>(fileCmd(id, "chmod"), { id, path, mode }),
   sftpRemove: (id: string, path: string, isDir: boolean) =>

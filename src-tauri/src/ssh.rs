@@ -1321,6 +1321,15 @@ async fn exec_capture(
 }
 
 /// `exec_capture` with a caller-chosen output cap (bytes; output past it is cut).
+/// Password login to a throwaway test server, any host key.
+#[cfg(test)]
+pub(crate) async fn test_conn(host: &str, port: u16, user: &str, password: &str) -> SshConn {
+    let handler = ClientHandler { captured_fingerprint: Default::default(), forwarded_tx: None, agent_src: Default::default() };
+    let mut handle = client::connect(Arc::new(client::Config::default()), (host, port), handler).await.unwrap();
+    assert!(handle.authenticate_password(user, password).await.unwrap().success());
+    SshConn { handle, _jump: None }
+}
+
 pub(crate) async fn exec_capture_limit(
     handle: &client::Handle<ClientHandler>,
     cmd: &str,

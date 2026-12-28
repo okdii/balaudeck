@@ -317,6 +317,9 @@ pub async fn rdp_connect(
     if let Some(d) = &domain {
         builder = builder.with_domain(d.clone());
     }
+    if let Some(id) = profile.keyboard_layout.as_deref().and_then(layout_id) {
+        builder = builder.with_keyboard_layout(id);
+    }
 
     // RD Gateway (MS-TSGU over HTTPS/WebSocket).
     let gateway = profile.gateway_host.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(|g| {
@@ -840,6 +843,30 @@ fn report_cert(events: &Channel<serde_json::Value>, reject: &StdMutex<Option<Cer
 
 // ---- input --------------------------------------------------------------------
 
+/// A saved keyboard layout ("040c") as the Windows layout id; None if invalid.
+fn layout_id(hex: &str) -> Option<u32> {
+    u32::from_str_radix(hex.trim(), 16).ok().filter(|v| *v != 0)
+}
+
+/// Whether the keyboard last typed on is an ISO (European) one. macOS swaps two
+/// key codes on those — the key left of 1 and the one beside the left Shift —
+/// so the pane has to swap them back when it sends key positions.
+#[tauri::command]
+pub fn keyboard_is_iso() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        #[link(name = "Carbon", kind = "framework")]
+        extern "C" {
+            fn LMGetKbdType() -> u8;
+            fn KBGetLayoutType(keyboard_type: i16) -> u32;
+        }
+        // SAFETY: plain value-in, value-out Carbon calls without preconditions.
+        unsafe { KBGetLayoutType(LMGetKbdType() as i16) == u32::from_be_bytes(*b"ISO ") }
+    }
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
 /// One input event from the pane. Keys are PC/AT set-1 scancodes (0xE0xx = extended).
 #[derive(Deserialize, Debug)]
 #[serde(tag = "t", rename_all = "lowercase")]
@@ -1210,6 +1237,7 @@ mod tests {
                 *seen.lock().unwrap() = Some(fingerprint(der));
                 true // the test trusts it, as after the user's "Trust & connect"
             }))
+            .with_keyboard_layout(layout_id("040c").unwrap_or(0))
             .with_clipboard(ClipboardType::Enable);
         assert!(builder.missing().is_empty(), "missing: {:?}", builder.missing());
         let config = builder.build().expect("config");

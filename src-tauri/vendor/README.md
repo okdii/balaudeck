@@ -25,6 +25,9 @@ Copied from crates.io and patched (search for "BalauDeck patch"):
   lossless zlib — several times the data.
 - `src/client/connection.rs`: the decoder's output channel holds 64 events, not
   2, so the decoder doesn't stall on every hand-over to the client.
+- `src/config.rs`, `src/event.rs`, `src/client/{connection,messages}.rs`: QEMU
+  Extended Key Event (`X11Event::ExtendedKeyEvent`,
+  `VncClient::takes_key_positions`), to send key positions instead of characters.
 
 Drop this copy and its `[patch.crates-io]` entry once a released vnc-rs offers
-both.
+all three.

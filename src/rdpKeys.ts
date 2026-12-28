@@ -63,7 +63,7 @@ export const SC = {
 
 /** Scancode for a DOM key event, or undefined for keys with no physical code
  *  (soft keyboards / IME), which are sent as Unicode characters instead. */
-export function scancodeFor(e: KeyboardEvent): number | undefined {
+export function scancodeFor(e: KeyLike): number | undefined {
   // Synthetic keystrokes (password-manager auto-type, remote-control tools) post
   // macOS virtual key 0 — which the browser reports as "KeyA" — with the real
   // character in `key`. Send those as Unicode so they don't all arrive as "a".
@@ -76,5 +76,216 @@ export function scancodeFor(e: KeyboardEvent): number | undefined {
     !e.metaKey
   )
     return undefined;
-  return e.code ? SCANCODES[e.code] : undefined;
+  return e.code ? SCANCODES[isoSwap(e.code)] : undefined;
+}
+
+/** The parts of a KeyboardEvent this file reads. */
+export type KeyLike = Pick<
+  KeyboardEvent,
+  "code" | "key" | "ctrlKey" | "altKey" | "metaKey" | "repeat" | "isComposing" | "keyCode" | "getModifierState"
+>;
+
+// macOS reports the key left of 1 and the key beside the left Shift swapped on
+// ISO (European) keyboards; other systems report them right.
+let isoMac = false;
+export function setIsoMac(on: boolean) {
+  isoMac = on;
+}
+function isoSwap(code: string): string {
+  if (!isoMac) return code;
+  return code === "Backquote" ? "IntlBackslash" : code === "IntlBackslash" ? "Backquote" : code;
+}
+
+/** "scancode": send key positions, the remote layout decides what they type.
+ *  "unicode": send the characters this keyboard types, whatever the remote layout. */
+export type KeyboardMode = "scancode" | "unicode";
+
+/** Shorter names, for the pane's toolbar. */
+export const KEYBOARD_SHORT: Record<KeyboardMode, string> = { scancode: "Keys: positions", unicode: "Keys: characters" };
+
+export const KEYBOARD_MODES: [KeyboardMode, string][] = [
+  ["scancode", "Key positions (scancode)"],
+  ["unicode", "Characters (Unicode)"],
+];
+
+/** RDP sends positions unless told otherwise; VNC is built around characters. */
+export function keyboardMode(proto: "rdp" | "vnc", saved?: string | null): KeyboardMode {
+  if (saved === "scancode" || saved === "unicode") return saved;
+  return proto === "vnc" ? "unicode" : "scancode";
+}
+
+/** Windows layouts the RDP session can be asked to use: id, name, letter order. */
+export const RDP_LAYOUTS: [string, string, ("qwertz" | "azerty")?][] = [
+  ["0813", "Belgian (Dutch)", "azerty"],
+  ["080c", "Belgian (French)", "azerty"],
+  ["0416", "Brazilian Portuguese (ABNT)"],
+  ["1009", "Canadian French"],
+  ["0405", "Czech", "qwertz"],
+  ["0406", "Danish"],
+  ["0409", "English (US)"],
+  ["0809", "English (UK)"],
+  ["040b", "Finnish"],
+  ["040c", "French", "azerty"],
+  ["0407", "German", "qwertz"],
+  ["040e", "Hungarian", "qwertz"],
+  ["0410", "Italian"],
+  ["0411", "Japanese"],
+  ["0412", "Korean"],
+  ["080a", "Latin American"],
+  ["0414", "Norwegian"],
+  ["0415", "Polish (Programmers)"],
+  ["0816", "Portuguese"],
+  ["0419", "Russian"],
+  ["040a", "Spanish"],
+  ["041d", "Swedish"],
+  ["100c", "Swiss French", "qwertz"],
+  ["0807", "Swiss German", "qwertz"],
+  ["041f", "Turkish Q"],
+];
+
+const SWAPS: Record<string, Record<string, string>> = {
+  qwertz: { y: "KeyZ", z: "KeyY" },
+  azerty: { a: "KeyQ", q: "KeyA", z: "KeyW", w: "KeyZ", m: "Semicolon" },
+};
+const US_PUNCT: Record<string, string> = {
+  "-": "Minus", _: "Minus", "=": "Equal", "+": "Equal", "[": "BracketLeft", "]": "BracketRight",
+  ";": "Semicolon", "'": "Quote", "`": "Backquote", "\\": "Backslash", ",": "Comma", ".": "Period", "/": "Slash",
+};
+
+/** Position to press on the remote for a shortcut's key: a letter goes where the
+ *  remote layout has it, so Ctrl+A stays Ctrl+A between AZERTY and QWERTY. */
+export function shortcutCode(e: KeyLike, layout?: string | null): number | undefined {
+  const ch = e.key.length === 1 ? e.key.toLowerCase() : "";
+  if (/^[a-z]$/.test(ch)) {
+    const order = RDP_LAYOUTS.find(([id]) => id === layout)?.[2];
+    return SCANCODES[(order && SWAPS[order][ch]) || `Key${ch.toUpperCase()}`];
+  }
+  if (!/^(Digit|Numpad)/.test(e.code) && US_PUNCT[ch] && !layout) return SCANCODES[US_PUNCT[ch]];
+  return scancodeFor(e);
+}
+
+type Ev =
+  | { t: "key"; code: number; down: boolean; k?: string }
+  | { t: "uni"; ch: string; down: boolean };
+
+const HELD_BACK = new Set(["ControlLeft", "ControlRight", "AltLeft", "AltRight"]);
+
+/** Turns key events into "characters" mode input.
+ *
+ *  Ctrl and Alt are held back until the next key shows what they are for:
+ *  Option+5 on a French Mac or AltGr+8 on a German PC only selects a character
+ *  ("{", "["), and a remote that also saw Alt go down would take it as a
+ *  shortcut. For a real shortcut, a named key or a click they are sent first. */
+export class CharacterKeys {
+  private waiting = new Map<string, number>();
+  private sent = new Map<string, number>();
+  private typed = new Set<string>();
+  private down = new Map<string, { code: number; k: string }>();
+
+  constructor(private mac: boolean) {}
+
+  reset() {
+    this.waiting.clear();
+    this.sent.clear();
+    this.typed.clear();
+    this.down.clear();
+  }
+
+  /** Press the modifiers held back so far (before a click, wheel or shortcut). */
+  modifiers(): Ev[] {
+    const out: Ev[] = [];
+    for (const [c, code] of this.waiting) {
+      out.push({ t: "key", code, down: true });
+      this.sent.set(c, code);
+    }
+    this.waiting.clear();
+    return out;
+  }
+
+  /** Let go of modifiers that only select a character; they stay held here. */
+  private lift(): Ev[] {
+    const out: Ev[] = [];
+    for (const [c, code] of this.sent) {
+      out.push({ t: "key", code, down: false });
+      this.waiting.set(c, code);
+    }
+    this.sent.clear();
+    for (const c of this.waiting.keys()) this.typed.add(c);
+    return out;
+  }
+
+  /** The key starts or continues a composition (dead key, input method). */
+  static composing(e: KeyLike): boolean {
+    return e.isComposing || e.keyCode === 229 || e.key === "Dead" || e.key === "Process";
+  }
+
+  /** Before a composition: modifiers that only selected the dead key go up. */
+  compose(): Ev[] {
+    return this.lift();
+  }
+
+  /** `map`: the scancode after the pane's own remapping (⌘ as Ctrl).
+   *  Composition keys don't come here: leave those to the browser, the finished
+   *  text arrives through the text field. */
+  press(e: KeyLike, map: (code: number | undefined) => number | undefined, layout?: string | null): Ev[] {
+    if (HELD_BACK.has(e.code)) {
+      const code = map(scancodeFor(e));
+      if (code !== undefined && !this.sent.has(e.code) && !this.waiting.has(e.code)) this.waiting.set(e.code, code);
+      return [];
+    }
+    const printable = [...e.key].length === 1;
+    if (printable && this.isText(e)) {
+      const up = this.lift();
+      // Space is in the same place everywhere, and apps expect the real key
+      // (buttons, checkboxes, media players).
+      if (e.key === " ") return [...up, { t: "key", code: 0x39, down: true, k: " " }, { t: "key", code: 0x39, down: false, k: " " }];
+      return [...up, { t: "uni", ch: e.key, down: true }];
+    }
+    const code = map(printable ? shortcutCode(e, layout) : scancodeFor(e));
+    if (code === undefined) return [];
+    const before = this.modifiers();
+    this.down.set(e.code, { code, k: e.key });
+    return [...before, { t: "key", code, down: true, k: e.key }];
+  }
+
+  release(e: KeyLike, map: (code: number | undefined) => number | undefined): Ev[] {
+    if (HELD_BACK.has(e.code)) {
+      const waiting = this.waiting.get(e.code);
+      const sent = this.sent.get(e.code);
+      const typed = this.typed.delete(e.code);
+      this.waiting.delete(e.code);
+      this.sent.delete(e.code);
+      if (sent !== undefined) return [{ t: "key", code: sent, down: false }];
+      // Pressed and released on its own (Alt opens a menu bar).
+      if (waiting !== undefined && !typed)
+        return [{ t: "key", code: waiting, down: true }, { t: "key", code: waiting, down: false }];
+      return [];
+    }
+    const held = this.down.get(e.code);
+    this.down.delete(e.code);
+    const out: Ev[] = held ? [{ t: "key", code: held.code, down: false, k: held.k }] : [];
+    if (e.code === "MetaLeft" || e.code === "MetaRight") {
+      // macOS sends no key-up for keys released while ⌘ is held.
+      for (const [c, h] of this.down) {
+        if (!/^(Shift|Meta)/.test(c)) {
+          out.unshift({ t: "key", code: h.code, down: false, k: h.k });
+          this.down.delete(c);
+        }
+      }
+    }
+    if (!held && /^(Shift|Meta)/.test(e.code)) {
+      const code = map(scancodeFor(e));
+      if (code !== undefined) out.push({ t: "key", code, down: false, k: e.key });
+    }
+    return out;
+  }
+
+  private isText(e: KeyLike): boolean {
+    if (e.metaKey) return false;
+    if (this.mac) return !e.ctrlKey;
+    if (e.getModifierState("AltGraph")) return true;
+    // Some systems report AltGr as Ctrl+Alt; a plain letter or digit is a shortcut then.
+    if (e.ctrlKey && e.altKey) return !/^[a-z0-9 ]$/i.test(e.key);
+    return !e.ctrlKey && !e.altKey;
+  }
 }

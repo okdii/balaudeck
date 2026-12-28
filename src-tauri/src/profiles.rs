@@ -285,6 +285,14 @@ pub struct RdpProfile {
     /// Play the remote computer's sound here (default false).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio: Option<bool>,
+    /// How keys are sent: "scancode" (key positions, default) or "unicode"
+    /// (the characters typed here, whatever layout the remote uses).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyboard: Option<String>,
+    /// Windows keyboard layout announced for the session, as a hex id
+    /// ("040c"); None leaves the choice to the remote computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyboard_layout: Option<String>,
     /// Kerberos: a KDC proxy URL (`https://kdc.example.com/KdcProxy`); None = NTLM/Negotiate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kdc_proxy: Option<String>,
@@ -328,6 +336,10 @@ pub struct VncProfile {
     /// levels for photos and video) or "lossless" (no JPEG).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<String>,
+    /// How keys are sent: "unicode" (the characters typed here, default) or
+    /// "scancode" (key positions: the remote layout decides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyboard: Option<String>,
     /// Leave other viewers connected (default true).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<bool>,

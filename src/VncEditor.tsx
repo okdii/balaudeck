@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { Icon } from "./Icon";
+import { KEYBOARD_MODES, keyboardMode } from "./rdpKeys";
 import { cleanTags, folderTree, VNC_QUALITIES, type Folder, type SshProfile, type VncProfile } from "./types";
 
 export function VncEditor({
@@ -57,6 +58,7 @@ export function VncEditor({
         host: p.host.trim(),
         user: p.user.trim(),
         resolution: p.resolution === "fit" ? "fit" : null,
+        keyboard: p.keyboard && p.keyboard !== keyboardMode("vnc") ? p.keyboard : null,
         quality: p.quality && p.quality !== "medium" ? p.quality : null,
         tags,
       };
@@ -187,7 +189,7 @@ export function VncEditor({
         </label>
 
         <details className="api-conn-more">
-          <summary>Display &amp; more</summary>
+          <summary>Display, keyboard &amp; more</summary>
           <label>
             Size
             <select value={p.resolution === "fit" ? "fit" : "server"} onChange={(e) => set("resolution", e.target.value)}>
@@ -205,6 +207,21 @@ export function VncEditor({
               ))}
             </select>
           </label>
+          <label>
+            Keyboard
+            <select value={keyboardMode("vnc", p.keyboard)} onChange={(e) => set("keyboard", e.target.value)}>
+              {KEYBOARD_MODES.map(([v, l]) => (
+                <option key={v} value={v}>
+                  {l}
+                  {v === keyboardMode("vnc") ? " — default" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <small className="muted">
+            Characters types what your keyboard shows, even when the remote layout differs. Key positions leaves the choice to
+            the remote layout; best when both computers use the same one.
+          </small>
           <label className="check-row">
             <input type="checkbox" checked={p.clipboard !== false} onChange={(e) => set("clipboard", e.target.checked)} />
             <span>

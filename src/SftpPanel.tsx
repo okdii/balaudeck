@@ -67,6 +67,16 @@ function fmtSize(n: number): string {
   return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
+/** "report.txt" → "report copy.txt", then "report copy 2.txt", … until free. */
+function copyName(name: string, isDir: boolean, taken: Set<string>): string {
+  const m = isDir ? null : name.match(/^(.+?)((?:\.tar)?\.[^.]+)$/);
+  const [stem, ext] = m ? [m[1], m[2]] : [name, ""];
+  for (let n = 1; ; n++) {
+    const next = `${stem} copy${n > 1 ? ` ${n}` : ""}${ext}`;
+    if (!taken.has(next)) return next;
+  }
+}
+
 /** Join a local destination directory with a filename, honouring the host's
  *  path separator (inferred from the directory the OS dialog returned) — so a
  *  Windows destination keeps its backslashes. */
@@ -123,6 +133,9 @@ export function SftpPanel({
   // Names of entries ticked for a batch download. Cleared whenever the listing
   // changes (navigate/refresh/disconnect), since the names it refers to do too.
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  // Files picked with Copy / Cut, waiting for Paste in another folder.
+  const [clip, setClip] = useState<{ cut: boolean; dir: string; items: SftpEntry[] } | null>(null);
+  const [rowMenu, setRowMenu] = useState<{ entry: SftpEntry; x: number; y: number } | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   /** iOS folder downloads land in the app's Documents/Downloads — say where. */
@@ -389,6 +402,8 @@ export function SftpPanel({
       setSessionId(null);
       setEntries([]);
       setSelected(new Set());
+      setClip(null);
+      setRowMenu(null);
       previewGen.current++; // drop any in-flight preview
       setPreview(null);
       setPreviewLoading(false);
@@ -750,6 +765,90 @@ export function SftpPanel({
     });
   }
 
+  // ---- copy / move on the server ----
+
+  /** What a row action covers: every ticked row when this one is ticked too. */
+  function targets(e: SftpEntry): SftpEntry[] {
+    return selected.has(e.name) ? entries.filter((x) => selected.has(x.name)) : [e];
+  }
+
+  function pick(items: SftpEntry[], cut: boolean) {
+    setClip({ cut, dir: path, items });
+    setSelected(new Set());
+  }
+
+  /** One after another, each with its own transfer row. */
+  async function relocate(items: SftpEntry[], fromDir: string, toDir: string, cut: boolean, taken: Set<string>) {
+    if (!sessionId) return;
+    const sid = sessionId;
+    const failed: string[] = [];
+    for (const e of items) {
+      const from = joinPath(fromDir, e.name);
+      const name = !cut && taken.has(e.name) ? copyName(e.name, e.is_dir, taken) : e.name;
+      taken.add(name);
+      try {
+        await (cut ? api.sftpMove : api.sftpCopy)(sid, from, joinPath(toDir, name), newJobId());
+      } catch (err) {
+        failed.push(`${e.name}: ${String(err)}`);
+      }
+    }
+    const here = pathRef.current;
+    if (here === toDir || here === fromDir) await refresh(sid, here);
+    if (failed.length) setError(failed.join("\n"));
+  }
+
+  function paste() {
+    if (!clip) return;
+    if (clip.cut) setClip(null);
+    if (clip.cut && clip.dir === path) return;
+    void relocate(clip.items, clip.dir, path, clip.cut, new Set(entries.map((e) => e.name)));
+  }
+
+  function duplicate(items: SftpEntry[]) {
+    setSelected(new Set());
+    void relocate(items, path, path, false, new Set(entries.map((e) => e.name)));
+  }
+
+  function relocateTo(items: SftpEntry[], cut: boolean) {
+    if (!sessionId) return;
+    const sid = sessionId;
+    const dir = path;
+    const what = items.length === 1 ? items[0].name : `${items.length} items`;
+    setAsk({
+      title: `${cut ? "Move" : "Copy"} ${what}`,
+      label: "Destination folder on the server",
+      initial: dir,
+      confirmText: cut ? "Move" : "Copy",
+      run: async (to) => {
+        const raw = to.trim();
+        if (!raw) return;
+        const dest = (raw.startsWith("/") ? raw : joinPath(dir, raw)).replace(/(.)\/+$/, "$1");
+        if (cut && dest === dir) return;
+        try {
+          const there = await api.sftpList(sid, dest);
+          setSelected(new Set());
+          await relocate(items, dir, dest, cut, new Set(there.map((e) => e.name)));
+        } catch (err) {
+          setError(String(err));
+        }
+      },
+    });
+  }
+
+  useEffect(() => {
+    if (!rowMenu) return;
+    const close = () => setRowMenu(null);
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [rowMenu]);
+
   async function applyChmod() {
     if (!sessionId || !chmod) return;
     try {
@@ -918,6 +1017,19 @@ export function SftpPanel({
             <button className="ghost" onClick={mkdir}>
               <Icon name="folder" size={14} /> New folder
             </button>
+            {clip && (
+              <>
+                <button
+                  onClick={paste}
+                  title={`${clip.cut ? "Move" : "Copy"} here, on the server: ${maskText(clip.items.map((i) => i.name).join(", "))}`}
+                >
+                  <Icon name="paste" size={14} /> {clip.cut ? "Move" : "Paste"} {clip.items.length} here
+                </button>
+                <button className="ghost" onClick={() => setClip(null)} title="Forget the copied files" aria-label="Forget the copied files">
+                  <Icon name="x" size={14} />
+                </button>
+              </>
+            )}
             <button
               className={"ghost" + (dual ? " on" : "")}
               onClick={toggleDual}
@@ -956,6 +1068,15 @@ export function SftpPanel({
               <span className="sftp-selcount">{selected.size} selected</span>
               <button onClick={downloadSelected}>
                 <Icon name="download" size={14} /> {dual ? "← Download to local" : "Download selected"}
+              </button>
+              <button className="ghost" onClick={() => pick(entries.filter((e) => selected.has(e.name)), false)}>
+                <Icon name="copy" size={14} /> Copy
+              </button>
+              <button className="ghost" onClick={() => pick(entries.filter((e) => selected.has(e.name)), true)}>
+                Cut
+              </button>
+              <button className="ghost" onClick={() => relocateTo(entries.filter((e) => selected.has(e.name)), true)}>
+                Move to…
               </button>
               <button className="ghost" onClick={() => setSelected(new Set())}>
                 Clear
@@ -1011,7 +1132,14 @@ export function SftpPanel({
                   </tr>
                 )}
                 {view.map((e) => (
-                  <tr key={e.name} className={selected.has(e.name) ? "row-sel" : undefined}>
+                  <tr
+                    key={e.name}
+                    className={selected.has(e.name) ? "row-sel" : undefined}
+                    onContextMenu={(ev) => {
+                      ev.preventDefault();
+                      setRowMenu({ entry: e, x: ev.clientX, y: ev.clientY });
+                    }}
+                  >
                     <td className="sel-cell">
                       <input
                         type="checkbox"
@@ -1075,6 +1203,16 @@ export function SftpPanel({
                       <button className="icon" title="Delete" onClick={() => remove(e)}>
                         <Icon name="trash" size={14} />
                       </button>
+                      <button
+                        className="icon"
+                        title="Copy, move, duplicate…"
+                        onClick={(ev) => {
+                          const r = ev.currentTarget.getBoundingClientRect();
+                          setRowMenu({ entry: e, x: r.right, y: r.bottom + 4 });
+                        }}
+                      >
+                        <Icon name="copy" size={14} />
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -1105,6 +1243,36 @@ export function SftpPanel({
       )}
       {!sessionId && error && <pre className="error">{error}</pre>}
       {ask && <AskModal ask={ask} onClose={() => setAsk(null)} />}
+      {rowMenu && (
+        <>
+          <div
+            style={{ position: "fixed", inset: 0, zIndex: 40 }}
+            onClick={() => setRowMenu(null)}
+            onContextMenu={(ev) => {
+              ev.preventDefault();
+              setRowMenu(null);
+            }}
+          />
+          <ul
+            className="ctx-menu"
+            style={{
+              left: Math.max(8, Math.min(rowMenu.x, window.innerWidth - 220)),
+              top: Math.max(8, Math.min(rowMenu.y, window.innerHeight - 250)),
+              zIndex: 41,
+            }}
+            onClick={() => setRowMenu(null)}
+          >
+            <li onClick={() => pick(targets(rowMenu.entry), false)}>Copy{countOf(targets(rowMenu.entry))}</li>
+            <li onClick={() => pick(targets(rowMenu.entry), true)}>Cut{countOf(targets(rowMenu.entry))}</li>
+            {clip && <li onClick={paste}>{clip.cut ? "Move" : "Paste"} {clip.items.length} here</li>}
+            <li onClick={() => duplicate(targets(rowMenu.entry))}>Duplicate{countOf(targets(rowMenu.entry))}</li>
+            <li onClick={() => relocateTo(targets(rowMenu.entry), false)}>Copy to…</li>
+            <li onClick={() => relocateTo(targets(rowMenu.entry), true)}>Move to…</li>
+            <li onClick={() => rename(rowMenu.entry)}>Rename</li>
+            <li className="danger" onClick={() => remove(rowMenu.entry)}>Delete</li>
+          </ul>
+        </>
+      )}
       {bridgeFor && (
         <BridgeMenu
           kind="s3"
@@ -1179,6 +1347,8 @@ export function SftpPanel({
     </div>
   );
 }
+
+const countOf = (l: SftpEntry[]) => (l.length > 1 ? ` ${l.length} items` : "");
 
 type SortKey = "name" | "size" | "created" | "modified" | "perms";
 

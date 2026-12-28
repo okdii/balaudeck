@@ -144,6 +144,12 @@ impl<'a> Progress<'a> {
         Self { app: None, job: None, name, done: 0, total: None, last: 0, last_at: Instant::now(), had: 0, note: None }
     }
 
+    /// Same, but with a job id, so cancelling can be tested.
+    #[cfg(test)]
+    pub fn detached_job(name: &'a str, job: Option<&'a str>) -> Self {
+        Self { job, ..Self::detached(name) }
+    }
+
     /// Register the job and emit its first event (call once the total is known).
     pub fn start(&mut self) {
         if let Some(j) = self.job {
@@ -207,6 +213,13 @@ impl<'a> Progress<'a> {
         if self.done - self.last >= PROGRESS_STEP || self.last_at.elapsed() >= PROGRESS_EVERY {
             self.emit();
         }
+    }
+
+    /// Set the counter outright (work whose size is polled, not counted).
+    pub fn set(&mut self, n: u64) {
+        self.done = n;
+        self.last = self.last.min(n);
+        self.add(0);
     }
 
     pub fn cancelled(&self) -> bool {

@@ -144,6 +144,10 @@ pub enum X11Event {
     /// Key down/up
     ///
     KeyEvent(ClientKeyEvent),
+    /// BalauDeck patch: key down/up with its position, for servers that
+    /// announced QEMU Extended Key Event (see [crate::VncClient::takes_key_positions]):
+    /// keysym (0 = none), XT keycode, down.
+    ExtendedKeyEvent(u32, u32, bool),
     /// Mouse move/up/down/scroll
     ///
     PointerEvent(ClientMouseEvent),

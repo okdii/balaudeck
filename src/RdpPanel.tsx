@@ -10,7 +10,17 @@ import { Icon } from "./Icon";
 import { ConnectLauncher, type Preset } from "./SessionUI";
 import { RESOLUTIONS } from "./RdpEditor";
 import { maskText, redactText } from "./privacy";
-import { SC, scancodeFor } from "./rdpKeys";
+import {
+  CharacterKeys,
+  KEYBOARD_MODES,
+  KEYBOARD_SHORT,
+  keyboardMode,
+  RDP_LAYOUTS,
+  SC,
+  scancodeFor,
+  setIsoMac,
+  type KeyboardMode,
+} from "./rdpKeys";
 import { VNC_QUALITIES, type Folder, type RdpProfile, type SshProfile, type VncProfile } from "./types";
 
 type Phase = "idle" | "connecting" | "connected" | "closed";
@@ -146,6 +156,9 @@ export function RdpPanel({
   const [manualOpen, setManualOpen] = useState(!profile && rdpProfiles.length === 0);
   const [adhoc, setAdhoc] = useState<RdpProfile>({ id: "", name: "", host: "", port: defaultPort, user: "" });
   const [adhocPass, setAdhocPass] = useState("");
+  // How keys are sent. Switching applies at once, so it needs no reconnect.
+  const kbMode = keyboardMode(proto, (saved ?? adhoc).keyboard);
+  const kbLayout = (vnc ? null : (saved ?? adhoc).keyboard_layout) ?? null;
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [status, setStatus] = useState("");
@@ -230,6 +243,16 @@ export function RdpPanel({
   const userClosed = useRef(false);
   const resumeReconnect = useRef(false);
   const generation = useRef(0);
+  const charKeys = useRef(new CharacterKeys(isMac)).current;
+  // "Characters" on a computer: keys go to the hidden text field, where the
+  // system composes dead keys (^ then e = ê) and runs input methods.
+  const viaText = kbMode === "unicode" && !touchUi;
+  const viaTextRef = useRef(viaText);
+  viaTextRef.current = viaText;
+  const focusInput = useCallback(() => {
+    if (viaTextRef.current) kbRef.current?.focus({ preventScroll: true });
+    else canvasRef.current?.focus();
+  }, []);
   const stickyRef = useRef(sticky);
   stickyRef.current = sticky;
   const vCursorRef = useRef(vCursor);
@@ -359,7 +382,7 @@ export function RdpPanel({
           setStatus("");
           setError("");
           setNotice(ev.reconnected ? "Reconnected" : "");
-          canvasRef.current?.focus();
+          focusInput();
           if (!coarse()) P.clip(sid).catch(() => {});
           break;
         case "reconnecting":
@@ -418,7 +441,7 @@ export function RdpPanel({
           break;
       }
     },
-    [sid, P],
+    [sid, P, focusInput],
   );
 
   // ---- connect / disconnect ---------------------------------------------------------
@@ -503,6 +526,29 @@ export function RdpPanel({
       }
     },
     [saved, vnc, connect, onProfileSaved],
+  );
+
+  /** Toolbar keyboard mode: applies to the next key, and is kept for this connection. */
+  const setKeyboard = useCallback(
+    async (mode: KeyboardMode) => {
+      const keyboard = mode === keyboardMode(proto) ? null : mode;
+      send([{ t: "release" }], true);
+      charKeys.reset();
+      if (!saved) {
+        setAdhoc((a) => ({ ...a, keyboard }));
+        return;
+      }
+      const next = { ...saved, keyboard };
+      try {
+        const stored = vnc
+          ? ((await api.vncProfileSave(next as unknown as VncProfile, null)) as unknown as RdpProfile)
+          : await api.rdpProfileSave(next, null, null);
+        onProfileSaved?.(stored);
+      } catch (e) {
+        setError(String(e instanceof Error ? e.message : e));
+      }
+    },
+    [proto, saved, vnc, send, charKeys, onProfileSaved],
   );
 
   const disconnect = useCallback(() => {
@@ -607,8 +653,79 @@ export function RdpPanel({
   );
 
   useEffect(() => {
+    if (!viaText) return;
     const c = canvasRef.current;
-    if (!c) return;
+    const ta = kbRef.current;
+    if (!c || !ta) return;
+    const kd = (e: KeyboardEvent) => {
+      if (phaseRef.current !== "connected") return;
+      if (CharacterKeys.composing(e)) {
+        const up = charKeys.compose();
+        if (up.length) send(up, true);
+        return; // not prevented: the text field composes it
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      const evs = charKeys.press(e, (code) => mapCode(code, e), kbLayout);
+      if (!evs.length) return;
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v") {
+        P.clip(sid)
+          .catch(() => {})
+          .finally(() => send(evs, true));
+        return;
+      }
+      send(evs, true);
+    };
+    const ku = (e: KeyboardEvent) => {
+      if (phaseRef.current !== "connected") return;
+      e.stopPropagation();
+      const evs = charKeys.release(e, (code) => mapCode(code, e));
+      if (evs.length) send(evs, true);
+    };
+    const blur = () => {
+      charKeys.reset();
+      ta.value = "";
+      send([{ t: "release" }], true);
+    };
+    const focus = () => {
+      if (phaseRef.current === "connected") P.clip(sid).catch(() => {});
+    };
+    const redirect = () => ta.focus({ preventScroll: true });
+    // Already in the session when the mode was switched.
+    if (document.activeElement === c) redirect();
+    c.addEventListener("focus", redirect);
+    ta.addEventListener("keydown", kd);
+    ta.addEventListener("keyup", ku);
+    ta.addEventListener("blur", blur);
+    ta.addEventListener("focus", focus);
+    return () => {
+      c.removeEventListener("focus", redirect);
+      ta.removeEventListener("keydown", kd);
+      ta.removeEventListener("keyup", ku);
+      ta.removeEventListener("blur", blur);
+      ta.removeEventListener("focus", focus);
+    };
+  }, [viaText, charKeys, mapCode, kbLayout, send, sid, P]);
+
+  // After switching modes in the toolbar, typing goes on in the session.
+  useEffect(() => {
+    if (phaseRef.current === "connected" && !touchUi) focusInput();
+  }, [viaText, touchUi, focusInput]);
+
+  // Which keyboard macOS is reading from decides how two keys are numbered.
+  useEffect(() => {
+    if (!isMac || touchUi || phase !== "connected") return;
+    const check = () => void api.keyboardIsIso().then(setIsoMac).catch(() => {});
+    check();
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
+  }, [phase, touchUi]);
+
+  useEffect(() => {
+    const c = canvasRef.current;
+    if (!c || viaText) return;
+    // VNC sends characters unless told to send positions; RDP keys are positions.
+    const pos = vnc && kbMode === "scancode" ? { pos: true } : {};
     const onKey = (down: boolean) => (e: KeyboardEvent) => {
       if (phaseRef.current !== "connected") return;
       const code = mapCode(scancodeFor(e), e);
@@ -619,10 +736,10 @@ export function RdpPanel({
         if (down && e.code === "KeyV" && (e.ctrlKey || e.metaKey)) {
           P.clip(sid)
             .catch(() => {})
-            .finally(() => send([{ t: "key", code, down, k: e.key }], true));
+            .finally(() => send([{ t: "key", code, down, k: e.key, ...pos }], true));
           return;
         }
-        send([{ t: "key", code, down, k: e.key }], true);
+        send([{ t: "key", code, down, k: e.key, ...pos }], true);
       } else if (down && e.key.length === 1) {
         e.preventDefault();
         send([{ t: "uni", ch: e.key, down: true }], true);
@@ -644,7 +761,7 @@ export function RdpPanel({
       c.removeEventListener("blur", blur);
       c.removeEventListener("focus", focus);
     };
-  }, [mapCode, send, sid, P]);
+  }, [mapCode, send, sid, P, vnc, kbMode, viaText]);
 
   // ---- mouse (precise pointers) ------------------------------------------------------
   const wheelAcc = useRef({ x: 0, y: 0 });
@@ -668,11 +785,11 @@ export function RdpPanel({
         }
         wheelAcc.current[axis] -= Math.trunc(wheelAcc.current[axis]);
       }
-      if (evs.length) send(evs);
+      if (evs.length) send([...charKeys.modifiers(), ...evs]);
     };
     c.addEventListener("wheel", onWheel, { passive: false });
     return () => c.removeEventListener("wheel", onWheel);
-  }, [send]);
+  }, [send, charKeys]);
 
   // ---- touch gestures ------------------------------------------------------------------
   const touches = useRef(new Map<number, { x: number; y: number; sx: number; sy: number; t: number }>());
@@ -700,11 +817,11 @@ export function RdpPanel({
     if (phase !== "connected") return;
     const c = e.currentTarget;
     if (e.pointerType !== "touch") {
-      c.focus();
+      focusInput();
       c.setPointerCapture(e.pointerId);
       const p = toRemote(e.clientX, e.clientY);
       if (p) moveTo(p.x, p.y);
-      send([{ t: "btn", b: e.button, down: true }], true);
+      send([...charKeys.modifiers(), { t: "btn", b: e.button, down: true }], true);
       e.preventDefault();
       return;
     }
@@ -921,7 +1038,9 @@ export function RdpPanel({
       ta.value = "";
     };
     // Hardware keys typed while the hidden field has focus (Bluetooth keyboards).
+    // On a computer in "characters" mode the handler above has them.
     const onKeyDown = (e: KeyboardEvent) => {
+      if (viaTextRef.current) return;
       if (phaseRef.current !== "connected" || e.isComposing) return;
       const code = scancodeFor(e);
       if (code !== undefined && (e.key.length !== 1 || e.ctrlKey || e.altKey || e.metaKey)) {
@@ -930,6 +1049,7 @@ export function RdpPanel({
       }
     };
     const onKeyUp = (e: KeyboardEvent) => {
+      if (viaTextRef.current) return;
       const code = scancodeFor(e);
       if (code !== undefined && (e.key.length !== 1 || e.ctrlKey || e.altKey || e.metaKey)) {
         e.preventDefault();
@@ -1062,7 +1182,7 @@ export function RdpPanel({
                   placeMenu(e);
                   setDisplayOpen((v) => !v);
                 }}
-                title={vnc ? "Picture quality (reconnects to apply)" : "Resolution & sound (reconnects to apply)"}
+                title={vnc ? "Picture quality (reconnects to apply)" : "Resolution, keyboard layout & sound (reconnects to apply)"}
               >
                 <Icon name="monitor" size={15} />
               </button>
@@ -1100,6 +1220,17 @@ export function RdpPanel({
                           ))}
                         </select>
                       </label>
+                      <label>
+                        Remote keyboard layout
+                        <select value={saved.keyboard_layout ?? ""} onChange={(e) => applyDisplay({ keyboard_layout: e.target.value || null })}>
+                          <option value="">Remote computer's default</option>
+                          {RDP_LAYOUTS.map(([id, name]) => (
+                            <option key={id} value={id}>
+                              {name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                       {/* No RDP audio on Android: the native backend needs API 26+ (see rdp_audio.rs). */}
                       {!/Android/i.test(navigator.userAgent) && (
                         <label className="check-row">
@@ -1119,12 +1250,30 @@ export function RdpPanel({
                           <input type="range" min={0} max={100} step={5} value={volume} onChange={(e) => setVolume(+e.target.value)} />
                         </label>
                       )}
-                      <small>Resolution and sound on/off are saved to this connection and reconnect the session; volume applies at once.</small>
+                      <small>Resolution, layout and sound on/off are saved to this connection and reconnect the session; volume applies at once.</small>
                     </>
                   )}
                 </div>
               )}
             </div>
+          )}
+          {!touchUi && (
+            <select
+              className="rdp-kbmode"
+              value={kbMode}
+              onChange={(e) => void setKeyboard(e.target.value as KeyboardMode)}
+              title={
+                "How keys are sent. Characters: what your keyboard shows is what gets typed, whatever the remote layout. " +
+                "Key positions: the remote layout decides."
+              }
+              aria-label="Keyboard mode"
+            >
+              {KEYBOARD_MODES.map(([v]) => (
+                <option key={v} value={v}>
+                  {KEYBOARD_SHORT[v]}
+                </option>
+              ))}
+            </select>
           )}
           <button className="ghost sm" onClick={() => chord([SC.ctrl, SC.alt, SC.del])} title="Send Ctrl+Alt+Del">
             Ctrl+Alt+Del
