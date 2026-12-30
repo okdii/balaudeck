@@ -8,6 +8,8 @@ export interface KV {
   key: string;
   value: string;
   enabled: boolean;
+  /** Path variables only: put "/" in the URL as is instead of as %2F. */
+  rawSlash?: boolean;
 }
 export interface FormField extends KV {
   /** Multipart only: `value` is a local file path. */
@@ -307,13 +309,29 @@ function toWire(d: ApiDraft) {
   return {
     method: d.method,
     url: d.url,
-    params: d.params,
+    params: wireParams(d.params),
     headers: d.headers,
     body,
     timeout_secs: Math.max(0, Math.round(d.timeoutSecs || 0)),
     follow_redirects: d.followRedirects,
     insecure: d.insecure,
   };
+}
+
+const wireParams = (rows: KV[]) => rows.map(({ rawSlash, ...r }) => ({ ...r, raw_slash: !!rawSlash }));
+
+/** Does a param with this key fill a {{key}} / :key in the URL's path (as
+ *  http.rs apply_path_params does) rather than go in the query string? */
+export function isPathParam(url: string, key: string): boolean {
+  const k = key.trim();
+  if (!k) return false;
+  const base = url.trim().replace(/[?#].*$/, "");
+  const from = base.includes("://") ? base.indexOf("://") + 3 : 0;
+  const slash = base.indexOf("/", from);
+  if (slash < 0) return false;
+  const path = base.slice(slash);
+  if ([...path.matchAll(/\{\{([^{}]*)\}\}/g)].some((m) => m[1].trim() === k)) return true;
+  return /^[A-Za-z_]/.test(k) && path.split("/").includes(`:${k}`);
 }
 
 /** How a collection's requests reach the network. */
@@ -371,7 +389,7 @@ export const wsConnect = (id: string, d: ApiDraft, auth: ApiAuth | undefined, ro
     id,
     open: {
       url: d.url,
-      params: d.params,
+      params: wireParams(d.params),
       headers: d.headers,
       insecure: d.insecure,
       auth: wireAuthOf(auth ?? d.auth),

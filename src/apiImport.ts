@@ -331,7 +331,9 @@ export function toCurl(d: ApiDraft, auth: ApiAuth): string {
     const cut = url.search(/[?#]/);
     let path = cut < 0 ? url : url.slice(0, cut);
     const tail = cut < 0 ? "" : url.slice(cut);
-    const val = p.value.includes("{{") ? p.value : encodeURIComponent(p.value);
+    const val = p.value.includes("{{") ? p.value : p.rawSlash
+        ? p.value.split("/").map(encodeURIComponent).join("/")
+        : encodeURIComponent(p.value);
     // Only the path part: {{x}} in the host (or a leading {{baseUrl}}) is the environment's.
     const s0 = path.includes("://") ? path.indexOf("://") + 3 : 0;
     const slash = path.indexOf("/", s0);

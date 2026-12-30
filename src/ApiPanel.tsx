@@ -2,7 +2,8 @@
 // it from the Rust side (no CORS, optional self-signed TLS), and inspect the
 // response (pretty body, headers, cookies, timing).
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ChangeEvent, type ClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type RefObject, type ChangeEvent, type ClipboardEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { createPortal } from "react-dom";
 import CodeMirror, { EditorView } from "@uiw/react-codemirror";
 import { json } from "@codemirror/lang-json";
 import { xml } from "@codemirror/lang-xml";
@@ -30,7 +31,7 @@ import {
 } from "./apiStore";
 import { isDark } from "./settings";
 import { authFromTokenRequest, looksLikeCurl, parseCurl, toCurl } from "./apiImport";
-import { hasEndpoint, hasSecret, maskSecrets, maskText, redactSecrets } from "./privacy";
+import { hasEndpoint, hasSecret, maskSecrets, maskText, redactEndpoint, redactSecrets } from "./privacy";
 import { privacyExtension } from "./cmPrivacy";
 import { explainFailure, generateBody } from "./apiAi";
 import { renderMarkdown } from "./ai/markdown";
@@ -46,6 +47,7 @@ import {
   fmtBytes,
   httpAuthClear,
   httpCancel,
+  isPathParam,
   vaultSecrets,
   parseSetCookies,
   requestPart,
@@ -62,7 +64,11 @@ import {
   type SentRequest,
 } from "./apiClient";
 
-const draftKey = (paneId: string) => `balaudeck.api.draft.${paneId}`;
+/** Where one tab's draft is kept. The first tab keeps the pre-tabs key. */
+const FIRST_TAB = "main";
+const draftKey = (paneId: string, tabId: string) =>
+  `balaudeck.api.draft.${paneId}${tabId === FIRST_TAB ? "" : `.${tabId}`}`;
+const tabsKey = (paneId: string) => `balaudeck.api.tabs.${paneId}`;
 
 /** Last result per saved request / history entry, kept for this app session
  *  (memory only — responses can hold secrets, so they never touch disk). */
@@ -90,14 +96,44 @@ function keepResult(keys: string[], snap: ResultSnap) {
   while (RESULTS.size > RESULTS_MAX) RESULTS.delete(RESULTS.keys().next().value as string);
 }
 
-function loadDraft(paneId: string): ApiDraft {
+function loadDraft(storageKey: string): ApiDraft {
   try {
-    const raw = localStorage.getItem(draftKey(paneId));
+    const raw = localStorage.getItem(storageKey);
     if (raw) return { ...emptyDraft(), ...JSON.parse(raw) };
   } catch {
     /* corrupt/blocked — start fresh */
   }
   return emptyDraft();
+}
+
+/** What a new tab starts with. */
+interface TabSeed {
+  draft: ApiDraft;
+  savedId?: string;
+  historyId?: string;
+}
+/** What the tab bar needs to know about a tab. */
+interface TabMeta {
+  method: string;
+  url: string;
+  /** Saved request's name, if it is one. */
+  name?: string;
+  savedId?: string;
+  historyId?: string;
+  /** Differs from the saved request. */
+  dirty: boolean;
+  /** Closing it would lose something typed. */
+  risky: boolean;
+  /** Nothing entered yet: the next request opened can take its place. */
+  blank: boolean;
+  sending: boolean;
+}
+interface TabHandle {
+  send: () => void;
+  save: () => void;
+  draft: () => ApiDraft;
+  /** Stop a request still in flight. */
+  cancel: () => void;
 }
 
 type ReqTab = "params" | "auth" | "headers" | "body" | "extract" | "tests" | "settings";
@@ -111,6 +147,7 @@ function KvTable<T extends KV>({
   keyHint,
   valueHint,
   fileToggle,
+  pathUrl,
 }: {
   rows: T[];
   onChange: (rows: T[]) => void;
@@ -118,6 +155,8 @@ function KvTable<T extends KV>({
   valueHint: string;
   /** Multipart: allow each row to be a file. */
   fileToggle?: boolean;
+  /** Params: the request URL, to offer how a "/" in a path variable is sent. */
+  pathUrl?: string;
 }) {
   const all = [...rows, { key: "", value: "", enabled: true } as T];
   const set = (i: number, patch: Partial<T>) => {
@@ -178,6 +217,18 @@ function KvTable<T extends KV>({
               >
                 <option value="text">Text</option>
                 <option value="file">File</option>
+              </select>
+            )}
+            {pathUrl !== undefined && !last && r.value.includes("/") && isPathParam(pathUrl, r.key) && (
+              <select
+                className="api-kv-slash"
+                value={r.rawSlash ? "raw" : "enc"}
+                onChange={(e) => set(i, { rawSlash: e.target.value === "raw" || undefined } as Partial<T>)}
+                aria-label="How / is sent in the URL"
+                title={'How "/" in this value goes into the URL. %2F keeps it one path segment (the standard); some servers only understand a plain /.'}
+              >
+                <option value="enc">/ as %2F</option>
+                <option value="raw">/ as is</option>
               </select>
             )}
             <button className="icon" onClick={() => remove(i)} disabled={last} title="Remove" aria-label="Remove">
@@ -274,9 +325,26 @@ function prettyBody(res: ApiResponse, contentType: string): { text: string; lang
   return { text, lang: null };
 }
 
-export function ApiPanel({
-  paneId,
-  onTitle,
+/** One tab: a request, its editor and its last response. Every open tab stays
+ *  mounted, so requests and sockets keep running while another one is shown. */
+function RequestTab({
+  tabId,
+  storageKey,
+  active,
+  seed,
+  openFirst,
+  envId,
+  onEnvId,
+  onMeta,
+  handles,
+  overlayRoot,
+  sideOpen,
+  setSideOpen,
+  reqH,
+  setReqH,
+  reqHidden,
+  hideReq,
+  onHistory,
   collections,
   collectionId,
   sshProfiles,
@@ -285,8 +353,27 @@ export function ApiPanel({
   dbProfiles,
   onOpenDb,
 }: {
-  paneId: string;
-  onTitle?: (t: string) => void;
+  tabId: string;
+  storageKey: string;
+  active: boolean;
+  seed?: TabSeed;
+  /** Fresh pane of a sidebar connection: start on its first request. */
+  openFirst: boolean;
+  /** The environment is the pane's, not the tab's: a login in one tab stores
+   *  its token where the others read it. */
+  envId?: string;
+  onEnvId: (id: string | undefined) => void;
+  onMeta: (tabId: string, m: TabMeta) => void;
+  handles: MutableRefObject<Map<string, TabHandle>>;
+  /** Dialogs go here, over the whole pane. */
+  overlayRoot: RefObject<HTMLDivElement | null>;
+  sideOpen: boolean;
+  setSideOpen: (v: boolean) => void;
+  reqH: number | null;
+  setReqH: (h: number | null) => void;
+  reqHidden: boolean;
+  hideReq: (v: boolean) => void;
+  onHistory: (h: HistoryEntry[]) => void;
   collections: ApiCollectionRec[];
   /** Pane opened from a sidebar connection: only this collection is shown. */
   collectionId?: string;
@@ -299,7 +386,13 @@ export function ApiPanel({
   dbProfiles?: DbProfile[];
   onOpenDb?: (profileId: string, sql: string) => void;
 }) {
-  const [d, setD] = useState<ApiDraft>(() => loadDraft(paneId));
+  const [stored, setD] = useState<ApiDraft>(() =>
+    seed ? { ...emptyDraft(), ...seed.draft, savedId: seed.savedId } : loadDraft(storageKey),
+  );
+  const d = useMemo<ApiDraft>(() => ({ ...stored, envId }), [stored, envId]);
+  // The last result of this request / history entry, if there is one.
+  const firstKey = seed?.historyId ?? stored.savedId;
+  const [snap] = useState(() => (firstKey ? RESULTS.get(firstKey) : undefined));
   const [copied, setCopiedRaw] = useState<string | null>(null);
   const copiedTimer = useRef<number | undefined>(undefined);
   const setCopied = (m: string) => {
@@ -309,10 +402,10 @@ export function ApiPanel({
   };
   const visColls = collectionId ? collections.filter((c) => c.id === collectionId) : collections;
   const [reqTab, setReqTab] = useState<ReqTab>("params");
-  const [resTab, setResTab] = useState<ResTab>("body");
+  const [resTab, setResTab] = useState<ResTab>(snap?.resTab ?? "body");
   const [pretty, setPretty] = useState(true);
-  const [res, setRes] = useState<ApiResponse | null>(null);
-  const [error, setError] = useState("");
+  const [res, setRes] = useState<ApiResponse | null>(snap?.res ?? null);
+  const [error, setError] = useState(snap?.error ?? "");
   const [sending, setSending] = useState<string | null>(null);
   const sendRef = useRef<() => void>(() => {});
   // Phones: the URL box wraps and grows so a long endpoint is editable
@@ -332,27 +425,9 @@ export function ApiPanel({
     el.style.height = el.scrollHeight + 2 + "px";
   });
   const saveRef = useRef<() => void>(() => {});
-  const [sideOpen, setSideOpen] = useState(() => window.innerWidth > 760);
-  // Collections sidebar width (drag the divider); remembered across sessions.
-  const [sideW, setSideW] = useState(() => {
-    const v = Number(localStorage.getItem(SIDE_W_KEY));
-    return v >= SIDE_W_MIN && v <= SIDE_W_MAX ? v : 250;
-  });
-  const [sideDrag, setSideDrag] = useState(false);
   // Request/response split: request section height in px (null = automatic).
   const reqRef = useRef<HTMLDivElement>(null);
-  const [reqH, setReqH] = useState<number | null>(() => {
-    const v = Number(localStorage.getItem(REQ_H_KEY));
-    return v >= 60 ? v : null;
-  });
   const [reqDrag, setReqDrag] = useState(false);
-  // Hide the request editor (Params/Auth/…) to give the response the room.
-  const [reqHidden, setReqHidden] = useState(() => localStorage.getItem(REQ_HIDE_KEY) === "1");
-  const hideReq = (v: boolean) => {
-    setReqHidden(v);
-    if (v) localStorage.setItem(REQ_HIDE_KEY, "1");
-    else localStorage.removeItem(REQ_HIDE_KEY);
-  };
   function startReqResize(e: ReactPointerEvent) {
     e.preventDefault();
     const el = reqRef.current;
@@ -383,43 +458,17 @@ export function ApiPanel({
     handle.addEventListener("pointerup", onUp);
     handle.addEventListener("pointercancel", onUp);
   }
-  function startSideResize(e: ReactPointerEvent) {
-    e.preventDefault();
-    const startX = e.clientX;
-    const startW = sideW;
-    let w = startW;
-    const handle = e.currentTarget as HTMLElement;
-    handle.setPointerCapture(e.pointerId);
-    setSideDrag(true);
-    document.body.style.cursor = "col-resize";
-    const onMove = (ev: PointerEvent) => {
-      w = Math.min(SIDE_W_MAX, Math.max(SIDE_W_MIN, startW + ev.clientX - startX));
-      setSideW(w);
-    };
-    const onUp = () => {
-      handle.removeEventListener("pointermove", onMove);
-      handle.removeEventListener("pointerup", onUp);
-      handle.removeEventListener("pointercancel", onUp);
-      document.body.style.cursor = "";
-      setSideDrag(false);
-      localStorage.setItem(SIDE_W_KEY, String(w));
-    };
-    handle.addEventListener("pointermove", onMove);
-    handle.addEventListener("pointerup", onUp);
-    handle.addEventListener("pointercancel", onUp);
-  }
-  const [history, setHistory] = useState<HistoryEntry[]>(loadHistory);
   const [envModal, setEnvModal] = useState(false);
   const [saveAs, setSaveAs] = useState<{ name: string; collId: string; folderId: string } | null>(null);
-  const [extracted, setExtracted] = useState<{ key: string; ok: boolean; note: string }[]>([]);
+  const [extracted, setExtracted] = useState<{ key: string; ok: boolean; note: string }[]>(snap?.extracted ?? []);
   const [jwtOpen, setJwtOpen] = useState<string | null>(null);
-  const [authNote, setAuthNote] = useState("");
-  const [tested, setTested] = useState<TestResult[]>([]);
+  const [authNote, setAuthNote] = useState(snap?.authNote ?? "");
+  const [tested, setTested] = useState<TestResult[]>(snap?.tested ?? []);
   // Server-sent events of the last response (text/event-stream), live while sending.
-  const [sse, setSse] = useState<{ events: SseEvent[]; live: boolean } | null>(null);
+  const [sse, setSse] = useState<{ events: SseEvent[]; live: boolean } | null>(snap?.sse ?? null);
   const isWs = d.method === "WS";
   // Which saved request / history entry the result on screen belongs to.
-  const [resKeys, setResKeys] = useState<string[]>(() => (d.savedId ? [d.savedId] : []));
+  const [resKeys, setResKeys] = useState<string[]>(() => (firstKey ? [firstKey] : []));
   useEffect(() => {
     if (!resKeys.length || sending) return;
     if (!res && !error && !sse) return;
@@ -433,7 +482,6 @@ export function ApiPanel({
   const [pvRev, setPvRev] = useState(0);
   useEffect(() => subscribeSettings(() => setPvRev((n) => n + 1)), []);
   const pvExt = useMemo(() => privacyExtension(), [pvRev]);
-  const [runner, setRunner] = useState<{ collId: string; folderId: string | null } | null>(null);
 
   const saved = d.savedId ? findRequest(collections, d.savedId) : null;
   // A collection may route its requests through an SSH connection.
@@ -474,43 +522,35 @@ export function ApiPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedDraft, d.savedId]);
 
+  // The saved request changed elsewhere (another tab saved it, "Use as auth"
+  // reset it): a tab without its own edits follows, instead of showing the old
+  // version as an unsaved change.
+  const prevSaved = useRef(savedDraft);
+  useEffect(() => {
+    const prev = prevSaved.current;
+    prevSaved.current = savedDraft;
+    if (!prev || !savedDraft || prev === savedDraft) return;
+    if (stableJson(requestPart(prev)) !== stableJson(requestPart(d))) return;
+    setD((p) => ({ ...requestPart(savedDraft), envId: p.envId, savedId: p.savedId }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedDraft]);
+
   // Persist the draft (credential-looking values blanked) so it survives a relaunch.
   useEffect(() => {
     const t = setTimeout(() => {
       try {
-        localStorage.setItem(draftKey(paneId), JSON.stringify(stripSecrets(d)));
+        localStorage.setItem(storageKey, JSON.stringify(stripSecrets(d)));
       } catch {
         /* quota/private mode */
       }
     }, 400);
     return () => clearTimeout(t);
-  }, [d, paneId]);
-
-  const onTitleRef = useRef(onTitle);
-  onTitleRef.current = onTitle;
-  const scopedName = collectionId ? visColls[0]?.name : undefined;
-  useEffect(() => {
-    const onTitle = onTitleRef.current;
-    if (!onTitle) return;
-    // A sidebar connection's pane is titled like the connection.
-    if (collectionId) {
-      onTitle(scopedName || "HTTP API");
-      return;
-    }
-    let label = d.url.trim();
-    try {
-      const u = new URL(label.includes("://") ? label : `http://${label}`);
-      label = u.host + (u.pathname === "/" ? "" : u.pathname);
-    } catch {
-      /* keep raw */
-    }
-    onTitle(label ? `${d.method} ${label}`.slice(0, 60) : "HTTP API");
-  }, [d.method, d.url, collectionId, scopedName]);
+  }, [d, storageKey]);
 
   // Opening a connection with a fresh pane: start on its first request.
   const firstOpened = useRef(false);
   useEffect(() => {
-    if (firstOpened.current || !collectionId || !visColls[0]) return;
+    if (!openFirst || firstOpened.current || !collectionId || !visColls[0]) return;
     firstOpened.current = true;
     if (d.savedId || d.url.trim()) return;
     const first = (function find(items: ApiNode[]): ApiRequestNode | null {
@@ -532,6 +572,7 @@ export function ApiPanel({
       return;
     }
     const id = crypto.randomUUID();
+    setKept(now); // it goes to the history, so closing the tab loses nothing
     setSending(id);
     setError("");
     setExtracted([]);
@@ -562,20 +603,55 @@ export function ApiPanel({
       setTested(t);
       if (t.length && t.some((x) => !x.ok)) setResTab("tests");
       const hist = pushHistory({ method: d.method, url: d.url, status: r.status, ms: r.time_ms, draft: d });
-      setHistory(hist);
+      onHistory(hist);
       setResKeys([...(d.savedId ? [d.savedId] : []), hist[0].id]);
       await runExtracts(r);
     } catch (e) {
       setRes(null);
       setError(String(e));
       const hist = pushHistory({ method: d.method, url: d.url, status: null, ms: null, draft: d });
-      setHistory(hist);
+      onHistory(hist);
       setResKeys([...(d.savedId ? [d.savedId] : []), hist[0].id]);
     } finally {
       setSending(null);
     }
   }
   sendRef.current = send;
+
+  // Tell the tab bar about this tab, and take its shortcuts.
+  const now = useMemo(() => stableJson(requestPart(d)), [d]);
+  const [kept, setKept] = useState(() => (seed ? now : ""));
+  const blank = !d.savedId && now === BLANK;
+  const risky = saved ? dirty : !blank && now !== kept;
+  const savedName = saved?.node.name;
+  useEffect(() => {
+    onMeta(tabId, {
+      method: d.method,
+      url: d.url,
+      name: savedName,
+      savedId: d.savedId,
+      historyId: seed?.historyId,
+      dirty,
+      risky,
+      blank,
+      sending: !!sending,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabId, d.method, d.url, savedName, d.savedId, dirty, risky, blank, !!sending]);
+  useEffect(() => {
+    handles.current.set(tabId, {
+      send: () => sendRef.current(),
+      save: () => saveRef.current(),
+      draft: () => d,
+      cancel: () => {
+        if (sending) void httpCancel(sending);
+      },
+    });
+  });
+  useEffect(() => {
+    const map = handles.current;
+    return () => void map.delete(tabId);
+  }, [handles, tabId]);
 
   const effectiveAuth = (draft: ApiDraft, savedId?: string) => effAuth(collections, draft, savedId);
 
@@ -620,29 +696,6 @@ export function ApiPanel({
     } catch (e) {
       setGen({ ...gen, busy: false, err: String(e) });
     }
-  }
-
-  /** Open a saved request (or history entry) in this pane. */
-  async function openDraft(next: ApiDraft, savedId?: string, historyId?: string) {
-    if (dirty && !(await confirmDiscard())) return;
-    setD({ ...emptyDraft(), ...next, envId: d.envId, savedId });
-    // Bring back the last result of this request / history entry, if any.
-    const key = historyId ?? savedId;
-    const snap = key ? RESULTS.get(key) : undefined;
-    setRes(snap?.res ?? null);
-    setTested(snap?.tested ?? []);
-    setError(snap?.error ?? "");
-    setExtracted(snap?.extracted ?? []);
-    setSse(snap?.sse ?? null);
-    setAuthNote(snap?.authNote ?? "");
-    setResTab(snap?.resTab ?? "body");
-    setExplain(null);
-    setDbNote("");
-    setResKeys(key ? [key] : []);
-  }
-  async function confirmDiscard() {
-    const { confirm } = await import("@tauri-apps/plugin-dialog");
-    return confirm("Discard unsaved changes to this request?", { kind: "warning" });
   }
 
   async function save() {
@@ -723,25 +776,6 @@ export function ApiPanel({
     await onStoreChanged();
   }
 
-  // ⌘/Ctrl+Enter sends from anywhere in the pane.
-  const rootRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = rootRef.current;
-    if (!el) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        sendRef.current();
-      }
-      if (e.key.toLowerCase() === "s" && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        saveRef.current();
-      }
-    };
-    el.addEventListener("keydown", onKey);
-    return () => el.removeEventListener("keydown", onKey);
-  }, []);
-
   function moveQueryToParams() {
     const s = splitQuery(d.url);
     if (s && s.params.length) {
@@ -795,45 +829,8 @@ export function ApiPanel({
     "aria-label": "URL",
   };
   return (
-    <div
-      className={"api-layout" + (sideOpen ? " side-open" : "")}
-      ref={rootRef}
-      style={{ "--api-side-w": `${sideW}px` } as CSSProperties}
-    >
-      {sideOpen && (
-        <ApiSidebar
-          collections={visColls}
-          scoped={!!collectionId}
-          history={history}
-          activeId={d.savedId}
-          onOpen={(n) => {
-            void openDraft(n.draft, n.id);
-            if (window.innerWidth <= 760) setSideOpen(false);
-          }}
-          onOpenHistory={(h) => {
-            void openDraft(h.draft, undefined, h.id);
-            if (window.innerWidth <= 760) setSideOpen(false);
-          }}
-          onHistoryCleared={() => setHistory([])}
-          onChanged={onStoreChanged}
-          onRunCollection={(c, folderId) => {
-            setRunner({ collId: c.id, folderId });
-            if (window.innerWidth <= 760) setSideOpen(false);
-          }}
-        />
-      )}
-      {sideOpen && (
-        <div
-          className={"api-side-resizer" + (sideDrag ? " dragging" : "")}
-          onPointerDown={startSideResize}
-          onDoubleClick={() => {
-            setSideW(250);
-            localStorage.setItem(SIDE_W_KEY, "250");
-          }}
-          title="Drag to resize · double-click to reset"
-        />
-      )}
-    <div className="api-pane">
+    <>
+    <div className="api-pane" style={active ? undefined : { display: "none" }}>
       <div className="api-crumbs">
         <button className={"icon" + (sideOpen ? " on" : "")} title="Collections & history" onClick={() => setSideOpen(!sideOpen)}>
           <Icon name="menu" size={14} />
@@ -856,7 +853,7 @@ export function ApiPanel({
         <select
           className="api-env"
           value={d.envId ?? ""}
-          onChange={(e) => (e.target.value === "__manage" ? setEnvModal(true) : update({ envId: e.target.value || undefined }))}
+          onChange={(e) => (e.target.value === "__manage" ? setEnvModal(true) : onEnvId(e.target.value || undefined))}
           aria-label="Environment"
           title="Environment for {{variables}}"
         >
@@ -978,7 +975,13 @@ export function ApiPanel({
         style={reqH ? { height: reqH, maxHeight: "none", flex: "0 0 auto" } : undefined}
       >
         {reqTab === "params" && (
-          <KvTable rows={d.params} onChange={(params) => update({ params })} keyHint="Param" valueHint="Value" />
+          <KvTable
+            rows={d.params}
+            onChange={(params) => update({ params })}
+            keyHint="Param"
+            valueHint="Value"
+            pathUrl={d.url}
+          />
         )}
         {reqTab === "headers" && (
           <KvTable rows={d.headers} onChange={(headers) => update({ headers })} keyHint="Header" valueHint="Value" />
@@ -990,7 +993,7 @@ export function ApiPanel({
                 <label key={m.id} className={"api-chip" + (d.bodyMode === m.id ? " on" : "")}>
                   <input
                     type="radio"
-                    name={`body-${paneId}`}
+                    name={`body-${storageKey}`}
                     checked={d.bodyMode === m.id}
                     onChange={() =>
                       update({
@@ -1244,7 +1247,7 @@ export function ApiPanel({
 
       {isWs && (
         <div className="api-res">
-          <WsView key={paneId + (d.savedId ?? "")} draft={d} collections={collections} route={routeOf(routeColl)} viaName={viaName} />
+          <WsView key={tabId + (d.savedId ?? "")} draft={d} collections={collections} route={routeOf(routeColl)} viaName={viaName} />
         </div>
       )}
       <div className="api-res" style={isWs ? { display: "none" } : undefined}>
@@ -1418,89 +1421,77 @@ export function ApiPanel({
         )}
       </div>
     </div>
-      {runner && (() => {
-        const c = collections.find((x) => x.id === runner.collId);
-        return c ? (
-          <ApiRunner
-            coll={c}
-            folderId={runner.folderId}
-            collections={collections}
-            envs={envs}
-            initialEnvId={d.envId}
-            onClose={() => setRunner(null)}
-            onStoreChanged={onStoreChanged}
-            onOpenRequest={(n) => {
-              setRunner(null);
-              void openDraft(n.draft, n.id);
-            }}
-          />
-        ) : null;
-      })()}
-      {jwtOpen !== null && <JwtInspector initial={jwtOpen} onClose={() => setJwtOpen(null)} />}
-      {envModal && (
-        <ApiEnvModal
-          envs={envs}
-          initialId={d.envId}
-          onClose={() => setEnvModal(false)}
-          onChanged={async (selectId) => {
-            await onStoreChanged();
-            if (selectId) update({ envId: selectId });
-          }}
-        />
-      )}
-      {saveAs && (
-        <div className="pane-overlay" onClick={() => setSaveAs(null)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <h3>Save request</h3>
-            <label className="api-form-row">
-              Name
-              <input autoFocus value={saveAs.name} onChange={(e) => setSaveAs({ ...saveAs, name: e.target.value })} />
-            </label>
-            <label className="api-form-row">
-              Collection
-              <select value={saveAs.collId} onChange={(e) => setSaveAs({ ...saveAs, collId: e.target.value, folderId: "" })}>
-                {visColls.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-                {!collectionId && <option value="__new">+ New collection</option>}
-              </select>
-            </label>
-            {(() => {
-              const c = collections.find((x) => x.id === saveAs.collId);
-              const folders = c ? folderList(collData(c).items) : [];
-              return folders.length ? (
-                <label className="api-form-row">
-                  Folder
-                  <select value={saveAs.folderId} onChange={(e) => setSaveAs({ ...saveAs, folderId: e.target.value })}>
-                    <option value="">(top level)</option>
-                    {folders.map((f) => (
-                      <option key={f.id} value={f.id}>
-                        {"\u00a0\u00a0".repeat(f.depth)}
-                        {f.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null;
-            })()}
-            <p className="settings-hint">
-              Saved requests are stored with your connections (and in encrypted backups). Put tokens and passwords in
-              an environment's <Icon name="lock" size={11} /> secret variables instead of typing them here.
-            </p>
-            <div className="form-row end">
-              <button className="ghost" onClick={() => setSaveAs(null)}>
-                Cancel
-              </button>
-              <button onClick={doSaveAs}>
-                <Icon name="save" size={13} /> Save
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+      {overlayRoot.current &&
+        createPortal(
+          <>
+            {jwtOpen !== null && <JwtInspector initial={jwtOpen} onClose={() => setJwtOpen(null)} />}
+            {envModal && (
+              <ApiEnvModal
+                envs={envs}
+                initialId={d.envId}
+                onClose={() => setEnvModal(false)}
+                onChanged={async (selectId) => {
+                  await onStoreChanged();
+                  if (selectId) onEnvId(selectId);
+                }}
+              />
+            )}
+            {saveAs && (
+              <div className="pane-overlay" onClick={() => setSaveAs(null)}>
+                <div className="modal" onClick={(e) => e.stopPropagation()}>
+                  <h3>Save request</h3>
+                  <label className="api-form-row">
+                    Name
+                    <input autoFocus value={saveAs.name} onChange={(e) => setSaveAs({ ...saveAs, name: e.target.value })} />
+                  </label>
+                  <label className="api-form-row">
+                    Collection
+                    <select value={saveAs.collId} onChange={(e) => setSaveAs({ ...saveAs, collId: e.target.value, folderId: "" })}>
+                      {visColls.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                      {!collectionId && <option value="__new">+ New collection</option>}
+                    </select>
+                  </label>
+                  {(() => {
+                    const c = collections.find((x) => x.id === saveAs.collId);
+                    const folders = c ? folderList(collData(c).items) : [];
+                    return folders.length ? (
+                      <label className="api-form-row">
+                        Folder
+                        <select value={saveAs.folderId} onChange={(e) => setSaveAs({ ...saveAs, folderId: e.target.value })}>
+                          <option value="">(top level)</option>
+                          {folders.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              {"\u00a0\u00a0".repeat(f.depth)}
+                              {f.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null;
+                  })()}
+                  <p className="settings-hint">
+                    Saved requests are stored with your connections (and in encrypted backups). Put tokens and passwords in
+                    an environment's <Icon name="lock" size={11} /> secret variables instead of typing them here.
+                  </p>
+                  <div className="form-row end">
+                    <button className="ghost" onClick={() => setSaveAs(null)}>
+                      Cancel
+                    </button>
+                    <button onClick={doSaveAs}>
+                      <Icon name="save" size={13} /> Save
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </>,
+          overlayRoot.current,
+        )}
+    </>
   );
 }
 
@@ -1510,6 +1501,453 @@ function stableJson(v: unknown): string {
     x && typeof x === "object" && !Array.isArray(x)
       ? Object.fromEntries(Object.keys(x as Record<string, unknown>).sort().map((k) => [k, (x as Record<string, unknown>)[k]]))
       : x,
+  );
+}
+
+const BLANK = stableJson(requestPart(emptyDraft()));
+
+interface TabsState {
+  ids: string[];
+  active: string;
+}
+function loadTabs(paneId: string): TabsState | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(tabsKey(paneId)) || "null") as TabsState | null;
+    if (v && Array.isArray(v.ids) && v.ids.length) return { ids: v.ids, active: v.ids.includes(v.active) ? v.active : v.ids[0] };
+  } catch {
+    /* corrupt/blocked: one tab */
+  }
+  return null;
+}
+
+/** Short tab title: the saved name, else the end of the URL. */
+function tabLabel(m: TabMeta | undefined): string {
+  if (!m) return "Request";
+  if (m.name) return m.name;
+  const url = m.url.trim();
+  if (!url) return "New request";
+  const path = url.replace(/^[a-z]+:\/\//i, "").replace(/[?#].*$/, "");
+  return path.split("/").filter(Boolean).pop() ?? url;
+}
+
+/** The HTTP API pane: collections on the left, open requests as tabs. */
+export function ApiPanel({
+  paneId,
+  onTitle,
+  collections,
+  collectionId,
+  sshProfiles,
+  envs,
+  onStoreChanged,
+  dbProfiles,
+  onOpenDb,
+}: {
+  paneId: string;
+  onTitle?: (t: string) => void;
+  collections: ApiCollectionRec[];
+  /** Pane opened from a sidebar connection: only this collection is shown. */
+  collectionId?: string;
+  /** For naming the SSH connection a collection routes through. */
+  sshProfiles?: SshProfile[];
+  envs: ApiEnv[];
+  /** Reload the profile store after a collection/environment change. */
+  onStoreChanged: () => Promise<void> | void;
+  /** "Check in DB": the collection's linked DB connection, opened with SQL. */
+  dbProfiles?: DbProfile[];
+  onOpenDb?: (profileId: string, sql: string) => void;
+}) {
+  const visColls = collectionId ? collections.filter((c) => c.id === collectionId) : collections;
+  const [restored] = useState(() => loadTabs(paneId));
+  const [tabs, setTabsRaw] = useState<TabsState>(restored ?? { ids: [FIRST_TAB], active: FIRST_TAB });
+  // Mirrors `tabs` synchronously, for handlers that run after an await.
+  const tabsRef = useRef(tabs);
+  const setTabs = (next: TabsState) => {
+    tabsRef.current = next;
+    setTabsRaw(next);
+    try {
+      localStorage.setItem(tabsKey(paneId), JSON.stringify(next));
+    } catch {
+      /* quota/private mode */
+    }
+  };
+  const [envId, setEnvId] = useState(() => loadDraft(draftKey(paneId, tabs.active)).envId);
+  const seeds = useRef(new Map<string, TabSeed>());
+  const handles = useRef(new Map<string, TabHandle>());
+  const metaRef = useRef<Record<string, TabMeta>>({});
+  const [metas, setMetas] = useState<Record<string, TabMeta>>({});
+  const onMeta = (id: string, m: TabMeta) => {
+    metaRef.current = { ...metaRef.current, [id]: m };
+    setMetas(metaRef.current);
+  };
+  const [tabMenu, setTabMenu] = useState<{ id: string; top: number; left: number } | null>(null);
+  const [sideOpen, setSideOpen] = useState(() => window.innerWidth > 760);
+  // Collections sidebar width (drag the divider); remembered across sessions.
+  const [sideW, setSideW] = useState(() => {
+    const v = Number(localStorage.getItem(SIDE_W_KEY));
+    return v >= SIDE_W_MIN && v <= SIDE_W_MAX ? v : 250;
+  });
+  const [sideDrag, setSideDrag] = useState(false);
+  const [reqH, setReqH] = useState<number | null>(() => {
+    const v = Number(localStorage.getItem(REQ_H_KEY));
+    return v >= 60 ? v : null;
+  });
+  // Hide the request editor (Params/Auth/…) to give the response the room.
+  const [reqHidden, setReqHidden] = useState(() => localStorage.getItem(REQ_HIDE_KEY) === "1");
+  const hideReq = (v: boolean) => {
+    setReqHidden(v);
+    if (v) localStorage.setItem(REQ_HIDE_KEY, "1");
+    else localStorage.removeItem(REQ_HIDE_KEY);
+  };
+  function startSideResize(e: ReactPointerEvent) {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sideW;
+    let w = startW;
+    const handle = e.currentTarget as HTMLElement;
+    handle.setPointerCapture(e.pointerId);
+    setSideDrag(true);
+    document.body.style.cursor = "col-resize";
+    const onMove = (ev: PointerEvent) => {
+      w = Math.min(SIDE_W_MAX, Math.max(SIDE_W_MIN, startW + ev.clientX - startX));
+      setSideW(w);
+    };
+    const onUp = () => {
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      document.body.style.cursor = "";
+      setSideDrag(false);
+      localStorage.setItem(SIDE_W_KEY, String(w));
+    };
+    handle.addEventListener("pointermove", onMove);
+    handle.addEventListener("pointerup", onUp);
+    handle.addEventListener("pointercancel", onUp);
+  }
+  const [history, setHistory] = useState<HistoryEntry[]>(loadHistory);
+  const [runner, setRunner] = useState<{ collId: string; folderId: string | null } | null>(null);
+
+  function dropTab(id: string) {
+    seeds.current.delete(id);
+    const { [id]: _gone, ...rest } = metaRef.current;
+    metaRef.current = rest;
+    setMetas(rest);
+    try {
+      localStorage.removeItem(draftKey(paneId, id));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function activate(id: string) {
+    if (tabsRef.current.active !== id) setTabs({ ...tabsRef.current, active: id });
+  }
+
+  function addTab(seed?: TabSeed, after?: string) {
+    const id = newId().slice(0, 8);
+    if (seed) {
+      seeds.current.set(id, seed);
+      // Known before the tab has rendered, so a double-click opens it once.
+      metaRef.current = {
+        ...metaRef.current,
+        [id]: {
+          method: seed.draft.method,
+          url: seed.draft.url,
+          savedId: seed.savedId,
+          historyId: seed.historyId,
+          dirty: false,
+          risky: false,
+          blank: false,
+          sending: false,
+        },
+      };
+    }
+    const { ids, active } = tabsRef.current;
+    // An untouched "New request" gives its place to the request opened.
+    if (seed && !after && metaRef.current[active]?.blank) {
+      setTabs({ ids: ids.map((x) => (x === active ? id : x)), active: id });
+      dropTab(active);
+      return;
+    }
+    const at = after ? ids.indexOf(after) + 1 : ids.length;
+    setTabs({ ids: [...ids.slice(0, at), id, ...ids.slice(at)], active: id });
+  }
+
+  /** Open a saved request (or history entry): its tab if it has one, else a new one. */
+  function openRequest(draft: ApiDraft, savedId?: string, historyId?: string) {
+    const open = tabsRef.current.ids.find((id) => {
+      const m = metaRef.current[id];
+      return !!m && (savedId ? m.savedId === savedId : !!historyId && m.historyId === historyId && !m.risky);
+    });
+    if (open) activate(open);
+    else addTab({ draft, savedId, historyId });
+  }
+
+  async function closeTabs(want: string[]) {
+    const risky = want.filter((id) => metaRef.current[id]?.risky);
+    if (risky.length) {
+      const { confirm } = await import("@tauri-apps/plugin-dialog");
+      const ok = await confirm(
+        risky.length === 1
+          ? `"${tabLabel(metaRef.current[risky[0]])}" has unsaved changes. Close it and discard them?`
+          : `${risky.length} tabs have unsaved changes. Close them and discard them?`,
+        { kind: "warning" },
+      );
+      if (!ok) return;
+    }
+    const { ids, active } = tabsRef.current;
+    const closing = new Set(want.filter((id) => ids.includes(id)));
+    if (!closing.size) return;
+    const left = ids.filter((id) => !closing.has(id));
+    for (const id of closing) handles.current.get(id)?.cancel();
+    if (!left.length) {
+      const id = newId().slice(0, 8);
+      setTabs({ ids: [id], active: id });
+    } else {
+      // Nearest tab to the left that stays, else the first one.
+      const near = ids.slice(0, ids.indexOf(active) + 1).reverse().find((id) => !closing.has(id));
+      setTabs({ ids: left, active: near ?? left[0] });
+    }
+    closing.forEach(dropTab);
+  }
+
+  function duplicateTab(id: string) {
+    const draft = handles.current.get(id)?.draft();
+    if (draft) addTab({ draft, savedId: draft.savedId }, id);
+  }
+
+  const cur = metas[tabs.active];
+  const onTitleRef = useRef(onTitle);
+  onTitleRef.current = onTitle;
+  const url = cur?.url ?? "";
+  const method = cur?.method ?? "GET";
+  const scopedName = collectionId ? visColls[0]?.name : undefined;
+  useEffect(() => {
+    const onTitle = onTitleRef.current;
+    if (!onTitle) return;
+    // A sidebar connection's pane is titled like the connection.
+    if (collectionId) {
+      onTitle(scopedName || "HTTP API");
+      return;
+    }
+    let label = url.trim();
+    try {
+      const u = new URL(label.includes("://") ? label : `http://${label}`);
+      label = u.host + (u.pathname === "/" ? "" : u.pathname);
+    } catch {
+      /* keep raw */
+    }
+    onTitle(label ? `${method} ${label}`.slice(0, 60) : "HTTP API");
+  }, [method, url, collectionId, scopedName]);
+
+  // ⌘/Ctrl+Enter sends from anywhere in the pane.
+  const rootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        handles.current.get(tabsRef.current.active)?.send();
+      }
+      if (e.key.toLowerCase() === "s" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        handles.current.get(tabsRef.current.active)?.save();
+      }
+    };
+    el.addEventListener("keydown", onKey);
+    return () => el.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Keep the active tab in sight when the bar scrolls.
+  const barRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    barRef.current?.querySelector(".query-tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [tabs]);
+
+  return (
+    <div
+      className={"api-layout" + (sideOpen ? " side-open" : "")}
+      ref={rootRef}
+      style={{ "--api-side-w": `${sideW}px` } as CSSProperties}
+    >
+      {sideOpen && (
+        <ApiSidebar
+          collections={visColls}
+          scoped={!!collectionId}
+          history={history}
+          activeId={cur?.savedId}
+          onOpen={(n) => {
+            openRequest(n.draft, n.id);
+            if (window.innerWidth <= 760) setSideOpen(false);
+          }}
+          onOpenHistory={(h) => {
+            openRequest(h.draft, undefined, h.id);
+            if (window.innerWidth <= 760) setSideOpen(false);
+          }}
+          onHistoryCleared={() => setHistory([])}
+          onChanged={onStoreChanged}
+          onRunCollection={(c, folderId) => {
+            setRunner({ collId: c.id, folderId });
+            if (window.innerWidth <= 760) setSideOpen(false);
+          }}
+        />
+      )}
+      {sideOpen && (
+        <div
+          className={"api-side-resizer" + (sideDrag ? " dragging" : "")}
+          onPointerDown={startSideResize}
+          onDoubleClick={() => {
+            setSideW(250);
+            localStorage.setItem(SIDE_W_KEY, "250");
+          }}
+          title="Drag to resize · double-click to reset"
+        />
+      )}
+      <div className="api-main">
+        <div className="query-tabs api-req-tabs" role="tablist" ref={barRef}>
+          {tabs.ids.map((id) => {
+            const m = metas[id];
+            const label = tabLabel(m);
+            const on = id === tabs.active;
+            return (
+              <div
+                key={id}
+                className={"query-tab" + (on ? " active" : "")}
+                role="tab"
+                aria-selected={on}
+                tabIndex={0}
+                title={m?.url ? redactEndpoint(m.url) : label}
+                onClick={() => activate(id)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.metaKey && !e.ctrlKey && e.target === e.currentTarget) activate(id);
+                }}
+                onMouseDown={(e) => {
+                  if (e.button === 1) e.preventDefault();
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1) void closeTabs([id]);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  const left = Math.min(e.clientX, window.innerWidth - 198);
+                  setTabMenu({ id, top: e.clientY, left: Math.max(8, left) });
+                }}
+              >
+                {m?.sending ? (
+                  <Spinner size={11} />
+                ) : (
+                  <span className={"api-mtag m-" + (m?.method ?? "GET").toLowerCase()}>
+                    {m?.method === "DELETE" ? "DEL" : (m?.method ?? "GET")}
+                  </span>
+                )}
+                <span className="qt-label">{maskText(label)}</span>
+                {m?.dirty && <span className="api-dirty" title="Unsaved changes">•</span>}
+                {(tabs.ids.length > 1 || (m && !m.blank)) && (
+                  <button
+                    className="qt-close"
+                    title="Close tab"
+                    aria-label={`Close ${label}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void closeTabs([id]);
+                    }}
+                  >
+                    <Icon name="x" size={11} />
+                  </button>
+                )}
+              </div>
+            );
+          })}
+          <button className="qt-add" title="New request tab" aria-label="New request tab" onClick={() => addTab()}>
+            <Icon name="plus" size={13} />
+          </button>
+        </div>
+        {tabs.ids.map((id) => (
+          <RequestTab
+            key={id}
+            tabId={id}
+            storageKey={draftKey(paneId, id)}
+            active={id === tabs.active}
+            seed={seeds.current.get(id)}
+            openFirst={!restored && id === FIRST_TAB}
+            envId={envId}
+            onEnvId={setEnvId}
+            onMeta={onMeta}
+            handles={handles}
+            overlayRoot={rootRef}
+            sideOpen={sideOpen}
+            setSideOpen={setSideOpen}
+            reqH={reqH}
+            setReqH={setReqH}
+            reqHidden={reqHidden}
+            hideReq={hideReq}
+            onHistory={setHistory}
+            collections={collections}
+            collectionId={collectionId}
+            sshProfiles={sshProfiles}
+            envs={envs}
+            onStoreChanged={onStoreChanged}
+            dbProfiles={dbProfiles}
+            onOpenDb={onOpenDb}
+          />
+        ))}
+      </div>
+      {tabMenu && tabs.ids.includes(tabMenu.id) &&
+        (() => {
+          const { ids } = tabs;
+          const idx = ids.indexOf(tabMenu.id);
+          const act = (fn: () => unknown) => () => {
+            setTabMenu(null);
+            void fn();
+          };
+          return (
+            <>
+              <div
+                className="menu-backdrop"
+                onClick={() => setTabMenu(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setTabMenu(null);
+                }}
+              />
+              <div className="tab-menu tab-menu-fixed" style={{ top: tabMenu.top, left: tabMenu.left }}>
+                <button onClick={act(() => closeTabs([tabMenu.id]))}>
+                  <Icon name="x" size={14} /> Close
+                </button>
+                <button disabled={ids.length < 2} onClick={act(() => closeTabs(ids.filter((x) => x !== tabMenu.id)))}>
+                  Close others
+                </button>
+                <button disabled={idx >= ids.length - 1} onClick={act(() => closeTabs(ids.slice(idx + 1)))}>
+                  Close to the right
+                </button>
+                <button onClick={act(() => closeTabs(ids))}>Close all</button>
+                <div className="tab-menu-sep" />
+                <button onClick={act(() => duplicateTab(tabMenu.id))}>
+                  <Icon name="copy" size={14} /> Duplicate
+                </button>
+              </div>
+            </>
+          );
+        })()}
+      {runner && (() => {
+        const c = collections.find((x) => x.id === runner.collId);
+        return c ? (
+          <ApiRunner
+            coll={c}
+            folderId={runner.folderId}
+            collections={collections}
+            envs={envs}
+            initialEnvId={envId}
+            onClose={() => setRunner(null)}
+            onStoreChanged={onStoreChanged}
+            onOpenRequest={(n) => {
+              setRunner(null);
+              openRequest(n.draft, n.id);
+            }}
+          />
+        ) : null;
+      })()}
+    </div>
   );
 }
 

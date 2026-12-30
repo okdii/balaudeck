@@ -10720,6 +10720,9 @@ button.ghost.on {
 .api-kv-type {
   width: 70px;
 }
+.api-kv-slash {
+  width: 104px;
+}
 .api-file {
   justify-self: start;
   max-width: 100%;
@@ -10860,9 +10863,24 @@ button.ghost.on {
   min-height: 0;
   gap: 10px;
 }
-.api-layout > .api-pane {
+.api-main {
   flex: 1;
   min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.api-main > .api-pane {
+  flex: 1;
+  min-width: 0;
+  height: auto;
+}
+.api-req-tabs {
+  flex: 0 0 auto;
+}
+.api-req-tabs .api-mtag {
+  width: auto;
 }
 .api-side {
   width: var(--api-side-w, 250px);
@@ -11944,7 +11962,7 @@ button.primary.small {
 /* Phones: the whole pane scrolls; the response body grows with its content
    instead of scrolling inside a small box. */
 @media (max-width: 600px) {
-  .api-layout > .api-pane {
+  .api-main > .api-pane {
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
   }

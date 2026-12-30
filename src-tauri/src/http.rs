@@ -22,6 +22,10 @@ pub struct KeyValue {
     pub value: String,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Path variables only: "/" goes into the URL as is instead of as %2F.
+    /// Servers differ: many hand the handler a literal "%2F".
+    #[serde(default)]
+    pub raw_slash: bool,
 }
 fn yes() -> bool {
     true
@@ -582,7 +586,13 @@ pub(crate) fn apply_path_params(mut r: HttpRequest) -> HttpRequest {
             continue;
         }
         // The value may itself hold {{vars}}; keep those for `subst`.
-        let val = if p.value.contains("{{") { p.value.clone() } else { encode_segment(&p.value) };
+        let val = if p.value.contains("{{") {
+            p.value.clone()
+        } else if p.raw_slash {
+            p.value.split('/').map(encode_segment).collect::<Vec<_>>().join("/")
+        } else {
+            encode_segment(&p.value)
+        };
         let mut hit = false;
         // {{key}} / {{ key }}
         let mut out = path[..host_end].to_string();
@@ -684,10 +694,10 @@ pub(crate) fn missing_err(missing: &[String], env_name: &str, what: &str) -> Str
 pub(crate) fn with_auth(mut r: HttpRequest, a: &crate::http_auth::Applied) -> HttpRequest {
     for (k, v) in &a.headers {
         r.headers.retain(|h| !(h.enabled && h.key.trim().eq_ignore_ascii_case(k)));
-        r.headers.push(KeyValue { key: k.clone(), value: v.clone(), enabled: true });
+        r.headers.push(KeyValue { key: k.clone(), value: v.clone(), enabled: true, raw_slash: false });
     }
     for (k, v) in &a.query {
-        r.params.push(KeyValue { key: k.clone(), value: v.clone(), enabled: true });
+        r.params.push(KeyValue { key: k.clone(), value: v.clone(), enabled: true, raw_slash: false });
     }
     r
 }
@@ -941,7 +951,7 @@ mod tests {
     use super::*;
 
     fn kv(k: &str, v: &str, on: bool) -> KeyValue {
-        KeyValue { key: k.into(), value: v.into(), enabled: on }
+        KeyValue { key: k.into(), value: v.into(), enabled: on, raw_slash: false }
     }
 
     #[test]
@@ -1029,6 +1039,14 @@ mod tests {
         let r4 = apply_path_params(HttpRequest { url: "{{baseUrl}}/u/{{id}}".into(), params: vec![kv("baseUrl", "x", true), kv("id", "7", true)], ..r2 });
         assert_eq!(r4.url, "{{baseUrl}}/u/7");
         assert_eq!(r4.params.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(), vec!["baseUrl"]);
+        // "/" in a value: %2F (one segment) unless the row asks for it as is,
+        // and it stays that way once the URL is parsed for sending.
+        let mut row = kv("name", "A B/C", true);
+        for (raw, want) in [(false, "https://x.test/d/A%20B%2FC"), (true, "https://x.test/d/A%20B/C")] {
+            row.raw_slash = raw;
+            let r = apply_path_params(HttpRequest { url: "https://x.test/d/{{name}}".into(), params: vec![row.clone()], ..r4.clone() });
+            assert_eq!(build_url(&r.url, &r.params).unwrap().as_str(), want);
+        }
     }
 
     #[test]
