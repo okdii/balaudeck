@@ -1,3 +1,5 @@
+// First: sets the defaults for every text field created after it.
+import "./plainInputs";
 import ReactDOM from "react-dom/client";
 import App from "./App";
 import { LockGate } from "./LockGate";

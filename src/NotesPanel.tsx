@@ -242,6 +242,7 @@ export function NotesPanel(props: Props) {
               />
             ) : (
               <textarea
+                spellCheck
                 className="note-textarea"
                 placeholder="Write in Markdown…"
                 value={body}

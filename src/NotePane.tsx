@@ -69,6 +69,7 @@ export function NotePane({ note, onSave }: Props) {
             onChange={(e) => setTitle(e.target.value)}
           />
           <textarea
+            spellCheck
             className="note-textarea"
             placeholder="Write in Markdown…"
             value={body}

@@ -1333,6 +1333,7 @@ export default function DrawPane({ drawing, onSave }: Props) {
           }}
         >
           <textarea
+            spellCheck
             autoFocus
             rows={3}
             value={aiPrompt}

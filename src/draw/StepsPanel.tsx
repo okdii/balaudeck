@@ -124,6 +124,7 @@ export function StepsBar({ eng, steps, active, readOnly, selectedIds, onActivate
                 onKeyDown={(e) => e.stopPropagation()}
               />
               <textarea
+                spellCheck
                 className="draw-step-body"
                 value={cur.body}
                 placeholder="What happens in this step…"

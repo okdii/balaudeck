@@ -632,6 +632,7 @@ export function AiChat({
         )}
         <div className={"ai-input" + (running ? " running" : "")}>
           <textarea
+            spellCheck
             rows={2}
             value={input}
             placeholder={
