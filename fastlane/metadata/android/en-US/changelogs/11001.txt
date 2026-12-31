@@ -1,0 +1,7 @@
+• Data protection: commands that wipe SQL or Redis data are blocked by default; S3 buckets are protected from deletion
+• S3: download progress, retry and resume; default bucket
+• VNC: much smoother screens
+• RDP/VNC: choose how keys are sent, per connection
+• SFTP/FTP: copy, move and duplicate on the server
+• HTTP API: requests open as tabs
+• AI: live status and a real Stop

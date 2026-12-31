@@ -140,13 +140,14 @@ platform :ios do
   end
 
   MAC_PKG = File.expand_path("../src-tauri/target/release/bundle/macos/BalauDeck.pkg", __dir__)
-  MAC_VERSION = "0.11.0"
+  MAC_VERSION = "0.11.1"
   # CFBundleVersion of the MAS pkg. Must be higher than every earlier upload,
   # across versions: 0.9.0 shipped as build "9001", so a dotted "0.11.0" is
-  # refused as lower. Use the Android versionCode scheme (0.11.0 -> 11000);
-  # a second upload of the same version adds one (11001).
+  # refused as lower. Use the Android versionCode scheme (0.11.1 -> 11001).
+  # A second upload of the same version needs a higher number too, and the next
+  # patch version must then beat it.
   # scripts/mas-build.sh reads it from here.
-  MAC_BUILD = "11000"
+  MAC_BUILD = "11001"
 
   desc "Upload the signed MAS .pkg to App Store Connect"
   lane :masupload do
@@ -263,7 +264,7 @@ platform :ios do
   desc "Align the editable App Store version string (default 0.3.4, to match the build)"
   lane :setversion do |options|
     asc_token
-    ver = options[:v] || "0.11.0"
+    ver = options[:v] || "0.11.1"
     app = Spaceship::ConnectAPI::App.find(APP_ID)
     v = app.get_edit_app_store_version(platform: Spaceship::ConnectAPI::Platform::IOS)
     UI.message("current editable version: #{v&.version_string}")
@@ -440,16 +441,15 @@ platform :ios do
   desc "Create the App Store version, set What's New, attach the build, and submit"
   lane :submit_now do |options|
     asc_token
-    ver = options[:v] || "0.11.0"
+    ver = options[:v] || "0.11.1"
     notes = options[:notes] || <<~NOTES.strip
-      • Drawing templates: 20+ ready-made diagrams, from a high-availability web server, CI/CD, GitOps and Kubernetes to Git workflows, hotfixes and dev → staging → production
-      • Step by step: play a diagram one stage or commit at a time, then export it as MP4 or GIF, in 16:9 or 9:16
-      • A more realistic request simulation: give each server, database and Service its own capacity, and watch waiting lines fill up, requests time out and servers crash and restart. Load balancers can use least connections and weights
-      • 46 new icons for servers, DevOps and software development
-      • Arrows stick to any side or corner, and alignment and spacing guides appear while you move or resize
-      • One-click themes, canvas patterns and flow styles; attach images and PDFs when AI draws a diagram for you
-      • Remote Desktop: resolution, sound and volume in the toolbar. VNC: a picture quality setting and faster screens
-      • Settings → Crash log shows what happened if the app ever closes unexpectedly
+      • Data protection: SQL and Redis commands that wipe existing data are blocked by default, and S3 buckets are protected from deletion. You decide per connection when to turn it off
+      • S3: downloads show progress, speed and time left, retry a dropped connection and can be resumed. A connection can open straight into a default bucket
+      • VNC: much smoother screens, with a fix for pictures that stalled for up to half a second
+      • Remote Desktop and VNC: choose per connection whether keys are sent by position or by character, for keyboards that differ from the remote computer
+      • SFTP and FTP: copy, move and duplicate files and folders on the server
+      • HTTP API: open several requests as tabs, and choose how a / inside a path variable is sent
+      • Terminal AI and AI chat: see what the assistant is doing, stop a request for real, and get clearer errors
     NOTES
     app = Spaceship::ConnectAPI::App.find(APP_ID)
 
